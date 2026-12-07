@@ -1,0 +1,12 @@
+ActiveState=active
+SubState=running
+Result=success
+MainPID=279
+NRestarts=0
+UnitFileState=enabled
+LoadState=loaded
+ActiveEnterTimestamp=Mon 2026-12-07 16:52:58 CST
+ActiveEnterTimestampMonotonic=2383983
+ExecMainStatus=0
+MemoryCurrent=17287974912
+CPUUsageNSec=18068865000000

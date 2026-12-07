@@ -1,2 +1,113 @@
-# siworld-miner-dashboard
-SIWORLD (SIP) miner dashboard: live status, alerts and one-click control
+# SIWORLD Miner Dashboard
+
+**繁體中文** · [English](#english)
+
+![dashboard](docs/screenshots/desktop.png)
+
+一個在你自己電腦上執行的 **SIWORLD（SIP）CPU 礦工儀表板 + 控制台 + 智慧讓位**。
+只用 Python 標準函式庫，沒有任何第三方套件、沒有 CDN、資料不離開你的電腦（唯一的對外連線是可關閉的官方公開網路統計 `siworld.io/chain/testnet/v1/*`，以及你自己設定的 Telegram）。
+
+> 這是社群工具，與 SIWORLD 官方無關。SIWORLD 目前是 **公開測試網**，數值與規則可能變動。
+
+## 功能
+
+| | |
+|---|---|
+| ⚡ **即時算力** | 目前 / 1 分 / 10 分（來自 `siworld-miner status --json`）、1 小時與 24 小時平均、1H/6H/24H/7D 互動圖表 |
+| ⛓ **鏈同步** | 本地高度 vs 網路最新（官方統計 + 節點回報）、同步進度、檢查點、平均出塊時間、全網算力（官方公式 2²⁵⁶/target） |
+| ⛏ **區塊狩獵** | 依官方難度目標估算每塊預期時間、每天預期塊數、「這段時間應出塊機率」、挖到區塊時煙火 + 音效 |
+| 💰 **獎勵估算** | 依白皮書第 6 節的整數公式：85% 礦工 / 12% 開發基金 / 3% Holder 池；Voyager：75% 於 24 塊後可用、20% 進池、5% 燒毀；成熟倒數、下次減產 |
+| ⚖ **智慧讓位** | 監看「整台電腦」（WSL 下透過 `powershell.exe` 讀 Windows CPU / 記憶體 / GPU / 閒置時間，`nvidia-smi` 讀 GPU 溫度），自動限制礦工 CPU、遊戲或重度工作時暫停、閒置時恢復；排程；只在閒置時挖；最低優先權 |
+| 🖥 **硬體** | 每核心 CPU、記憶體（礦工 RSS / 其他 / 可用 / Fast 門檻）、執行緒、運行時間、看門狗重啟次數 |
+| 🎛 **控制** | 啟動 / 停止 / 重啟服務、調整執行緒、RandomX auto/fast/light（停機→設定→啟動，官方要求），全部有確認視窗，嚴格白名單、沒有任意指令 |
+| 🔔 **警報** | Windows 通知（從 WSL）+ Telegram：挖到區塊、礦工停止/崩潰、同步卡住、0 節點、算力下降、看門狗重啟，可在介面設定 |
+| 📜 **日誌** | journald + miner.log + 鏈事件，來源/等級篩選、搜尋高亮、跟隨、下載 |
+| 🔐 **完整性** | 執行檔 SHA-256 與 BUILD.json 比對、`config verify-network`、引導節點指紋、Network ID / Genesis |
+| 🌐 **雙語** | 繁體中文（預設）/ English，一鍵切換；手機版面；快捷鍵（按 `?`） |
+
+## 安裝（Linux / Windows WSL2）
+
+在 WSL / Linux 終端機（以挖礦的同一個使用者）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/scripts/install.sh | bash
+```
+
+然後開 <http://127.0.0.1:8787/>。安裝程式會建立 `systemd --user` 服務 `siworld-dashboard.service`（需要 systemd；若要不開終端機也常駐：`sudo loginctl enable-linger $USER`）。
+
+**Windows 桌面捷徑**（WSL 使用者）：安裝完成時終端機會印出路徑，或在 PowerShell 執行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File \\wsl$\Ubuntu\home\<你的使用者>\.local\share\siworld-dashboard\app\windows\install-shortcut.ps1
+```
+
+會在桌面新增「SIWORLD Miner Dashboard」，點兩下即喚醒 WSL、啟動儀表板並開瀏覽器。
+
+**移除**：`bash ~/.local/share/siworld-dashboard/app/scripts/uninstall.sh`（加 `--purge` 一併刪除設定與歷史）；Windows 端執行 `windows/uninstall-shortcut.ps1`。
+
+**試玩（不需要礦工）**：`python3 -m siwdash --demo --port 8799`（模擬資料，截圖即為此模式）。
+
+## 設定
+
+設定檔：`~/.config/siworld-dashboard/config.json`（權限 600，首次啟動自動建立；範例見 [`config.example.json`](config.example.json)）。
+所有路徑都可改：`miner_bin`、`miner_home`（同 `SIWORLD_MINER_HOME`）、`service`、`package_dir`（含 BUILD.json / NETWORK.json 的安裝包資料夾，留空自動尋找）、`address_file`（選填，只能包含公開 `sivf1`/`si1p` 地址）、`port`。
+
+### 智慧讓位（預設 ECO）
+
+| 設定 | 預設 | 說明 |
+|---|---|---|
+| `profile` | `eco` | `max`（不限）/ `balanced`（整機 75%）/ `eco`（整機 55%）/ `custom` / `pause` |
+| `heavy_app_percent` | 40 | 其他程式用掉整機 CPU 超過此值 → 暫停挖礦 |
+| `pause_gpu_percent` | 50 | GPU 忙碌（遊戲、算圖）→ 暫停 |
+| `max_temp_c` / `max_gpu_temp_c` | 85 / 83 | 讀得到溫度時，超過即暫停（Windows CPU 溫度需 LibreHardwareMonitor 或系統允許的 ACPI 感測器，否則顯示 n/a） |
+| `min_free_ram_gib` | 2 | 可用記憶體不足 → 暫停 |
+| `idle_only` / `idle_minutes` | 關 / 5 | 只在電腦閒置 N 分鐘後挖礦 |
+| `schedule` | 兩組範例（停用） | 例如夜間 00:00–08:00 MAX、平日白天 ECO |
+| `pause_method` | `quota` | `quota`：限流到 1%，節點保持連線；`stop`：停止服務釋放記憶體（只會重新啟動自己停掉的礦工） |
+| `low_priority` | 開 | 所有礦工執行緒 nice 19、`CPUWeight=1`，並寫入 drop-in 讓之後每次啟動都是最低優先權 |
+
+運作方式：每 3 秒取樣，用 `systemctl --user set-property --runtime <service> CPUQuota=…` 即時調整（cgroup v2，不需重啟礦工）；降速 15 秒內、升速至少間隔 90 秒、暫停後需穩定 60 秒才恢復，避免忽快忽慢。cgroup 不可用時退回 SIGSTOP/SIGCONT 工作週期。**它永遠不會啟動你手動停止的礦工。**
+
+> 小提醒：WSL2 是虛擬機，Linux 的 nice 只在 WSL 內有效，Windows 程式感覺不到；真正讓位靠的是上面的 CPU 配額。
+
+## 隱私與安全
+
+- **不連接任何錢包**：沒有錢包連線、沒有私鑰 / 助記詞 / 密碼處理、沒有轉帳或簽名功能。
+- 只顯示礦工自己回報的**公開收款地址**（`status` 的短地址；或你明確設定的 `address_file`，且內容必須只是一個公開地址）。
+- 從礦工資料夾只讀取 `miner.log`、`session.json`、`node/service-status.json`、`node/native-block-events-*.jsonl`，**絕不開啟** `*.secret`、錢包或任何其他檔案。
+- 只執行白名單指令（`siworld-miner status/--version/config verify-network/config threads/config randomx-mode`、`systemctl --user start/stop/restart/reset-failed/show/set-property`、`journalctl --user`），參數經驗證，不經 shell。
+- 預設只聽 `127.0.0.1`，檢查 Host 標頭（防 DNS rebinding）、POST 需要 CSRF token、嚴格 CSP。手機區網存取需在設定開啟 `lan.enabled`，並以隨機 token 登入一次（`/?token=…`）。
+- Telegram token 只存在本機設定檔（600），介面不會回傳顯示；設定檔與歷史資料庫都在 `.gitignore`。
+- 這個 repo 不含任何人的地址、IP、使用者名稱或機器路徑；測試資料已匿名化。
+
+## 開發
+
+```bash
+python3 -m unittest discover -s tests -v   # 解析器、經濟模型、讓位邏輯測試
+python3 -m siwdash --demo --port 8799
+```
+
+---
+
+<a id="english"></a>
+# English
+
+A local **dashboard + control panel + smart auto-throttle** for the SIWORLD (SIP) CPU miner. Python standard library only, no third-party packages, no CDNs; nothing leaves your machine except the optional official public stats (`siworld.io/chain/testnet/v1/*`) and Telegram if you enable it.
+
+> Community tool, not affiliated with SIWORLD. SIWORLD is a **public testnet**; numbers and rules may change.
+
+**Features** — live hashrate (current/1m/10m from `siworld-miner status --json`, 1h/24h averages, interactive 1H/6H/24H/7D charts) · local height vs network tip, sync progress, checkpoint, average block time, network hashrate (official 2²⁵⁶/target formula) · block hunt (expected time per block, blocks/day, "a block was due" probability, confetti + sound when you find one) · reward estimate implemented from whitepaper §6 (85/12/3 split, Voyager 75% after 24 blocks / 20% Holder pool / 5% burn, maturity countdown, next subsidy cut) · **smart throttle** that watches the whole computer (Windows CPU/RAM/GPU/idle time via `powershell.exe` from WSL, GPU temperature via `nvidia-smi`) and caps, pauses or resumes the miner live with cgroup `CPUQuota`, with schedule, idle-only mode and lowest priority · per-core CPU, memory, threads, uptime, watchdog restarts · start/stop/restart, threads, RandomX mode (stop → config → start) with confirmations and a strict whitelist · alerts via Windows toast and Telegram (block found, stopped/crashed, sync stuck, zero peers, hashrate drop, watchdog restart) · merged live logs with filters/search/download · binary SHA-256 vs BUILD.json, `config verify-network`, bootstrap fingerprints · zh-TW / English toggle, mobile layout, keyboard shortcuts (`?`).
+
+**Install (Linux / WSL2)**, as the mining user:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/scripts/install.sh | bash
+```
+
+Open <http://127.0.0.1:8787/>. A `systemd --user` service `siworld-dashboard.service` is created (enable lingering to keep it running without a terminal). On Windows run `windows/install-shortcut.ps1` (path printed by the installer) for a desktop shortcut. Uninstall with `scripts/uninstall.sh [--purge]` and `windows/uninstall-shortcut.ps1`. Try it without a miner: `python3 -m siwdash --demo --port 8799`.
+
+**Configuration** lives in `~/.config/siworld-dashboard/config.json` (mode 600; see [`config.example.json`](config.example.json)). Every path, the service name and the port are configurable. Throttle defaults to **ECO** (miner capped so the whole machine stays ≤ ~55%, pause when other apps use ≥ 40% CPU, GPU ≥ 50%, free RAM < 2 GiB or temperatures exceed limits). Changes are applied with `systemctl --user set-property --runtime … CPUQuota=` (no miner restart), with hysteresis (down within 15 s, up at most every 90 s, 60 s stable before resuming). It never starts a miner you stopped yourself. Note: inside WSL2 `nice` only affects Linux processes; the CPU quota is what actually yields to Windows apps.
+
+**Privacy & security** — never connects to a wallet; no key, seed-phrase or password handling; no transfer or signing features. Only the miner's public payout address is displayed. Only `miner.log`, `session.json`, `node/service-status.json` and `node/native-block-events-*.jsonl` are read from the miner home (never `*.secret` or wallet files). Only whitelisted, validated argv commands are executed (no shell). Binds to 127.0.0.1 by default with Host-header checks, CSRF tokens and a strict CSP; LAN access is opt-in with a random token. Telegram tokens stay in the local config file and are never sent back to the browser. This repository contains no personal addresses, IPs, usernames or machine paths; test fixtures are anonymised.
+
+License: MIT.

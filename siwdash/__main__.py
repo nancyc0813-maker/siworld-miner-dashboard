@@ -1,0 +1,61 @@
+import argparse
+import os
+import sys
+import threading
+
+from . import __version__
+from .config import Config
+from .store import Store
+from .collector import Collector
+from .server import serve
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="siwdash", description="SIWORLD miner dashboard")
+    ap.add_argument("--config", help="config file (default ~/.config/siworld-dashboard/config.json)")
+    ap.add_argument("--demo", action="store_true", help="run with a simulated miner")
+    ap.add_argument("--port", type=int)
+    ap.add_argument("--init-config", action="store_true", help="write a default config file and exit")
+    ap.add_argument("--version", action="version", version="siwdash " + __version__)
+    a = ap.parse_args(argv)
+    cfg = Config(a.config)
+    if a.init_config:
+        if not os.path.exists(cfg.path):
+            cfg.save()
+        print(cfg.path)
+        return 0
+    if a.port:
+        cfg.data["port"] = a.port
+    cfg.ensure_lan_token()
+    if a.demo:
+        from .demo import DemoMiner
+        miner = DemoMiner(cfg)
+        os.environ.setdefault("SIWDASH_DATA", os.path.join(cfg.data_dir, "demo"))
+        db = os.path.join(cfg.data_dir, "history-demo.db")
+        if os.path.exists(db):
+            os.remove(db)
+    else:
+        from .miner import RealMiner
+        miner = RealMiner(cfg)
+        db = os.path.join(cfg.data_dir, "history.db")
+    store = Store(db)
+    if a.demo:
+        from .demo_history import backfill
+        backfill(store, miner)
+    col = Collector(cfg, miner, store)
+    httpd = serve(cfg, col)
+    threading.Thread(target=col.run, daemon=True).start()
+    host, port = httpd.server_address[:2]
+    print("SIWORLD dashboard %s on http://%s:%d %s" % (__version__, "127.0.0.1" if host in ("0.0.0.0", "127.0.0.1") else host, port,
+                                                        "(demo)" if a.demo else ""), flush=True)
+    if cfg["lan"]["enabled"]:
+        print("LAN mode ON: open http://<this-ip>:%d/?token=<token from config>" % port, flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

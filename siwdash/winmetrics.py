@@ -1,0 +1,150 @@
+"""Whole-machine metrics. Under WSL2 the Windows host load is invisible in /proc, so a single
+long-running powershell.exe samples Windows performance counters and the user's idle time and
+prints one JSON line per sample. GPU utilisation/temperature come from nvidia-smi when present.
+All fields are optional; anything that cannot be read is reported as None."""
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+
+from .alerts import _interop_env, find_powershell, is_wsl
+
+PS_LOOP = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices;
+public static class SiwIdle {
+  [StructLayout(LayoutKind.Sequential)] struct LII { public uint cbSize; public uint dwTime; }
+  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LII p);
+  public static double Seconds() { LII l = new LII(); l.cbSize = (uint)Marshal.SizeOf(l);
+    if (!GetLastInputInfo(ref l)) return -1; return ((uint)Environment.TickCount - l.dwTime) / 1000.0; }
+}
+"@
+$ncpu = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
+$totalMB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
+$paths = @('\Processor(_Total)\% Processor Time', '\Memory\Available MBytes', '\Process(vmmem*)\% Processor Time')
+$lhm = $null
+foreach ($ns in 'root/LibreHardwareMonitor','root/OpenHardwareMonitor') { if (Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue | Select-Object -First 1) { $lhm = $ns; break } }
+$acpi = [bool](Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -First 1)
+$interval = [int]$env:SIWDASH_WIN_INTERVAL; if ($interval -lt 2) { $interval = 4 }
+while ($true) {
+  $o = @{ ncpu = $ncpu; mem_total_mb = $totalMB }
+  $s = (Get-Counter $paths -SampleInterval 1).CounterSamples
+  $vm = 0
+  foreach ($x in $s) {
+    if ($x.Path -like '*processor(_total)*') { $o.cpu_total = $x.CookedValue }
+    elseif ($x.Path -like '*available mbytes*') { $o.mem_avail_mb = $x.CookedValue }
+    elseif ($x.Path -like '*process(vmmem*') { $vm += $x.CookedValue }
+  }
+  $o.vm_cpu = $vm / [math]::Max(1, $ncpu)
+  $g = (Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage').CounterSamples
+  if ($g) { $o.gpu3d = [math]::Min(100, ($g | Measure-Object CookedValue -Sum).Sum) }
+  $o.idle_s = [SiwIdle]::Seconds()
+  if ($lhm) { $t = Get-CimInstance -Namespace $lhm -ClassName Sensor -Filter "SensorType='Temperature'" | Where-Object { $_.Name -match 'CPU Package|Tctl|Core Max|CPU Core' } | Measure-Object Value -Maximum; if ($t.Count) { $o.cpu_temp = $t.Maximum; $o.cpu_temp_src = $lhm } }
+  elseif ($acpi) { $t = Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature | Measure-Object CurrentTemperature -Maximum; if ($t.Count) { $o.cpu_temp = [math]::Round($t.Maximum / 10 - 273.15, 1); $o.cpu_temp_src = 'acpi' } }
+  $o.ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  [Console]::Out.WriteLine(($o | ConvertTo-Json -Compress))
+  [Console]::Out.Flush()
+  Start-Sleep -Seconds $interval
+}
+"""
+
+
+def find_nvidia_smi():
+    for p in ("/usr/lib/wsl/lib/nvidia-smi", shutil.which("nvidia-smi") or ""):
+        if p and os.path.exists(p):
+            return p
+    return None
+
+
+class MachineMetrics:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.win = None          # latest Windows sample
+        self.win_error = None
+        self.gpu = None          # {util, temp, name}
+        self.proc = None
+        self.stop = threading.Event()
+        self.nvsmi = find_nvidia_smi()
+        self.wsl = is_wsl()
+
+    def start(self):
+        if self.wsl and self.cfg["throttle"].get("windows_metrics", True) and find_powershell():
+            threading.Thread(target=self._win_loop, daemon=True).start()
+        if self.nvsmi:
+            threading.Thread(target=self._gpu_loop, daemon=True).start()
+
+    def _win_loop(self):
+        while not self.stop.is_set():
+            env = _interop_env()
+            env["SIWDASH_WIN_INTERVAL"] = "4"
+            env["WSLENV"] = ":".join(filter(None, [env.get("WSLENV", ""), "SIWDASH_WIN_INTERVAL"]))
+            try:
+                self.proc = subprocess.Popen([find_powershell(), "-NoProfile", "-NonInteractive", "-Command", PS_LOOP],
+                                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                             env=env, text=True, bufsize=1)
+                for line in self.proc.stdout:
+                    line = line.strip()
+                    if line.startswith("{"):
+                        try:
+                            d = json.loads(line)
+                        except ValueError:
+                            continue
+                        d["received"] = time.time()
+                        if isinstance(d.get("idle_s"), (int, float)) and d["idle_s"] < 0:
+                            d["idle_s"] = None
+                        self.win, self.win_error = d, None
+                self.win_error = "powershell sampler exited (%s)" % self.proc.wait()
+            except OSError as e:
+                self.win_error = str(e)
+            self.stop.wait(30)
+
+    def _gpu_loop(self):
+        while not self.stop.is_set():
+            try:
+                p = subprocess.run([self.nvsmi, "--query-gpu=utilization.gpu,temperature.gpu,name", "--format=csv,noheader,nounits"],
+                                   capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+                if p.returncode == 0 and p.stdout.strip():
+                    rows = [r.split(",") for r in p.stdout.strip().splitlines()]
+                    util = max(float(r[0]) for r in rows if r[0].strip().replace(".", "").isdigit())
+                    temp = max(float(r[1]) for r in rows if r[1].strip().replace(".", "").isdigit())
+                    self.gpu = {"util": util, "temp": temp, "name": rows[0][2].strip(), "ts": time.time()}
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                pass
+            self.stop.wait(10)
+
+    def snapshot(self, linux_system):
+        """Merge Windows (if fresh) and Linux numbers into one view, percentages of the whole machine."""
+        now = time.time()
+        w = self.win if self.win and now - self.win.get("received", 0) < 30 else None
+        proc = (linux_system or {}).get("proc") or {}
+        mem = (linux_system or {}).get("mem") or {}
+        out = {"source": "windows" if w else "linux", "windows_error": self.win_error if self.wsl else None}
+        if w:
+            out["cpu_total"] = w.get("cpu_total")
+            out["miner_cpu"] = w.get("vm_cpu")
+            out["mem_avail_bytes"] = (w.get("mem_avail_mb") or 0) * 1024 * 1024 if w.get("mem_avail_mb") is not None else None
+            out["mem_total_bytes"] = (w.get("mem_total_mb") or 0) * 1024 * 1024 if w.get("mem_total_mb") else None
+            out["idle_s"] = w.get("idle_s")
+            out["gpu"] = w.get("gpu3d")
+            out["ncpu"] = w.get("ncpu")
+        else:
+            out["cpu_total"] = (linux_system or {}).get("cpu_total")
+            out["miner_cpu"] = proc.get("cpu_pct")
+            out["mem_avail_bytes"] = mem.get("available")
+            out["mem_total_bytes"] = mem.get("total")
+            out["idle_s"] = None
+            out["gpu"] = None
+            out["ncpu"] = len((linux_system or {}).get("cores") or []) or os.cpu_count()
+        if out.get("cpu_total") is not None:
+            out["others_cpu"] = max(0.0, out["cpu_total"] - (out.get("miner_cpu") or 0.0))
+        else:
+            out["others_cpu"] = None
+        if self.gpu and now - self.gpu["ts"] < 60:
+            out["gpu"] = max(out.get("gpu") or 0, self.gpu["util"])
+            out["gpu_temp"] = self.gpu["temp"]
+            out["gpu_name"] = self.gpu["name"]
+        out["cpu_temp"] = (w or {}).get("cpu_temp") if (w or {}).get("cpu_temp") is not None else (linux_system or {}).get("temp_c")
+        return out

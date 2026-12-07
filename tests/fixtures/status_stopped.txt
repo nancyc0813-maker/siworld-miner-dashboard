@@ -1,0 +1,19 @@
+Reward mode: Voyager
+State: stopped
+Search hashrate (current / 1 min / 10 min): unavailable / unavailable / unavailable
+Search threads: unavailable
+RandomX mode: unavailable (unavailable)
+CPU: Intel(R) Xeon(R) Processor (8 physical / 8 logical)
+Memory (total / OS available / effective available): 15.62 GiB / 13.31 GiB / 13.31 GiB
+Miner RSS: unavailable
+Recommended: 6 search threads (maximum 7), fast mode (available memory meets the fast-mode threshold)
+Local height: unavailable
+Sync status: unavailable
+Connected peers: unavailable
+Blocks mined this run: unavailable
+Last mined block timestamp (Unix ms): unavailable
+Effective checkpoint height: unavailable
+Receiving short address: si1pexampleexampleexampleexampleexampleexampleexampleexample
+Stall alarm: unavailable
+Watchdog restarts: unavailable
+Production failure: unavailable

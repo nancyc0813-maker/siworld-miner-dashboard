@@ -1,0 +1,3 @@
+Reward mode: Voyager
+RandomX mode: fast (fast_mode_threshold_met); search threads: 10
+mining_pow_counter_stalled phase=awaiting_validated_parent_state failure=none

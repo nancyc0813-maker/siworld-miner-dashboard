@@ -1,0 +1,11 @@
+# local config / secrets / history - never commit
+config.json
+*.local.json
+*.db
+*.db-wal
+*.db-shm
+.env
+__pycache__/
+*.pyc
+.venv/
+_ref/

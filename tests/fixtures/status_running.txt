@@ -1,0 +1,19 @@
+Reward mode: Voyager
+State: mining
+Search hashrate (current / 1 min / 10 min): 1166 H/s / 1169 H/s / 1131 H/s
+Search threads: 10
+RandomX mode: fast (available memory meets the fast-mode threshold)
+CPU: Example CPU @ 3.20GHz (6 physical / 12 logical)
+Memory (total / OS available / effective available): 31.30 GiB / 22.43 GiB / 22.43 GiB
+Miner RSS: 7.66 GiB
+Recommended: 10 search threads (maximum 11), fast mode (available memory meets the fast-mode threshold)
+Local height: 390
+Sync status: caught_up
+Connected peers: 1
+Blocks mined this run: 0
+Last mined block timestamp (Unix ms): unavailable
+Effective checkpoint height: 360
+Receiving short address: si1pexampleexampleexampleexampleexampleexampleexampleexample
+Stall alarm: unavailable
+Watchdog restarts: 1
+Production failure: unavailable

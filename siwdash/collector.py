@@ -1,0 +1,335 @@
+"""Polls the miner, keeps history, evaluates alerts and broadcasts snapshots to the browser."""
+import collections
+import json
+import os
+import threading
+import time
+import urllib.request
+
+from . import __version__, economics, parsers
+from .alerts import Alerts, is_wsl
+from .throttle import Throttle
+from .winmetrics import MachineMetrics
+
+UA = "siworld-miner-dashboard/%s (+https://github.com/nancyc0813-maker/siworld-miner-dashboard)" % __version__
+
+
+def _read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def _get_json(url, timeout=15):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read(4 * 1024 * 1024).decode("utf-8"))
+
+
+class Collector:
+    def __init__(self, cfg, miner, store):
+        self.cfg, self.miner, self.store = cfg, miner, store
+        self.clients = set()
+        self.clients_lock = threading.Lock()
+        self.logs = collections.deque(maxlen=4000)
+        self.log_id = 0
+        self.snapshot = {}
+        self.public = {"stats": None, "blocks": [], "error": None, "fetched": None}
+        self.local_blocks = collections.deque(maxlen=400)  # accepted block times seen by this node
+        self.prev_cpu = None
+        self.prev_proc = None
+        self.static = {}
+        self.intentional_until = 0
+        self.last_watchdog_text = None
+        self.alerts = Alerts(cfg, store, self.broadcast)
+        self.metrics = miner.demo_metrics() if miner.demo else MachineMetrics(cfg)
+        self.throttle = Throttle(cfg, store, self.broadcast, lambda: self._pid, None)
+        self.throttle.pid_fn = lambda: self._pid
+        self.throttle.dry = miner.demo
+        self._pid = None
+        self.stop_evt = threading.Event()
+        self.started = time.time()
+        self.first = True
+
+    # ---------- pub/sub ----------
+    def subscribe(self, q):
+        with self.clients_lock:
+            self.clients.add(q)
+
+    def unsubscribe(self, q):
+        with self.clients_lock:
+            self.clients.discard(q)
+
+    def broadcast(self, kind, data):
+        with self.clients_lock:
+            for q in list(self.clients):
+                try:
+                    q.put_nowait((kind, data))
+                except Exception:  # noqa: BLE001 - slow client, drop
+                    pass
+
+    def add_log(self, ts_ms, source, level, text, push=True):
+        self.log_id += 1
+        e = {"id": self.log_id, "ts": ts_ms, "src": source, "lvl": level, "text": text}
+        self.logs.append(e)
+        if push:
+            self.broadcast("log", e)
+        return e
+
+    # ---------- static info (refreshed every few minutes) ----------
+    def refresh_static(self):
+        pkg = self.miner.package_info()
+        ver = self.miner.version()
+        verify = self.miner.verify_network()
+        build = (pkg or {}).get("build") or {}
+        self.static = {
+            "package": pkg,
+            "version": ver,
+            "verify_network": verify,
+            "binary_matches_build": (ver.get("binary_sha256") == build.get("binary_sha256")) if ver.get("binary_sha256") and build.get("binary_sha256") else None,
+            "address_full": self.miner.address(),
+            "wsl": is_wsl(),
+            "dashboard_version": __version__,
+            "service_name": self.cfg["service"],
+            "miner_bin": self.cfg["miner_bin"],
+            "demo": self.miner.demo,
+            "refreshed": int(time.time() * 1000),
+        }
+
+    # ---------- public network stats ----------
+    def public_loop(self):
+        while not self.stop_evt.is_set():
+            pc = self.cfg["public_stats"]
+            if self.miner.demo:
+                stats, blocks = self.miner.demo_public_stats()
+                self.public = {"stats": stats, "blocks": blocks, "error": None, "fetched": time.time()}
+                self.broadcast("chain", self.public_view())
+            elif pc.get("enabled"):
+                base = pc.get("base_url", "https://siworld.io").rstrip("/")
+                net = ((self.static.get("package") or {}).get("network") or {})
+                pins = {"network": net.get("network_id"), "genesis": net.get("genesis_id")}
+                try:
+                    stats = parsers.parse_mining_stats(_get_json(base + "/chain/testnet/v1/mining-stats"), pins)
+                    try:
+                        blocks = parsers.parse_explorer_blocks(_get_json(base + "/chain/testnet/v1/explorer"))
+                    except Exception:  # noqa: BLE001
+                        blocks = self.public.get("blocks") or []
+                    self.public = {"stats": stats, "blocks": blocks, "error": None, "fetched": time.time()}
+                except Exception as e:  # noqa: BLE001
+                    self.public["error"] = "%s: %s" % (type(e).__name__, str(e)[:160])
+                self.broadcast("chain", self.public_view())
+            self.stop_evt.wait(max(20, int(pc.get("interval_seconds", 60))))
+
+    def public_view(self):
+        p = dict(self.public)
+        p["local_blocks"] = list(self.local_blocks)[-150:]
+        return p
+
+    # ---------- system ----------
+    def system(self, pid):
+        cur = parsers.parse_proc_stat(_read("/proc/stat"))
+        pct = parsers.cpu_percent(self.prev_cpu, cur) if self.prev_cpu else {}
+        self.prev_cpu = cur
+        cores = [pct.get("cpu%d" % i) for i in range(len([k for k in cur if k != "cpu"]))]
+        mem = parsers.parse_meminfo(_read("/proc/meminfo"))
+        load = _read("/proc/loadavg").split()[:3]
+        up = _read("/proc/uptime").split()
+        proc = {"pid": pid, "rss": None, "threads": None, "cpu_pct": None}
+        if pid:
+            st = _read("/proc/%d/status" % pid)
+            for line in st.splitlines():
+                if line.startswith("VmRSS:"):
+                    proc["rss"] = int(line.split()[1]) * 1024
+                elif line.startswith("Threads:"):
+                    proc["threads"] = int(line.split()[1])
+            s = _read("/proc/%d/stat" % pid)
+            if s:
+                f = s.rsplit(")", 1)[-1].split()
+                ticks = int(f[11]) + int(f[12])
+                t = time.monotonic()
+                if self.prev_proc and self.prev_proc[0] == pid:
+                    dt = t - self.prev_proc[2]
+                    hz = os.sysconf("SC_CLK_TCK")
+                    ncpu = max(1, len(cores))
+                    if dt > 0:
+                        proc["cpu_pct"] = round(100.0 * (ticks - self.prev_proc[1]) / hz / dt / ncpu, 1)
+                self.prev_proc = (pid, ticks, t)
+        temp = None
+        for z in ("/sys/class/thermal/thermal_zone0/temp",):
+            v = _read(z).strip()
+            if v.isdigit():
+                temp = int(v) / 1000.0
+        return {"cpu_total": pct.get("cpu"), "cores": cores, "mem": mem,
+                "load": [float(x) for x in load] if load else None,
+                "uptime_s": float(up[0]) if up else None, "temp_c": temp, "proc": proc}
+
+    # ---------- main poll ----------
+    def poll_logs(self):
+        for e in self.miner.journal():
+            lvl = "error" if e["prio"] is not None and e["prio"] <= 3 else ("warn" if e["prio"] == 4 else "info")
+            self.add_log(e["ts_ms"], "journal", lvl, "%s: %s" % (e["ident"] or "", e["msg"]))
+        now = int(time.time() * 1000)
+        for p in self.miner.miner_log():
+            lvl = "warn" if parsers.is_watchdog_event(p) else "info"
+            self.add_log(None if self.first else now, "miner.log", lvl, p["text"])
+            if parsers.is_watchdog_event(p):
+                self.last_watchdog_text = p["text"]
+                if not self.first:
+                    self.broadcast("event", self.store.add_event("watchdog", "warning", {"text": p["text"]}))
+        for ev in self.miner.block_events():
+            if ev["kind"] == "native-block-durably-accepted":
+                self.local_blocks.append({"height": ev["height"], "ts": ev["ts_ms"]})
+                self.add_log(ev["ts_ms"], "chain", "info", "Block #%s accepted %s…" % (ev["height"], (ev["block_id"] or "")[:16]), push=not self.first)
+            elif ev["kind"] in ("native-event-stream-start", "native-event-stream-end"):
+                self.add_log(ev["ts_ms"], "chain", "info", ev["kind"].replace("native-", ""), push=not self.first)
+            else:
+                self.add_log(ev["ts_ms"], "chain", "debug", "%s h=%s" % (ev["kind"].replace("native-", ""), ev["height"]), push=not self.first)
+
+    def build_snapshot(self):
+        st, err = self.miner.status()
+        svc = self.miner.service()
+        node = self.miner.service_status() if (st and st.get("running")) else {}
+        sess = self.miner.session() if (st and st.get("running")) else {}
+        pid = (svc or {}).get("main_pid") or sess.get("pid")
+        self._pid = pid if (st and st.get("running")) else None
+        system = self.system(pid)
+        machine = self.metrics.snapshot(system)
+        active = (svc or {}).get("active_state") in ("active", "activating") if svc else bool(st and st.get("running"))
+        try:
+            self.throttle.tick(machine, active, bool(st and st.get("running")), (st or {}).get("threads"))
+            if st and st.get("running"):
+                self.throttle.ensure_low_priority(self._pid)
+            if self.miner.demo:
+                th = self.throttle
+                self.miner.level_factor = 0.02 if th.paused else (1.0 if th.level is None else min(1.0, th.level / 83.0))
+        except Exception as e:  # noqa: BLE001
+            self.throttle.last_error = "%s: %s" % (type(e).__name__, e)
+        stats = self.public.get("stats") or {}
+        local_h = (st or {}).get("local_height")
+        tips = [x for x in (stats.get("height"), node.get("peer_tip"), local_h) if x is not None]
+        tip = max(tips) if tips else None
+        hr_avg_1h, n1 = self.store.avg_hashrate(3600)
+        hr_avg_24h, n24 = self.store.avg_hashrate(86400)
+        hr = ((st or {}).get("hashrate") or {})
+        my_hr = hr.get("m10") or hr.get("m1") or hr.get("current")
+        est = economics.estimate(my_hr, stats.get("expected_hashes_per_block"), local_h or stats.get("height") or 1,
+                                 stats.get("average_block_seconds")) if st and st.get("running") else None
+        height_now = local_h or stats.get("height") or 1
+        vb = economics.voyager(height_now)
+        blocks = []
+        for b in self.store.blocks():
+            v = economics.voyager(b["height"])
+            left = v["available_at"] - (local_h or 0) if local_h else None
+            blocks.append(dict(b, available_sip=v["available"] / economics.ATOMS, burn_sip=v["burn"] / economics.ATOMS,
+                               pool_sip=v["voyager_to_pool"] / economics.ATOMS, matures_at=v["available_at"],
+                               blocks_left=max(0, left) if left is not None else None))
+        started = sess.get("started_ms")
+        snap = {
+            "ts": int(time.time() * 1000),
+            "status": st, "status_error": err, "service": svc, "node": node, "session": sess,
+            "system": system,
+            "network": {"tip": tip, "local_height": local_h, "public_height": stats.get("height"),
+                        "peer_tip": node.get("peer_tip"),
+                        "progress": (local_h / tip) if (local_h is not None and tip) else None,
+                        "behind": (tip - local_h) if (local_h is not None and tip) else None},
+            "public": {k: stats.get(k) for k in ("network_hashrate", "network_hashrate_observed", "average_block_seconds",
+                                                  "expected_hashes_per_block", "holder_pool_atoms", "voyager_blocks",
+                                                  "holder_blocks", "target_interval_seconds", "as_of")} if stats else None,
+            "public_error": self.public.get("error"), "public_enabled": bool(self.cfg["public_stats"].get("enabled") or self.miner.demo),
+            "economics": {"estimate": est, "block": {k: v / economics.ATOMS if isinstance(v, int) and k not in ("available_at",) else v for k, v in vb.items()},
+                          "next_change": economics.next_subsidy_change(height_now), "blocks": blocks,
+                          "matured_sip": sum(b["available_sip"] for b in blocks if b["blocks_left"] == 0),
+                          "pending_sip": sum(b["available_sip"] for b in blocks if b["blocks_left"]),
+                          "maturity_blocks": economics.MATURITY_BLOCKS},
+            "hr_avg_1h": hr_avg_1h, "hr_avg_1h_n": n1, "hr_avg_24h": hr_avg_24h,
+            "uptime_ms": (int(time.time() * 1000) - started) if started else None,
+            "job": self.miner.job, "intentional_stop": time.time() < self.intentional_until,
+            "last_watchdog_text": self.last_watchdog_text,
+            "network_tip": tip, "sip_per_block": round(vb["available"] / economics.ATOMS, 4),
+            "static": self.static,
+            "throttle": self.throttle.view(),
+        }
+        return snap
+
+    def record(self, snap):
+        st = snap["status"] or {}
+        hr = st.get("hashrate") or {}
+        mem = snap["system"]["mem"]
+        self.store.add_sample({
+            "ts": snap["ts"], "hr": hr.get("current"), "hr1": hr.get("m1"), "hr10": hr.get("m10"),
+            "height": st.get("local_height"), "tip": snap["network"]["tip"], "peers": st.get("connections"),
+            "cpu": snap["system"]["cpu_total"],
+            "mem_used": (mem["total"] - mem["available"]) if mem.get("total") and mem.get("available") else None,
+            "rss": st.get("miner_rss_bytes") or snap["system"]["proc"]["rss"], "running": st.get("running"),
+            "sys_cpu": (snap.get("throttle") or {}).get("metrics", {}).get("cpu_total"),
+            "others": (snap.get("throttle") or {}).get("metrics", {}).get("others_cpu"),
+            "level": None if not (snap.get("throttle") or {}).get("enabled") or (snap.get("throttle") or {}).get("status") in ("standby", "off")
+            else (0 if snap["throttle"]["paused"] else (100 if snap["throttle"]["level"] is None else snap["throttle"]["level"])),
+        })
+        # found blocks
+        mined, h = st.get("session_mined_blocks"), st.get("session_last_mined_height")
+        if mined and h and self.store.add_block(h, st.get("last_mined_unix_ms") or snap["ts"], st.get("run_id"), st.get("reward_mode"), "status"):
+            self.broadcast("event", self.store.add_event("block_found", "success", {"height": h}))
+            self.broadcast("block_found", {"height": h})
+        # state-change events for the timeline
+        prev = self.snapshot or {}
+        pst, psvc = prev.get("status") or {}, prev.get("service") or {}
+        svc = snap["service"] or {}
+        if prev and psvc.get("active_state") != svc.get("active_state") and svc.get("active_state"):
+            sev = "error" if svc.get("active_state") == "failed" else ("warning" if svc.get("active_state") != "active" else "success")
+            self.broadcast("event", self.store.add_event("service", sev, {"from": psvc.get("active_state"), "to": svc.get("active_state")}))
+        if prev and pst.get("watchdog_restarts") is not None and (st.get("watchdog_restarts") or 0) > pst["watchdog_restarts"]:
+            self.broadcast("event", self.store.add_event("watchdog_restart", "warning", {"count": st["watchdog_restarts"]}))
+        if prev and pst.get("phase") != st.get("phase") and st.get("phase") and pst.get("phase"):
+            self.broadcast("event", self.store.add_event("phase", "info", {"from": pst.get("phase"), "to": st.get("phase")}))
+        if prev and pst.get("run_id") and st.get("run_id") and pst["run_id"] != st["run_id"]:
+            self.broadcast("event", self.store.add_event("new_run", "info", {"run_id": st["run_id"][:12]}))
+
+    def run(self):
+        self.refresh_static()
+        self.metrics.start()
+        if not self.miner.demo:
+            try:
+                if self.throttle.write_dropin():
+                    self.store.add_event("throttle", "info", {"action": "dropin", "text": "Nice=19 / CPUWeight=1 drop-in installed (applies on next miner start)"})
+            except OSError as e:
+                self.throttle.last_error = "drop-in: %s" % e
+        threading.Thread(target=self.public_loop, daemon=True).start()
+        self.first = True
+        self.poll_logs()
+        self.first = False
+        if not self.store.kv_get("installed"):
+            self.store.kv_set("installed", int(time.time() * 1000))
+            self.store.add_event("dashboard", "info", {"text": "dashboard started for the first time"})
+        else:
+            self.store.add_event("dashboard", "info", {"text": "dashboard started"})
+        n = 0
+        while not self.stop_evt.is_set():
+            t0 = time.time()
+            try:
+                snap = self.build_snapshot()
+                self.record(snap)
+                self.alerts.evaluate(snap)
+                self.snapshot = snap
+                self.broadcast("snapshot", snap)
+                self.poll_logs()
+                n += 1
+                if n % 100 == 0:
+                    self.refresh_static()
+                if n % 1200 == 0:
+                    self.store.prune(int(self.cfg["history_days"]))
+            except Exception as e:  # noqa: BLE001 - keep the loop alive
+                self.add_log(int(time.time() * 1000), "dashboard", "error", "collector error: %s: %s" % (type(e).__name__, e))
+            self.stop_evt.wait(max(1.0, float(self.cfg["poll_seconds"]) - (time.time() - t0)))
+
+    def control(self, action, value):
+        st = (self.snapshot.get("status") or {})
+        max_threads = (st.get("hardware") or {}).get("maximum_threads")
+        ok, msg = self.miner.control(action, value, max_threads=max_threads)
+        if ok:
+            if action != "service" or value in ("stop", "restart"):
+                self.intentional_until = time.time() + 600
+            self.broadcast("event", self.store.add_event("control", "info", {"action": action, "value": value}))
+        return ok, msg

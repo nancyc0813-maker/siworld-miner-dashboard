@@ -1,0 +1,306 @@
+"""Smart auto-throttle (智慧讓位): keep the whole machine responsive while mining.
+
+Mechanism (no miner restarts needed):
+  * level  = share of the whole machine the miner may use (0-100 %).
+  * apply  = `systemctl --user set-property --runtime <unit> CPUQuota=<level*ncpu>%` (cgroup v2).
+  * pause  = a tiny CPUQuota (the node stays connected) or, if configured, `systemctl --user stop`
+             (frees RAM). A paused-by-stop miner is only restarted by the throttle itself.
+  * fallback when cgroup quotas are unavailable: SIGSTOP/SIGCONT duty-cycling of the miner process.
+  * low priority: renice every miner thread to 19 and CPUWeight=1, plus a drop-in so it persists.
+Never starts a miner the user stopped."""
+import os
+import signal
+import subprocess
+import threading
+import time
+
+PROFILES = {"max": 95, "balanced": 75, "eco": 55}
+DROPIN_NAME = "50-siwdash-priority.conf"
+DROPIN = "# Written by SIWORLD Miner Dashboard: run the miner at the lowest CPU/IO priority.\n[Service]\nNice=19\nCPUWeight=1\nIOSchedulingClass=idle\n"
+
+
+def _run(argv, timeout=20):
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        return p.returncode, (p.stdout + p.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+
+
+def _hm(s):
+    h, m = s.split(":")
+    return int(h) * 60 + int(m)
+
+
+def schedule_profile(schedule, now=None):
+    """Return the profile of the first enabled schedule window covering `now` (local time), else None."""
+    t = time.localtime(now)
+    minute = t.tm_hour * 60 + t.tm_min
+    wd = t.tm_wday  # Monday = 0
+    for w in schedule or []:
+        if not w.get("enabled"):
+            continue
+        try:
+            a, b = _hm(w["start"]), _hm(w["end"])
+        except (KeyError, ValueError):
+            continue
+        days = w.get("days") or list(range(7))
+        inside = (a <= minute < b) if a <= b else (minute >= a or minute < b)
+        day = wd if (a <= b or minute >= a) else (wd - 1) % 7
+        if inside and day in days:
+            return w.get("profile", "eco")
+    return None
+
+
+def decide(tc, m, state, now):
+    """Pure decision function. Returns (target_level or None for unlimited, 'pause'|None, reasons)."""
+    reasons = []
+    profile = schedule_profile(tc.get("schedule"), now) or tc.get("profile", "eco")
+    if profile == "pause":
+        return 0, "pause", ["schedule_pause"], profile
+    cap = tc.get("custom_cap", 60) if profile == "custom" else PROFILES.get(profile, 55)
+    temp = m.get("cpu_temp")
+    if temp is not None and tc.get("max_temp_c") and temp >= tc["max_temp_c"]:
+        reasons.append("cpu_hot")
+    gtemp = m.get("gpu_temp")
+    if gtemp is not None and tc.get("max_gpu_temp_c") and gtemp >= tc["max_gpu_temp_c"]:
+        reasons.append("gpu_hot")
+    avail = m.get("mem_avail_bytes")
+    if avail is not None and tc.get("min_free_ram_gib") and avail < tc["min_free_ram_gib"] * 1024 ** 3:
+        reasons.append("ram_low")
+    if m.get("gpu") is not None and tc.get("pause_gpu_percent") and m["gpu"] >= tc["pause_gpu_percent"]:
+        reasons.append("gpu_busy")
+    idle = m.get("idle_s")
+    if tc.get("idle_only") and (idle is None or idle < tc.get("idle_minutes", 5) * 60):
+        reasons.append("user_active" if idle is not None else "idle_unknown")
+    others = state.get("others_ema")
+    if others is not None and tc.get("heavy_app_percent") and others >= tc["heavy_app_percent"]:
+        reasons.append("heavy_apps")
+    if reasons:
+        return 0, "pause", reasons, profile
+    if profile == "max" and cap >= 95:
+        return None, None, ["full_power"], profile
+    budget = cap - (others or 0.0)
+    if budget < tc.get("min_level", 10):
+        return 0, "pause", ["no_budget"], profile
+    return round(min(100.0, budget)), None, ["cap"], profile
+
+
+class Throttle:
+    def __init__(self, cfg, store, broadcast, service_fn, pid_fn):
+        self.cfg, self.store, self.broadcast = cfg, store, broadcast
+        self.service_fn, self.pid_fn = service_fn, pid_fn
+        self.level = None          # currently applied level (None = unlimited)
+        self.paused = False
+        self.stopped_by_throttle = False
+        self.last_change = 0.0
+        self.clear_since = None
+        self.state = {"others_ema": None}
+        self.mechanism = "cgroup"
+        self.duty = None
+        self.reasons = []
+        self.status = "standby"
+        self.profile = None
+        self.last_metrics = {}
+        self.last_error = None
+        self.lowprio_pid = None
+        self.lowprio_t = 0
+        self.history = []
+        self.threads = None
+        self.dry = False
+
+    @property
+    def unit(self):
+        return self.cfg["service"]
+
+    def tc(self):
+        return self.cfg["throttle"]
+
+    # ---------- mechanisms ----------
+    def _set_quota(self, level):
+        ncpu = os.cpu_count() or 1
+        if level is None:
+            val = "CPUQuota="
+        else:
+            val = "CPUQuota=%d%%" % max(1, round(level / 100.0 * ncpu * 100))
+        if self.dry:
+            return True, val + " (demo)"
+        if self.mechanism == "cgroup":
+            rc, out = _run(["systemctl", "--user", "set-property", "--runtime", self.unit, val])
+            if rc == 0:
+                return True, val
+            self.last_error = out[:200]
+            self.mechanism = "signal"
+        self._duty(level)
+        return True, "duty-cycle %s" % ("off" if level is None else "%d%%" % level)
+
+    def _duty(self, level):
+        if level is None:
+            if self.duty:
+                self.duty["stop"] = True
+                self.duty = None
+            return
+        if not self.duty:
+            self.duty = {"stop": False, "frac": level / 100.0}
+            threading.Thread(target=self._duty_loop, args=(self.duty,), daemon=True).start()
+        self.duty["frac"] = level / 100.0
+
+    def _duty_loop(self, d):
+        period = 0.25
+        ncpu = os.cpu_count() or 1
+        while not d["stop"]:
+            pid = self.pid_fn()
+            st = self.threads or ncpu
+            frac = min(1.0, d["frac"] * ncpu / max(1, st))  # quota is of the machine, the miner uses `threads` CPUs
+            if not pid or frac >= 0.99:
+                time.sleep(period)
+                continue
+            try:
+                os.kill(pid, signal.SIGCONT)
+                time.sleep(period * max(0.02, frac))
+                os.kill(pid, signal.SIGSTOP)
+                time.sleep(period * (1 - max(0.02, frac)))
+            except OSError:
+                time.sleep(period)
+        pid = self.pid_fn()
+        if pid:
+            try:
+                os.kill(pid, signal.SIGCONT)
+            except OSError:
+                pass
+
+    def ensure_low_priority(self, pid):
+        if not self.tc().get("low_priority", True) or not pid or self.dry:
+            return
+        now = time.time()
+        if pid == self.lowprio_pid and now - self.lowprio_t < 60:
+            return
+        self.lowprio_t = now
+        n = 0
+        try:
+            for tid in os.listdir("/proc/%d/task" % pid):
+                try:
+                    if os.getpriority(os.PRIO_PROCESS, int(tid)) < 19:
+                        os.setpriority(os.PRIO_PROCESS, int(tid), 19)
+                        n += 1
+                except OSError:
+                    pass
+        except OSError:
+            return
+        if pid != self.lowprio_pid:
+            _run(["systemctl", "--user", "set-property", "--runtime", self.unit, "CPUWeight=1"])
+            self.lowprio_pid = pid
+            self.log("low_priority", {"pid": pid, "reniced": n})
+
+    def write_dropin(self):
+        """Persist Nice=19 / CPUWeight=1 for future starts. Does not start or restart anything."""
+        if not self.tc().get("low_priority", True):
+            return False
+        d = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "systemd", "user", self.unit + ".d")
+        p = os.path.join(d, DROPIN_NAME)
+        try:
+            with open(p, encoding="utf-8") as f:
+                if f.read() == DROPIN:
+                    return False
+        except OSError:
+            pass
+        os.makedirs(d, exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(DROPIN)
+        _run(["systemctl", "--user", "daemon-reload"])
+        return True
+
+    # ---------- loop ----------
+    def log(self, kind, data):
+        ev = self.store.add_event("throttle", "info" if kind != "pause" else "warning", dict(data, action=kind))
+        self.history.insert(0, ev)
+        del self.history[60:]
+        self.broadcast("event", ev)
+
+    def release(self, why):
+        if self.level is not None or self.paused:
+            self._set_quota(None)
+            self.log("release", {"reason": why})
+        self.level, self.paused = None, False
+
+    def tick(self, m, svc_active, miner_running, threads=None):
+        tc = self.tc()
+        now = time.time()
+        self.last_metrics = m
+        self.threads = threads
+        o = m.get("others_cpu")
+        if o is not None:
+            ema = self.state["others_ema"]
+            self.state["others_ema"] = o if ema is None else ema + 0.35 * (o - ema)
+        if not tc.get("enabled"):
+            self.release("disabled")
+            self.status, self.reasons = "off", []
+            return
+        if self.stopped_by_throttle and not svc_active:
+            running_ok = True
+        else:
+            running_ok = svc_active and miner_running
+            if self.stopped_by_throttle and svc_active:
+                self.stopped_by_throttle = False
+        if not running_ok:
+            self.status, self.reasons = "standby", ["miner_stopped"]
+            self.level, self.paused = None, False
+            if self.duty:
+                self._duty(None)
+            return
+        target, pause, reasons, profile = decide(tc, m, self.state, now)
+        self.profile, self.reasons = profile, reasons
+        hyst = tc.get("hysteresis", 8)
+        since = now - self.last_change
+        if pause:
+            self.clear_since = None
+            if not self.paused and since >= tc.get("down_interval_s", 15):
+                self._pause(reasons)
+        else:
+            if self.paused:
+                self.clear_since = self.clear_since or now
+                if now - self.clear_since >= tc.get("resume_after_s", 60):
+                    self._resume(target, reasons)
+            else:
+                cur = 100 if self.level is None else self.level
+                tgt = 100 if target is None else target
+                if tgt < cur - hyst and since >= tc.get("down_interval_s", 15):
+                    self._apply(target, reasons)
+                elif tgt > cur + hyst and since >= tc.get("up_interval_s", 90):
+                    self._apply(target, reasons)
+                elif target is None and self.level is not None and since >= tc.get("up_interval_s", 90):
+                    self._apply(None, reasons)
+        self.status = "paused" if self.paused else ("full" if self.level is None else "throttled")
+
+    def _apply(self, level, reasons):
+        ok, how = self._set_quota(level)
+        self.log("level", {"from": self.level, "to": level, "reason": ",".join(reasons), "how": how})
+        self.level, self.last_change = level, time.time()
+
+    def _pause(self, reasons):
+        tc = self.tc()
+        if tc.get("pause_method") == "stop" and not self.dry:
+            rc, out = _run(["systemctl", "--user", "stop", self.unit], timeout=330)
+            self.stopped_by_throttle = rc == 0
+            how = "systemctl stop" if rc == 0 else "stop failed: " + out[:120]
+        else:
+            ok, how = self._set_quota(tc.get("pause_level", 1))
+        self.paused, self.last_change = True, time.time()
+        self.log("pause", {"reason": ",".join(reasons), "how": how})
+
+    def _resume(self, target, reasons):
+        if self.stopped_by_throttle:
+            _run(["systemctl", "--user", "start", self.unit], timeout=60)
+            self.stopped_by_throttle = False
+        ok, how = self._set_quota(target)
+        self.paused, self.level, self.last_change, self.clear_since = False, target, time.time(), None
+        self.log("resume", {"to": target, "reason": ",".join(reasons), "how": how})
+
+    def view(self):
+        tc = self.tc()
+        return {"enabled": tc.get("enabled"), "status": self.status, "level": self.level, "paused": self.paused,
+                "profile": self.profile or tc.get("profile"), "configured_profile": tc.get("profile"),
+                "reasons": self.reasons, "mechanism": self.mechanism, "last_error": self.last_error,
+                "last_change": int(self.last_change * 1000) if self.last_change else None,
+                "others_ema": self.state.get("others_ema"), "metrics": self.last_metrics,
+                "stopped_by_throttle": self.stopped_by_throttle, "cap": PROFILES.get(tc.get("profile")) or tc.get("custom_cap")}

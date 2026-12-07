@@ -1,0 +1,4 @@
+{"binary_sha256":"4f625283cd3c4d5e61e8a1e2cb6b567382c894b4f2b948a1d60103a9fb16debb","dropped_events":0,"event_unix_ms":1796633582383,"kind":"native-event-stream-start","record":"stream-marker","run_id":"r1","version":1,"written_events":0}
+{"accepted_unix_ms":1796639983102,"block_id":"9a88f484c2c55d15f04c246beea25b280b11b3c1213f2d50bf226082bdaabc0f","event_unix_ms":1796639983102,"height":390,"kind":"native-block-durably-accepted","record":"block-event","run_id":"r1","sequence":423,"version":1}
+{"assembly_excluding_pow_us":5577934,"block_id":"6466ae769e299129118b31570ef5f2ddecef4266dfedfcee0c3d204b3bff634c","event_unix_ms":1796639989143,"height":391,"kind":"native-template-ready","record":"block-event","run_id":"r1","sequence":424,"version":1}
+not json

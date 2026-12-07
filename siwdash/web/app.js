@@ -1,0 +1,475 @@
+/* SIWORLD Miner Dashboard front-end. */
+(function () {
+  'use strict';
+  const $ = s => document.querySelector(s), $$ = s => Array.from(document.querySelectorAll(s));
+  const S = { lang: localStorage.getItem('siwdash.lang') || 'zh', csrf: null, cfg: null, snap: null, chain: null, logs: [], events: [],
+    range: +(localStorage.getItem('siwdash.range') || 3600), follow: true, srcOff: new Set(), lvl: 'info', q: '', tl: 'all',
+    sound: localStorage.getItem('siwdash.sound') === '1', thrDirty: false, rxSel: null, lastFound: null, connected: false };
+  const LV = { debug: 0, info: 1, warn: 2, error: 3 };
+
+  // ---------- i18n ----------
+  const t = (k, v) => { let s = (I18N[S.lang] || I18N.zh)[k] ?? I18N.zh[k] ?? k; if (v) for (const [a, b] of Object.entries(v)) s = s.split('{' + a + '}').join(b); return s; };
+  function applyLang() {
+    document.documentElement.lang = S.lang === 'zh' ? 'zh-Hant' : 'en';
+    $$('[data-i18n]').forEach(e => e.textContent = t(e.dataset.i18n));
+    $$('[data-i18n-ph]').forEach(e => e.placeholder = t(e.dataset.i18nPh));
+    $$('[data-i18n-title]').forEach(e => e.title = t(e.dataset.i18nTitle));
+    $('#langBtn').textContent = S.lang === 'zh' ? 'EN' : '中文';
+    renderRules(); fillThrottleForm(); if (S.snap) render(S.snap); renderTimeline(); renderLogs(true); if (S.chain) renderChain();
+  }
+
+  // ---------- formatting ----------
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const NA = () => t('na');
+  const num = (v, d = 0) => v == null || !isFinite(v) ? NA() : Number(v).toLocaleString(S.lang === 'zh' ? 'zh-TW' : 'en-US', { maximumFractionDigits: d, minimumFractionDigits: d });
+  const hps = v => { if (v == null || !isFinite(v)) return NA(); const u = ['H/s', 'kH/s', 'MH/s', 'GH/s']; let i = 0; while (Math.abs(v) >= 1000 && i < 3) { v /= 1000; i++; } return num(v, i ? 2 : 0) + ' ' + u[i]; };
+  const bytes = v => { if (v == null || !isFinite(v)) return NA(); const u = ['B', 'KiB', 'MiB', 'GiB', 'TiB']; let i = 0; while (v >= 1024 && i < 4) { v /= 1024; i++; } return num(v, i >= 3 ? 2 : 0) + ' ' + u[i]; };
+  const dur = s => { if (s == null || !isFinite(s)) return NA(); s = Math.max(0, Math.round(s)); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+    return d ? `${d}${t('d')} ${h}${t('hr')}` : h ? `${h}${t('hr')} ${m}${t('min')}` : m ? `${m}${t('min')} ${x}${t('sec')}` : `${x}${t('sec')}`; };
+  const fmtTime = (ms, full) => { if (!ms) return '—'; const d = new Date(ms); return full ? d.toLocaleString(S.lang === 'zh' ? 'zh-TW' : 'en-US', { hour12: false }) : d.toLocaleTimeString(S.lang === 'zh' ? 'zh-TW' : 'en-US', { hour12: false }); };
+  const fmtTs = ms => { const d = new Date(ms), p = n => String(n).padStart(2, '0'); return `${d.getMonth() + 1}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
+  function setText(id, v) { const e = typeof id === 'string' ? $(id) : id; if (!e) return; const s = String(v); if (e.textContent !== s) { e.textContent = s; e.classList.remove('flash-num'); void e.offsetWidth; e.classList.add('flash-num'); } }
+
+  // ---------- API ----------
+  async function api(path, body) {
+    const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF': S.csrf }, body: JSON.stringify(body) } : {});
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || j.message || r.status);
+    return j;
+  }
+
+  function toast(msg, kind = 'info', ms = 4500) {
+    const d = document.createElement('div'); d.className = 'toast ' + kind; d.textContent = msg; $('#toasts').appendChild(d);
+    setTimeout(() => { d.style.opacity = '0'; d.style.transition = 'opacity .4s'; setTimeout(() => d.remove(), 400); }, ms);
+  }
+  function beep() {
+    if (!S.sound) return;
+    try { const a = new (window.AudioContext || window.webkitAudioContext)(); [523, 659, 784, 1046].forEach((f, i) => { const o = a.createOscillator(), g = a.createGain(); o.frequency.value = f; o.type = 'triangle'; g.gain.setValueAtTime(.12, a.currentTime + i * .12); g.gain.exponentialRampToValueAtTime(.001, a.currentTime + i * .12 + .3); o.connect(g).connect(a.destination); o.start(a.currentTime + i * .12); o.stop(a.currentTime + i * .12 + .32); }); } catch (e) { /* ignore */ }
+  }
+
+  // ---------- charts ----------
+  const C = Charts;
+  const hrChart = new C.LineChart($('#hrChart'), {
+    yFmt: (v, full) => full ? hps(v) : (v >= 1000 ? (v / 1000).toFixed(1) + 'k' : Math.round(v)), yMin: 0,
+    xFmt: (ms, full) => full ? fmtTime(ms, true) : (S.range > 86400 ? new Date(ms).toLocaleDateString() : fmtTime(ms).slice(0, 5)),
+    series: [{ k: 'hr10', c: '#b14dff', w: 1.5, n: () => t('hr_10') }, { k: 'hr1', c: '#22e5ff', w: 2.2, glow: true, fill: 'rgba(34,229,255,.25)', n: () => t('hr_1') }]
+  });
+  const hChart = new C.LineChart($('#hChart'), {
+    yFmt: v => Math.round(v).toLocaleString(), step: true,
+    xFmt: (ms, full) => full ? fmtTime(ms, true) : (S.range > 86400 ? new Date(ms).toLocaleDateString() : fmtTime(ms).slice(0, 5)),
+    series: [{ k: 'tip', c: '#ff4fd8', w: 1.5, dash: [5, 4], n: () => t('network_tip') }, { k: 'height', c: '#3dff9e', w: 2.2, glow: true, n: () => t('local_height') }]
+  });
+  const btChart = new C.BarChart($('#btChart'), { ref: 300, refLabel: () => (S.lang === 'zh' ? '目標 ' : 'target ') + '300s', yFmt: v => Math.round(v) + 's',
+    tip: d => `#${d.label}<br>${Math.round(d.v)} s<br><span style="color:#9aa8cc">${esc(d.mode || '')}</span>` });
+  $('#hrLegend').innerHTML = `<span><i style="background:#22e5ff"></i>1 min</span><span><i style="background:#b14dff"></i>10 min</span>`;
+
+  async function loadHistory() {
+    try {
+      const h = await api('/api/history?range=' + S.range + '&points=360');
+      const rows = h.rows.map(r => Object.assign(r, { t: r.ts }));
+      hrChart.set(rows, null, t('na')); hChart.set(rows, null, t('na')); thChart.set(rows, null, t('na'));
+    } catch (e) { /* ignore */ }
+  }
+  $$('#rangeSeg button').forEach(b => b.onclick = () => setRange(+b.dataset.r));
+  function setRange(r) { S.range = r; localStorage.setItem('siwdash.range', r); $$('#rangeSeg button').forEach(x => x.classList.toggle('on', +x.dataset.r === r)); loadHistory(); }
+
+  // ---------- render snapshot ----------
+  function stateOf(s) {
+    const st = s.status, svc = s.service || {};
+    if (!st) return svc.active_state === 'failed' ? ['bad', 'st_failed'] : ['bad', 'st_offline'];
+    if (svc.active_state === 'failed') return ['bad', 'st_failed'];
+    if (svc.active_state === 'activating') return ['sync', 'st_starting'];
+    if (!st.running) return ['bad', 'st_stopped'];
+    if (st.sync_status && st.sync_status !== 'caught_up') return ['sync', 'st_syncing'];
+    if (st.phase === 'mining') return ['ok', 'st_mining'];
+    return ['sync', st.phase ? null : 'st_unknown', st.phase];
+  }
+
+  function render(s) {
+    S.snap = s;
+    const st = s.status || {}, hw = st.hardware || {}, hr = st.hashrate || {}, sys = s.system || {}, node = s.node || {}, net = s.network || {}, pub = s.public || {}, eco = s.economics || {}, stc = s.static || {};
+    // header
+    const [cls, key, raw] = stateOf(s);
+    $('#statePill').className = 'pill ' + cls; $('#stateText').textContent = key ? t(key) : raw;
+    $('#demoBadge').hidden = !stc.demo; $('#demoBlock').hidden = !stc.demo;
+    $('#dashVer').textContent = stc.dashboard_version ? 'v' + stc.dashboard_version : '';
+    const ban = $('#banner');
+    if (s.status_error) { ban.hidden = false; ban.className = 'banner'; ban.textContent = t('status_err') + s.status_error; } else ban.hidden = true;
+
+    // gauge
+    const cur = hr.current ?? hr.m1;
+    const maxHr = Math.max(100, (hw.maximum_threads || st.threads || 8) * 140, (s.hr_avg_24h || 0) * 1.25, (cur || 0) * 1.1);
+    C.ring($('#gauge'), cur ? cur / maxHr : 0, { start: Math.PI * .75, sweep: Math.PI * 1.5, width: 14, ticks: 30, pad: 30, marker: s.hr_avg_1h ? s.hr_avg_1h / maxHr : null });
+    setText('#hrNow', cur == null ? '—' : num(cur));
+    setText('#hr1', hps(hr.m1)); setText('#hr10', hps(hr.m10)); setText('#hr24', hps(s.hr_avg_24h));
+    const dl = $('#hrDelta');
+    if (cur != null && s.hr_avg_1h) { const p = (cur / s.hr_avg_1h - 1) * 100; dl.textContent = (p >= 0 ? '▲ ' : '▼ ') + Math.abs(p).toFixed(1) + '% vs ' + t('hr_avg'); dl.className = 'delta ' + (Math.abs(p) < 5 ? '' : p >= 0 ? 'up' : 'down'); } else { dl.textContent = st.running ? (S.lang === 'zh' ? '收集樣本中…' : 'collecting samples…') : ''; dl.className = 'delta'; }
+    $('#hrSource').textContent = st.source === 'status-text' ? 'status (text)' : '';
+    $('#powAttempts').textContent = st.pow_attempts != null ? 'PoW attempts ' + num(st.pow_attempts) : '';
+
+    // sync
+    setText('#localH', st.local_height == null ? '—' : num(st.local_height)); setText('#tipH', net.tip == null ? '—' : num(net.tip));
+    const prog = net.progress != null ? Math.min(1, net.progress) : (st.sync_status === 'caught_up' ? 1 : 0);
+    $('#syncBar').style.width = (prog * 100).toFixed(2) + '%';
+    $('#syncPct').textContent = net.progress != null ? (net.progress * 100).toFixed(2) + '%' : NA();
+    $('#behind').textContent = net.behind != null ? (net.behind <= 0 ? t('synced') + ' ✓' : t('behind', { n: num(net.behind) })) : '';
+    const tag = $('#syncTag'); tag.textContent = st.sync_status || NA(); tag.className = 'tag ' + (st.sync_status === 'caught_up' ? 'good' : st.sync_status ? 'warn' : '');
+    setText('#peers', st.connections == null ? NA() : st.connections); drawPeers(st.connections || 0);
+    setText('#ckpt', st.checkpoint_height == null ? NA() : num(st.checkpoint_height));
+    setText('#avgBlock', pub.average_block_seconds ? num(pub.average_block_seconds, 0) + ' s' : NA());
+    setText('#netHr', hps(pub.network_hashrate_observed || pub.network_hashrate));
+
+    // hunt
+    const est = eco.estimate;
+    const blocks = eco.blocks || [];
+    const lastMs = st.last_mined_unix_ms || (blocks[0] && blocks[0].ts) || null;
+    const since = lastMs ? (Date.now() - lastMs) / 1000 : (s.uptime_ms ? s.uptime_ms / 1000 : null);
+    setText('#eta', est ? dur(est.seconds_per_block) : NA()); setText('#perDay', est ? num(est.blocks_per_day, 2) : NA());
+    setText('#sinceLast', since != null ? dur(since) + (lastMs ? '' : '*') : NA());
+    setText('#foundTotal', num(blocks.length) + (st.session_mined_blocks != null ? ` (${S.lang === 'zh' ? '本次' : 'run'} ${st.session_mined_blocks})` : ''));
+    const prob = est && since != null ? 1 - Math.exp(-since / est.seconds_per_block) : null;
+    C.ring($('#luck'), prob || 0, { width: 10, pad: 10, colors: ['#3dff9e', '#ffd84d', '#ff4fd8'] });
+    $('#luckPct').textContent = prob == null ? '—' : (prob * 100).toFixed(0) + '%';
+    $('#shareLine').textContent = est && est.network_share != null ? t('share', { p: (est.network_share * 100).toFixed(2) }) : (s.public_enabled ? (s.public_error ? t('public_err') : '') : t('public_off'));
+
+    // earnings
+    const b = eco.block || {};
+    setText('#sipDay', est ? num(est.sip_per_day_available, 2) : '—');
+    setText('#perBlock', b.available != null ? num(b.available, 4) + ' SIP' : NA());
+    setText('#matured', num(eco.matured_sip || 0, 2) + ' SIP'); setText('#pending', num(eco.pending_sip || 0, 2) + ' SIP');
+    const nc = eco.next_change; setText('#nextCut', nc ? (S.lang === 'zh' ? `${num(nc.blocks_left)} 塊後` : `in ${num(nc.blocks_left)} blk`) : NA()); $('#nextCut').title = nc ? `#${nc.height} → ${(nc.subsidy / 1e8).toFixed(4)} SIP` : '';
+    $('#modeTag').textContent = (st.reward_mode || 'n/a').toUpperCase();
+    if (b.subsidy) {
+      const parts = [[b.available, '#3dff9e', t('avail_short')], [b.voyager_to_pool, '#b14dff', t('to_pool')], [b.burn, '#ff4d6a', t('burn')], [b.dev_fund, '#64719a', t('dev_fund')], [b.holder_pool, '#ffd84d', t('pool3')]];
+      $('#splitBar').innerHTML = parts.map(p => `<i style="width:${(p[0] / b.subsidy * 100).toFixed(2)}%;background:${p[1]}" title="${esc(p[2])}"></i>`).join('');
+      $('#splitLegend').innerHTML = parts.map(p => `<span><i style="background:${p[1]}"></i>${esc(p[2])} ${num(p[0], 2)}</span>`).join('');
+      $('#splitBar').title = t('voyager_note');
+    }
+
+    // cpu
+    $('#cpuModel').textContent = hw.cpu_model ? `${hw.cpu_model} · ${hw.physical_cores ?? '?'}C/${hw.logical_cores ?? '?'}T` : '';
+    const cores = sys.cores || [], box = $('#cores');
+    if (box.children.length !== cores.length) box.innerHTML = cores.map((_, i) => `<div class="core"><em>${i}</em><i></i><span></span></div>`).join('');
+    cores.forEach((v, i) => { const c = box.children[i]; c.querySelector('i').style.height = (v || 0) + '%'; c.querySelector('span').textContent = v == null ? '' : Math.round(v); c.classList.toggle('hot', v > 90); });
+    setText('#cpuTotal', sys.cpu_total == null ? NA() : sys.cpu_total.toFixed(0) + '%');
+    setText('#minerCpu', sys.proc && sys.proc.cpu_pct != null ? sys.proc.cpu_pct.toFixed(0) + '%' : NA());
+    setText('#load', sys.load ? sys.load.map(x => x.toFixed(2)).join(' ') : NA());
+
+    // memory
+    const mem = sys.mem || {}, rss = st.miner_rss_bytes || (sys.proc || {}).rss;
+    const used = mem.total && mem.available ? mem.total - mem.available : null;
+    C.donut($('#memDonut'), [{ v: rss || 0, c: '#22e5ff', glow: true }, { v: Math.max(0, (used || 0) - (rss || 0)), c: '#b14dff' }, { v: mem.available || 0, c: 'rgba(255,255,255,.14)' }]);
+    setText('#rss', bytes(rss)); setText('#memOther', used != null ? bytes(Math.max(0, used - (rss || 0))) : NA()); setText('#memAvail', bytes(mem.available));
+    setText('#fastNeed', bytes(hw.fast_memory_bytes));
+    const rx = $('#rxTag'); rx.textContent = st.randomx_mode ? 'RandomX ' + st.randomx_mode.toUpperCase() + (st.randomx_preference ? ' · pref ' + st.randomx_preference : '') : NA(); rx.className = 'tag ' + (st.randomx_mode === 'fast' ? 'good' : st.randomx_mode ? 'warn' : '');
+    setText('#threads', st.threads == null ? NA() : st.threads + (hw.maximum_threads ? ' / ' + hw.maximum_threads : ''));
+    setText('#uptime', dur(s.uptime_ms != null ? s.uptime_ms / 1000 : null));
+    setText('#watchdog', st.watchdog_restarts == null ? NA() : st.watchdog_restarts);
+
+    // controls
+    $('#svcName').textContent = stc.service_name || '';
+    const active = (s.service || {}).active_state;
+    const busy = s.job && s.job.state === 'running';
+    $$('.control .btns .btn').forEach(bt => {
+      const a = bt.dataset.act; bt.disabled = busy || (a === 'start' && (active === 'active' || active === 'activating')) || (a === 'stop' && active !== 'active' && active !== 'activating') || (a === 'restart' && active !== 'active' && active !== 'failed');
+    });
+    const sl = $('#thrSlider');
+    if (hw.maximum_threads) sl.max = hw.maximum_threads;
+    if (!S.thrDirty) { sl.value = st.threads || hw.recommended_threads || 1; }
+    updSlider();
+    $('#thrHint').textContent = hw.recommended_threads ? t('recommended', { r: hw.recommended_threads, m: hw.maximum_threads }) : '';
+    if (S.rxSel == null) S.rxSel = st.randomx_preference || 'auto';
+    $$('#rxSeg button').forEach(x => x.classList.toggle('on', x.dataset.v === S.rxSel));
+    $('#thrApply').disabled = $('#thrAuto').disabled = $('#rxApply').disabled = busy;
+    renderJob(s.job);
+
+    // blocks
+    const tb = $('#blocksTbl tbody');
+    tb.innerHTML = blocks.map(bk => {
+      const done = bk.blocks_left === 0, frac = bk.blocks_left == null ? 0 : 1 - bk.blocks_left / (eco.maturity_blocks || 24);
+      return `<tr><td>#${num(bk.height)}</td><td>${esc(fmtTs(bk.ts))}</td><td>${num(bk.available_sip, 4)}</td><td><div class="mat"><div class="bar"><i style="width:${(frac * 100).toFixed(0)}%"></i></div><span>${done ? '✓' : (bk.blocks_left == null ? NA() : bk.blocks_left)}</span></div></td></tr>`;
+    }).join('');
+    $('#blocksEmpty').hidden = blocks.length > 0;
+    if (S.lastFound != null && blocks.length > S.lastFound) celebrate(blocks[0]);
+    S.lastFound = blocks.length;
+
+    // network
+    setText('#mesh', node.mesh_neighbors ?? NA()); setText('#verAddr', node.verified_addresses ?? NA());
+    setText('#inbound', node.inbound_reachable == null ? NA() : (node.inbound_reachable ? 'yes' : 'no (outbound-only)'));
+    setText('#reorg', node.reorganization_status || NA());
+    $('#peerTbl tbody').innerHTML = (node.peers || []).map(p => `<tr><td>${esc(p.ordinal)}</td><td>${p.head_height == null ? NA() : num(p.head_height)}</td><td>${p.caught_up ? '✓' : '…'}</td><td>${p.initiator ? 'out' : 'in'}</td></tr>`).join('') || `<tr><td colspan="4">${NA()}</td></tr>`;
+    renderStatic(stc, st);
+    renderThrottle(s.throttle);
+  }
+
+  function renderStatic(stc, st) {
+    const pkg = stc.package || {}, netj = pkg.network || {}, build = pkg.build || {}, ver = stc.version || {};
+    $('#boot').innerHTML = (netj.bootstrap || []).map(b => `<li class="pinned"><b>${esc(b.endpoint)}</b><small>${esc(b.fingerprint)}</small></li>`).join('') || `<li>${NA()}</li>`;
+    const vt = $('#verifyTag'); const vok = stc.verify_network && stc.verify_network.ok;
+    vt.textContent = stc.verify_network ? (vok ? 'verify-network ✓' : 'verify-network ✗') : NA(); vt.className = 'tag ' + (vok ? 'good' : stc.verify_network ? 'bad' : '');
+    const nid = st.network_id || netj.network_id;
+    const idMatch = st.network_id && netj.network_id ? (st.network_id === netj.network_id ? ' ✓' : ' ✗') : '';
+    $('#ids').innerHTML = `<div>${t('network_id')}: ${esc(nid || NA())}${idMatch}</div><div>${t('genesis')}: ${esc(netj.genesis_id || NA())}</div>`;
+    const sha = ver.binary_sha256;
+    const st2 = $('#shaTag'); st2.textContent = stc.binary_matches_build == null ? 'SHA ' + t('unknown') : (stc.binary_matches_build ? 'SHA ' + t('verified') + ' ✓' : 'SHA ' + t('mismatch') + ' ✗');
+    st2.className = 'tag ' + (stc.binary_matches_build ? 'good' : stc.binary_matches_build === false ? 'bad' : '');
+    const rows = [[t('version'), ver.version], [t('base_commit'), build.base_commit ? build.base_commit.slice(0, 12) : null], [t('build_status'), build.status],
+      [t('bin_sha'), sha ? sha.slice(0, 16) + '…' + sha.slice(-8) : null], [t('pkg'), pkg.dir], ['ISA', build.required_instruction_set], ['Dashboard', stc.dashboard_version ? 'v' + stc.dashboard_version : null]];
+    $('#integrity').innerHTML = rows.map(r => `<div><span>${esc(r[0])}</span><b>${esc(r[1] || NA())}</b></div>`).join('');
+    const addr = stc.address_full || st.short_address || st.address_preview;
+    $('#addr').textContent = addr || NA(); $('#addr').title = addr || '';
+  }
+
+  function drawPeers(n) {
+    const { ctx, w, h } = C.setup($('#peerViz')); ctx.clearRect(0, 0, w, h);
+    const cx = 14, cy = h / 2; const k = Math.min(n, 8); const tt = performance.now() / 1000;
+    for (let i = 0; i < k; i++) { const x = 34 + i * ((w - 44) / Math.max(1, 7)), y = cy + Math.sin(tt * 2 + i) * 6;
+      ctx.strokeStyle = 'rgba(34,229,255,.35)'; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke();
+      ctx.fillStyle = '#b14dff'; ctx.beginPath(); ctx.arc(x, y, 3.5, 0, 7); ctx.fill(); }
+    ctx.fillStyle = n ? '#22e5ff' : '#ff4d6a'; ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 10; ctx.beginPath(); ctx.arc(cx, cy, 5, 0, 7); ctx.fill(); ctx.shadowBlur = 0;
+  }
+  setInterval(() => { if (S.snap) drawPeers((S.snap.status || {}).connections || 0); }, 120);
+
+  function renderChain() {
+    const c = S.chain || {};
+    let list = [], src = '';
+    if (c.blocks && c.blocks.length > 2) {
+      src = t('public_src');
+      for (let i = 1; i < c.blocks.length; i++) { const a = c.blocks[i - 1], b = c.blocks[i]; if (a.ts && b.ts) list.push({ label: b.height, v: Math.max(0, b.ts - a.ts), mode: b.mode, c: b.mode === 'holder' ? '#ffd84d' : '#22e5ff' }); }
+    } else if (c.local_blocks && c.local_blocks.length > 2) {
+      src = t('local_src');
+      const lb = c.local_blocks.filter(b => b.ts);
+      for (let i = 1; i < lb.length; i++) if (lb[i].height === lb[i - 1].height + 1) list.push({ label: lb[i].height, v: Math.max(0, (lb[i].ts - lb[i - 1].ts) / 1000) });
+    }
+    list = list.slice(-60);
+    btChart.set(list, c.error ? t('public_err') : t('na'));
+    $('#btSource').textContent = src;
+    $('#btLegend').innerHTML = src === t('public_src') ? `<span><i style="background:#22e5ff"></i>Voyager</span><span><i style="background:#ffd84d"></i>Holder</span><span><i style="background:#ff4fd8"></i>${S.lang === 'zh' ? '目標間隔' : 'target interval'}</span>` : '';
+  }
+
+  // ---------- job / controls ----------
+  function renderJob(j) {
+    const box = $('#job');
+    if (!j) { box.hidden = true; return; }
+    box.hidden = false;
+    const icon = { pending: '○', running: '◌', ok: '✓', failed: '✗' };
+    box.innerHTML = `<div class="row-between"><b>${esc(j.action)} ${esc(j.value ?? '')}</b><span class="tag ${j.state === 'ok' ? 'good' : j.state === 'failed' ? 'bad' : 'warn'}">${j.state === 'ok' ? t('job_ok') : j.state === 'failed' ? t('job_failed') : '…'}</span></div>` +
+      j.steps.map(s => `<div class="st ${s.state}"><b>${icon[s.state] || '?'}</b><span>${esc(s.name)}</span></div>${s.output ? `<pre>${esc(s.output)}</pre>` : ''}`).join('');
+    if (S.jobId !== j.id + j.state && j.state !== 'running' && S.jobId) toast((j.state === 'ok' ? '✓ ' : '✗ ') + j.action + ' ' + (j.value || ''), j.state === 'ok' ? 'success' : 'error');
+    S.jobId = j.id + j.state;
+  }
+
+  function confirmBox(title, body) {
+    return new Promise(res => {
+      $('#modalTitle').textContent = title; $('#modalBody').textContent = body; $('#modal').hidden = false; $('#modalYes').focus();
+      const done = v => { $('#modal').hidden = true; $('#modalYes').onclick = $('#modalNo').onclick = null; res(v); };
+      $('#modalYes').onclick = () => done(true); $('#modalNo').onclick = () => done(false);
+    });
+  }
+  async function control(action, value, title, body) {
+    if (!await confirmBox(title, body)) return;
+    try { const r = await api('/api/control', { action, value }); renderJob(r.job); S.thrDirty = false; } catch (e) { toast('✗ ' + e.message, 'error'); }
+  }
+  $$('.control .btns .btn').forEach(b => b.onclick = () => { const a = b.dataset.act; control('service', a, t('confirm_' + a), t('confirm_' + a + '_b')); });
+  function updSlider() { const sl = $('#thrSlider'); $('#thrVal').textContent = sl.value; sl.style.setProperty('--p', ((sl.value - sl.min) / ((sl.max - sl.min) || 1) * 100) + '%'); }
+  $('#thrSlider').oninput = () => { S.thrDirty = true; updSlider(); };
+  $('#thrApply').onclick = () => control('threads', $('#thrSlider').value, t('confirm_threads', { v: $('#thrSlider').value }), t('confirm_cfg_b'));
+  $('#thrAuto').onclick = () => control('threads', 'auto', t('confirm_threads', { v: 'auto' }), t('confirm_cfg_b'));
+  $$('#rxSeg button').forEach(b => b.onclick = () => { S.rxSel = b.dataset.v; $$('#rxSeg button').forEach(x => x.classList.toggle('on', x === b)); });
+  $('#rxApply').onclick = () => control('randomx', S.rxSel, t('confirm_rx', { v: S.rxSel }), t('confirm_cfg_b'));
+  $('#demoBlock').onclick = () => api('/api/demo/block', {}).catch(() => {});
+
+  function celebrate(bk) {
+    C.confetti($('#confetti')); beep();
+    toast('⛏️ ' + t('ev_block_found', { height: bk ? bk.height : '' }), 'success', 8000);
+  }
+
+  // ---------- timeline ----------
+  const ICON = { throttle: '⚖', block_found: '⛏', service: '⚙', watchdog_restart: '🐕', watchdog: '🐕', alert: '🔔', control: '🎛', phase: '↻', new_run: '▶', dashboard: '◆' };
+  function evText(e) {
+    const d = e.data || {};
+    if (e.kind === 'alert') return (d.title || d.rule) + (d.body ? ' — ' + d.body : '');
+    if (e.kind === 'throttle') return '⚖ ' + thEvText(d);
+    const k = 'ev_' + e.kind; const s = t(k, Object.fromEntries(Object.entries(d).map(([a, b]) => [a, b ?? '']))); return s === k ? e.kind + ' ' + JSON.stringify(d) : s;
+  }
+  function renderTimeline() {
+    const f = S.tl;
+    const list = S.events.filter(e => f === 'all' || (f === 'alert' ? (e.kind === 'alert' || e.severity !== 'info') : e.kind !== 'alert')).slice(0, 150);
+    $('#timeline').innerHTML = list.map(e => `<li class="${esc(e.severity)}" data-icon="${ICON[e.kind] || '•'}"><div class="t">${esc(fmtTs(e.ts))}</div><div class="m">${esc(evText(e))}</div></li>`).join('') || `<li data-icon="•"><div class="m">—</div></li>`;
+  }
+  $$('#tlSeg button').forEach(b => b.onclick = () => { S.tl = b.dataset.f; $$('#tlSeg button').forEach(x => x.classList.toggle('on', x === b)); renderTimeline(); });
+
+  // ---------- logs ----------
+  function logVisible(l) { return !S.srcOff.has(l.src) && (LV[l.lvl] ?? 1) >= LV[S.lvl] && (!S.q || l.text.toLowerCase().includes(S.q)); }
+  function logHtml(l, isNew) {
+    let tx = esc(l.text);
+    if (S.q) { const re = new RegExp(S.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'); tx = tx.replace(re, m => '<mark>' + m + '</mark>'); }
+    return `<div class="l ${l.lvl}${isNew ? ' new' : ''}"><span class="ts">${l.ts ? esc(fmtTs(l.ts)) : '—'}</span><span class="src">${esc(l.src)}</span><span class="tx">${tx}</span></div>`;
+  }
+  function renderLogs(full) {
+    const v = $('#logview');
+    const vis = S.logs.filter(logVisible).slice(-1200);
+    v.innerHTML = vis.map(l => logHtml(l)).join('');
+    $('#logCount').textContent = `${vis.length} / ${S.logs.length}`;
+    if (S.follow) v.scrollTop = v.scrollHeight;
+  }
+  function addLog(l) {
+    S.logs.push(l); if (S.logs.length > 4000) S.logs.splice(0, 1000);
+    if (!logVisible(l)) return;
+    const v = $('#logview'); v.insertAdjacentHTML('beforeend', logHtml(l, true));
+    while (v.children.length > 1200) v.firstChild.remove();
+    $('#logCount').textContent = `${v.children.length} / ${S.logs.length}`;
+    if (S.follow) v.scrollTop = v.scrollHeight;
+  }
+  $$('#srcSeg button').forEach(b => b.onclick = () => { b.classList.toggle('on'); b.classList.contains('on') ? S.srcOff.delete(b.dataset.s) : S.srcOff.add(b.dataset.s); renderLogs(); });
+  $('#lvlSel').onchange = e => { S.lvl = e.target.value; renderLogs(); };
+  let qT; $('#logSearch').oninput = e => { clearTimeout(qT); qT = setTimeout(() => { S.q = e.target.value.trim().toLowerCase(); renderLogs(); }, 120); };
+  const setFollow = v => { S.follow = v; $('#followBtn').classList.toggle('on', v); if (v) $('#logview').scrollTop = 1e9; };
+  $('#followBtn').onclick = () => setFollow(!S.follow);
+  $('#logview').addEventListener('wheel', e => { if (e.deltaY < 0) setFollow(false); }, { passive: true });
+  $('#dlBtn').onclick = () => { const blob = new Blob([S.logs.filter(logVisible).map(l => `${l.ts ? new Date(l.ts).toISOString() : '-'}\t${l.src}\t${l.lvl}\t${l.text}`).join('\n')], { type: 'text/plain' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'siworld-miner-logs.txt'; a.click(); };
+
+  // ---------- alerts drawer ----------
+  const RULES = [['block_found'], ['miner_stopped'], ['miner_crashed'], ['watchdog_restart'], ['sync_stuck', 'minutes'], ['zero_peers', 'minutes'], ['hashrate_drop', 'percent', 'minutes']];
+  function renderRules() {
+    if (!S.cfg) return; const a = S.cfg.alerts;
+    $('#rules').innerHTML = RULES.map(([k, ...f]) => { const r = a.rules[k] || {};
+      return `<div class="rule" data-rule="${k}"><div class="row-between"><label class="switch"><input type="checkbox" ${r.enabled ? 'checked' : ''} data-k="enabled"><i></i><span>${esc(t('r_' + k))}</span></label></div>` +
+        (f.length ? `<div class="row-between">${f.map(x => `<small>${x === 'percent' ? '<' : '≥'} <input type="number" data-k="${x}" value="${esc(r[x])}" min="1"> ${esc(t(x))}</small>`).join('')}</div>` : '') + '</div>'; }).join('');
+    $('#toastOn').checked = !!a.windows_toast; $('#tgOn').checked = !!a.telegram.enabled; $('#tgChat').value = a.telegram.chat_id || '';
+    $('#tgToken').value = ''; $('#tgState').textContent = a.telegram.bot_token_set ? t('tg_set') : t('tg_unset'); $('#cooldown').value = a.cooldown_minutes;
+  }
+  const openDrawer = v => { $('#drawer').classList.toggle('open', v); $('#drawer').setAttribute('aria-hidden', !v); };
+  $('#alertsBtn').onclick = () => openDrawer(true); $('#drawerClose').onclick = () => openDrawer(false);
+  $('#saveAlerts').onclick = async () => {
+    const rules = {}; $$('.rule').forEach(el => { const r = {}; el.querySelectorAll('[data-k]').forEach(i => r[i.dataset.k] = i.type === 'checkbox' ? i.checked : +i.value); rules[el.dataset.rule] = r; });
+    try { const r = await api('/api/alerts/config', { rules, windows_toast: $('#toastOn').checked, cooldown_minutes: +$('#cooldown').value,
+      telegram: { enabled: $('#tgOn').checked, chat_id: $('#tgChat').value, bot_token: $('#tgToken').value } });
+      S.cfg = r.config; renderRules(); toast('✓ ' + t('saved'), 'success'); } catch (e) { toast('✗ ' + e.message, 'error'); }
+  };
+  $$('[data-test]').forEach(b => b.onclick = async () => { $('#testResult').textContent = '…';
+    try { const r = await api('/api/alerts/test', { channel: b.dataset.test }); $('#testResult').textContent = Object.entries(r.results).map(([k, v]) => `${k}: ${v.ok ? '✓' : '✗'} ${v.detail || ''}`).join('\n'); } catch (e) { $('#testResult').textContent = '✗ ' + e.message; } });
+
+  // ---------- misc UI ----------
+  $('#langBtn').onclick = () => { S.lang = S.lang === 'zh' ? 'en' : 'zh'; localStorage.setItem('siwdash.lang', S.lang); applyLang(); loadHistory(); };
+  const updSound = () => { $('#soundBtn').textContent = S.sound ? '🔊' : '🔈'; };
+  $('#soundBtn').onclick = () => { S.sound = !S.sound; localStorage.setItem('siwdash.sound', S.sound ? '1' : '0'); updSound(); if (S.sound) beep(); };
+  $('#copyAddr').onclick = async () => { const a = $('#addr').title; if (!a) return; try { await navigator.clipboard.writeText(a); } catch (e) { const r = document.createRange(); r.selectNodeContents($('#addr')); getSelection().removeAllRanges(); getSelection().addRange(r); document.execCommand('copy'); } toast('✓ ' + t('copied'), 'success', 1800); };
+  $('#helpClose').onclick = () => $('#help').hidden = true;
+  document.addEventListener('keydown', e => {
+    if (e.target.matches('input,select,textarea')) { if (e.key === 'Escape') e.target.blur(); return; }
+    if (e.key === 'Escape') { $('#help').hidden = true; $('#modal').hidden = true; openDrawer(false); }
+    else if (e.key === '?') $('#help').hidden = false;
+    else if (e.key === '/') { e.preventDefault(); $('#logSearch').focus(); $('#logs').scrollIntoView(); }
+    else if ('1234'.includes(e.key) && e.key.length === 1) setRange([3600, 21600, 86400, 604800][+e.key - 1]);
+    else if (e.key.toLowerCase() === 'f') setFollow(!S.follow);
+    else if (e.key.toLowerCase() === 'a') openDrawer(!$('#drawer').classList.contains('open'));
+    else if (e.key.toLowerCase() === 'l') $('#langBtn').click();
+  });
+  document.addEventListener('pointermove', e => { const c = e.target.closest && e.target.closest('.card'); if (!c) return; const r = c.getBoundingClientRect(); c.style.setProperty('--mx', (e.clientX - r.left) + 'px'); c.style.setProperty('--my', (e.clientY - r.top) + 'px'); });
+  const secs = $$('main section'); const navs = $$('#nav a');
+  addEventListener('scroll', () => { let cur = secs[0].id; for (const s of secs) if (s.getBoundingClientRect().top < 140) cur = s.id; navs.forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + cur)); }, { passive: true });
+
+
+  // ---------- smart throttle ----------
+  const thChart = new C.LineChart($('#thChart'), {
+    yFmt: v => Math.round(v) + '%', yMin: 0,
+    xFmt: (ms, full) => full ? fmtTime(ms, true) : (S.range > 86400 ? new Date(ms).toLocaleDateString() : fmtTime(ms).slice(0, 5)),
+    series: [{ k: 'sys_cpu', c: '#22e5ff', w: 1.6, fill: 'rgba(34,229,255,.12)', n: () => t('th_cpu_series') },
+             { k: 'others', c: '#ff9b3d', w: 1.6, n: () => t('th_others_series') },
+             { k: 'level', c: '#3dff9e', w: 2, step: true, dash: [6, 3], glow: true, n: () => t('th_level_series') }]
+  });
+  $('#thLegend').innerHTML = '<span><i style="background:#22e5ff"></i><b data-i18n="th_cpu_series"></b></span><span><i style="background:#ff9b3d"></i><b data-i18n="th_others_series"></b></span><span><i style="background:#3dff9e"></i><b data-i18n="th_level_series"></b></span>';
+  const RS_BAD = new Set(['cpu_hot', 'gpu_hot', 'ram_low']);
+  const RS_GOOD = new Set(['full_power', 'cap']);
+  function thEvText(d) {
+    const a = t('a_' + d.action) || d.action;
+    const r = (d.reason || '').split(',').filter(Boolean).map(x => t('rs_' + x)).join(' · ');
+    const lvl = d.to === undefined ? '' : (d.to === null ? ' → ' + t('unlimited') : ' → ' + d.to + '%');
+    return a + lvl + (r ? ' · ' + r : '') + (d.text ? ' · ' + d.text : '');
+  }
+  function renderThrottle(th) {
+    if (!th) return;
+    const m = th.metrics || {};
+    $('#thEnabled').checked = !!th.enabled;
+    const st = $('#thStatus'); st.textContent = t('th_' + th.status);
+    st.className = 'tag ' + ({ full: 'good', throttled: 'warn', paused: 'bad' }[th.status] || '');
+    const lvl = th.status === 'paused' ? 0 : (th.level == null ? 100 : th.level);
+    const active = th.status === 'full' || th.status === 'throttled' || th.status === 'paused';
+    C.ring($('#thRing'), active ? lvl / 100 : 0, { width: 12, pad: 12, colors: th.status === 'paused' ? ['#ff4d6a', '#ff9b3d'] : ['#3dff9e', '#22e5ff', '#b14dff'] });
+    $('#thLevel').textContent = !active ? '—' : (th.level == null && !th.paused ? '100%' : lvl + '%');
+    $('#thReasons').innerHTML = (th.reasons || []).map(r => `<span class="chip ${RS_BAD.has(r) ? 'bad' : RS_GOOD.has(r) ? 'good' : 'warn'}">${esc(t('rs_' + r))}</span>`).join('');
+    $$('#thProfile button').forEach(b => b.classList.toggle('on', b.dataset.p === th.configured_profile));
+    const src = m.source === 'windows' ? t('src_windows') : m.source === 'demo' ? t('src_demo') : t('src_linux');
+    $('#thMeta').textContent = `${src} · ${t('mech')}: ${th.mechanism}${th.profile && th.profile !== th.configured_profile ? ' · ' + t('schedule') + ': ' + th.profile.toUpperCase() : ''}${th.last_change ? ' · ' + t('last_change') + ' ' + fmtTime(th.last_change) : ''}${th.last_error ? ' · ⚠ ' + th.last_error : ''}${m.windows_error ? ' · ⚠ ' + m.windows_error : ''}`;
+    const cfg = (S.cfg && S.cfg.throttle) || {};
+    const pct = v => v == null ? NA() : Math.round(v) + '%';
+    const tiles = [
+      ['m_total', pct(m.cpu_total), m.cpu_total, false],
+      ['m_others', pct(th.others_ema ?? m.others_cpu), th.others_ema ?? m.others_cpu, (th.reasons || []).includes('heavy_apps')],
+      ['m_miner', pct(m.miner_cpu), m.miner_cpu, false],
+      ['m_gpu', pct(m.gpu), m.gpu, (th.reasons || []).includes('gpu_busy')],
+      ['m_ctemp', m.cpu_temp == null ? NA() : m.cpu_temp.toFixed(0) + ' °C', m.cpu_temp == null ? null : m.cpu_temp / 1.1, (th.reasons || []).includes('cpu_hot')],
+      ['m_gtemp', m.gpu_temp == null ? NA() : m.gpu_temp.toFixed(0) + ' °C', m.gpu_temp == null ? null : m.gpu_temp / 1.1, (th.reasons || []).includes('gpu_hot')],
+      ['m_ram', bytes(m.mem_avail_bytes), m.mem_avail_bytes && m.mem_total_bytes ? 100 * m.mem_avail_bytes / m.mem_total_bytes : null, (th.reasons || []).includes('ram_low')],
+      ['m_idle', m.idle_s == null ? NA() : dur(m.idle_s), m.idle_s == null ? null : Math.min(100, m.idle_s / ((cfg.idle_minutes || 5) * 60) * 100), (th.reasons || []).includes('user_active')],
+    ];
+    $('#thMetrics').innerHTML = tiles.map(([k, v, p, al]) => `<div class="mt${al ? ' alert' : ''}"><span>${esc(t(k))}</span><b>${esc(v)}</b><div class="bar"><i style="width:${p == null ? 0 : Math.max(0, Math.min(100, p)).toFixed(0)}%"></i></div></div>`).join('');
+    const hist = S.events.filter(e => e.kind === 'throttle').slice(0, 30);
+    $('#thHist').innerHTML = hist.map(e => `<li><b>${esc(fmtTs(e.ts))}</b>${esc(thEvText(e.data || {}))}</li>`).join('') || `<li>${esc(t('th_hist_empty'))}</li>`;
+  }
+  function fillThrottleForm() {
+    const tc = S.cfg && S.cfg.throttle; if (!tc) return;
+    $$('#thForm [data-k]').forEach(i => { const v = tc[i.dataset.k]; if (i.type === 'checkbox') i.checked = !!v; else i.value = v ?? ''; });
+    const days = t('days_lbl');
+    const dayChar = i => S.lang === 'zh' ? days[i] : days[i];
+    $('#thSched').innerHTML = (tc.schedule || []).map((w, n) => `<div class="sched" data-n="${n}">
+      <label class="switch"><input type="checkbox" data-s="enabled" ${w.enabled ? 'checked' : ''}><i></i></label>
+      <input type="time" data-s="start" value="${esc(w.start)}"> → <input type="time" data-s="end" value="${esc(w.end)}">
+      <select data-s="profile">${['max', 'balanced', 'eco', 'custom', 'pause'].map(p => `<option value="${p}" ${w.profile === p ? 'selected' : ''}>${p.toUpperCase()}</option>`).join('')}</select>
+      <div class="days">${[0, 1, 2, 3, 4, 5, 6].map(d => `<button type="button" data-d="${d}" class="${(w.days || []).includes(d) ? 'on' : ''}">${esc(dayChar(d))}</button>`).join('')}</div></div>`).join('');
+    $$('#thSched .days button').forEach(b => b.onclick = () => b.classList.toggle('on'));
+  }
+  async function saveThrottle(extra) {
+    const body = Object.assign({}, extra || {});
+    if (!extra) {
+      $$('#thForm [data-k]').forEach(i => body[i.dataset.k] = i.type === 'checkbox' ? i.checked : (i.tagName === 'SELECT' ? i.value : +i.value));
+      body.schedule = $$('#thSched .sched').map(r => ({ enabled: r.querySelector('[data-s=enabled]').checked, start: r.querySelector('[data-s=start]').value,
+        end: r.querySelector('[data-s=end]').value, profile: r.querySelector('[data-s=profile]').value, days: $$('#thSched .sched[data-n="' + r.dataset.n + '"] .days button.on').map(b => +b.dataset.d) }));
+    }
+    try { const r = await api('/api/throttle/config', body); S.cfg = r.config; fillThrottleForm(); toast('✓ ' + t('saved'), 'success', 2000); }
+    catch (e) { toast('✗ ' + e.message, 'error'); }
+  }
+  $('#thEnabled').onchange = e => saveThrottle({ enabled: e.target.checked });
+  $$('#thProfile button').forEach(b => b.onclick = () => saveThrottle({ profile: b.dataset.p }));
+  $('#thSave').onclick = () => saveThrottle();
+
+  // ---------- live stream ----------
+  function connect() {
+    const es = new EventSource('/api/stream');
+    es.onopen = () => { S.connected = true; $('#live').classList.add('on'); $('#liveText').textContent = 'LIVE'; };
+    es.onerror = () => { S.connected = false; $('#live').classList.remove('on'); $('#liveText').textContent = 'OFFLINE'; };
+    es.addEventListener('snapshot', m => render(JSON.parse(m.data)));
+    es.addEventListener('log', m => addLog(JSON.parse(m.data)));
+    es.addEventListener('chain', m => { S.chain = JSON.parse(m.data); renderChain(); });
+    es.addEventListener('event', m => { const e = JSON.parse(m.data); S.events.unshift(e); renderTimeline(); if (e.kind === 'alert') toast(evText(e), e.severity === 'success' ? 'success' : 'warning', 7000); });
+    es.addEventListener('alert_delivery', m => { const d = JSON.parse(m.data); for (const [k, v] of Object.entries(d.results || {})) if (!v.ok) toast(`${k} ✗ ${v.detail}`, 'error'); });
+  }
+
+  async function boot() {
+    C.background($('#bg'));
+    updSound(); setFollow(true);
+    try {
+      const b = await api('/api/bootstrap');
+      S.csrf = b.csrf; S.cfg = b.config; S.logs = b.logs || []; S.events = b.events || []; S.chain = b.chain;
+      applyLang(); fillThrottleForm();
+      if (b.snapshot && b.snapshot.ts) render(b.snapshot);
+      renderChain(); renderTimeline(); renderLogs(true);
+    } catch (e) { $('#banner').hidden = false; $('#banner').textContent = 'API: ' + e.message; applyLang(); }
+    setRange(S.range);
+    setInterval(loadHistory, 30000);
+    connect();
+  }
+  boot();
+})();
