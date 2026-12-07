@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   SIWORLD Miner + Dashboard uninstaller for Windows. 解除安裝 SIWORLD 礦機與儀表板。
 .DESCRIPTION

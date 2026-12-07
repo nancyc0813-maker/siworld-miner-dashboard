@@ -1,4 +1,4 @@
-<#
+﻿<#
   Removes the Desktop and Start Menu "SIWORLD 礦機" shortcuts (and the older
   "SIWORLD Miner Dashboard" name) plus %LOCALAPPDATA%\SiworldDashboard.
   Does not touch WSL, the miner or any wallet.

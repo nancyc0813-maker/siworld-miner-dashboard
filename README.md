@@ -16,38 +16,33 @@
 
 ## 🚀 快速開始（一鍵安裝）
 
-**Windows 10 / 11**（需要 AVX2 CPU、建議 ≥ 16 GB 記憶體）：
+**Windows 10 / 11**（需要 AVX2 CPU、建議 ≥ 16 GB 記憶體）
 
-**最簡單：Win+R 一行安裝（不用下載檔案，不會被 SmartScreen 擋）**
+### 方法 1（建議）：貼一行就安裝，不用下載檔案、不會被 SmartScreen 擋
 
 1. 複製下面這一行。
 2. 按鍵盤 **Windows 鍵 + R**，貼上，按 **Enter**。
-3. 看到 UAC（系統管理員）提示時按「是」；如果要求重新開機，自己重開，登入後會自動繼續。
+3. 出現 UAC（系統管理員）提示時按「是」。如果要求重新開機，請自己重開，登入後會自動繼續。
 
 ```
 powershell -NoExit -NoP -EP Bypass -c "[Net.ServicePointManager]::SecurityProtocol=3072;irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1|iex"
 ```
 
-它會先核對 SHA256SUMS 再執行，視窗會一直開著，方便看結果。或者用下面的下載方式：
+也可以打開 PowerShell 貼上：`irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1 | iex`
 
+它會先核對 SHA256SUMS 才執行；下載 Ubuntu 時會顯示進度，優先直接下載（不經過 Microsoft Store），卡住會自動改用 Ubuntu 官方映像檔。視窗會一直開著，方便看結果。
 
-1. 下載 [`SIWORLD-Setup.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Setup.bat)（與 [`SHA256SUMS`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS)），對照雜湊：`certutil -hashfile SIWORLD-Setup.bat SHA256`。
-2. 雙擊執行。可先試跑（只檢查、不更動任何東西）：`SIWORLD-Setup.bat -Check`。
-3. 它會：檢查電腦 → 啟用 WSL2（**只有這一步需要系統管理員權限**，可能需要重新開機；開機登入後會自動繼續，安裝程式**不會自行重開機**）→ 安裝 Ubuntu（不再依賴 ubuntu.exe，也不需要點「Welcome to WSL」）→ 在 Ubuntu 內從 **siworld.io 官方網站** 下載礦工並驗證官方公布的 **SHA-256（不符就中止）** → 安裝儀表板與服務 → 桌面與開始功能表捷徑「SIWORLD 礦機」（獨立視窗，沒有網址列）+ 登入時保持 WSL 運作 → 自動開啟該視窗 <http://127.0.0.1:8787/>。
-4. 第一次開啟會出現**設定精靈**：貼上**你自己的** `sivf1…` 收款地址（或按「建立錢包」在本機離線建立）→ 選擇方案（預設 **ECO**）→ 按「開始挖礦」。
+### 方法 2（備用）：下載 .bat 雙擊
 
-> ⚠️ **SmartScreen「Windows 已保護您的電腦 / 不明的發行者」**：安裝程式**沒有程式碼簽章**（開源專案，沒有付費憑證）。請先核對上面的 SHA-256，再按「其他資訊 → 仍要執行」。你也可以先打開 `SIWORLD-Setup.bat` 用記事本閱讀，內容就是公開的 PowerShell 指令稿（原始碼在 [`windows/SIWORLD-Setup.ps1`](windows/SIWORLD-Setup.ps1)）。
+1. 下載 [`SIWORLD-Setup.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Setup.bat)（與 [`SHA256SUMS`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS)），可用 `certutil -hashfile SIWORLD-Setup.bat SHA256` 對照。
+2. 雙擊執行。被 SmartScreen 擋住時按「其他資訊 → 仍要執行」（沒有程式碼簽章，屬正常）。
+3. 只想先檢查、不更動：`SIWORLD-Setup.bat -Check`。
 
+**安裝流程**：檢查電腦 → 啟用 WSL2（**只有這一步需要系統管理員權限**，可能需要重開機，安裝程式**不會自行重開機**）→ 安裝 Ubuntu 24.04 → 在 Ubuntu 內從 **siworld.io 官方網站** 下載礦工並驗證 **SHA-256（不符就中止）** → 安裝儀表板與服務 → 桌面與開始功能表「SIWORLD 礦機」（獨立視窗）→ 自動開啟。第一次開啟會出現**設定精靈**：貼上**你自己的** `sivf1…` 收款地址 → 選方案（預設 **ECO**）→ 開始挖礦。
 
-**不想被 SmartScreen 擋住？用 PowerShell 一行指令安裝**（從 GitHub 在記憶體中下載，會先核對 SHA256SUMS，檔案不會被標成「來自網際網路」，因此通常不會跳出 SmartScreen）。在一般（非系統管理員）PowerShell 視窗貼上：
+**解除安裝**：下載 [`SIWORLD-Uninstall.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Uninstall.bat) 雙擊。會停止服務、移除礦工與儀表板、捷徑、開機項目與安裝程式加的 `.wslconfig` 設定；**錢包檔案預設保留**（要刪除需加 `-RemoveWallet`），Ubuntu 預設保留（要刪除需加 `-RemoveUbuntu`）。
 
-```powershell
-irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1 | iex
-```
-
-先試跑（只檢查、不更動）：`& ([scriptblock]::Create((irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1))) -Check`
-
-安裝紀錄會寫到 `%USERPROFILE%\SIWORLD-install.log`。安裝失敗時視窗會停住，不會一閃而過。
+安裝紀錄：`%USERPROFILE%\SIWORLD-install.log`。出錯時視窗會停住，不會一閃而過。
 
 若 Microsoft Defender 把官方礦工當成「挖礦程式 / PUA」而擋住，可再執行一次並加上 `-AddDefenderExclusion`（會多一次 UAC，只把 WSL 裡的 siworld-miner 可執行檔加入排除，不會關防護、也不會排除整個資料夾）。預設不會改 Defender。
 
@@ -174,37 +169,25 @@ python3 -m siwdash --demo --port 8799
 
 ## 🚀 Quick start (one click)
 
-**Windows 10 / 11** (AVX2 CPU; ≥ 16 GB RAM recommended):
+**Windows 10 / 11** (AVX2 CPU required, ≥ 16 GB RAM recommended)
 
-**Easiest: one line in Win+R (no file download, so no SmartScreen prompt)**
+**Method 1 (recommended): one line, no file download, no SmartScreen prompt**
 
 1. Copy the line below.
 2. Press **Windows key + R**, paste, press **Enter**.
-3. Click **Yes** on the UAC (administrator) prompt; if a restart is requested, restart yourself and setup resumes after you sign in.
+3. Click **Yes** on the UAC prompt. If a restart is requested, restart yourself; setup resumes after you sign in.
 
 ```
 powershell -NoExit -NoP -EP Bypass -c "[Net.ServicePointManager]::SecurityProtocol=3072;irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1|iex"
 ```
 
-It verifies SHA256SUMS before running anything and keeps the window open. Or use the download:
+Or in a PowerShell window: `irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1 | iex`
 
-1. Download [`SIWORLD-Setup.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Setup.bat) and [`SHA256SUMS`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS); compare with `certutil -hashfile SIWORLD-Setup.bat SHA256`.
-2. Double-click it. To rehearse first (checks only, changes nothing): `SIWORLD-Setup.bat -Check`.
-3. It: checks your PC → enables WSL2 (**the only step needing administrator rights**; a restart may be required and setup resumes after you sign in; the installer **never reboots by itself**) → installs Ubuntu (does not use ubuntu.exe, and you do not need to click through Welcome to WSL) → inside Ubuntu downloads the miner from the **official siworld.io site** and verifies the published **SHA-256 (aborts on mismatch)** → installs the dashboard + services → Desktop and Start Menu shortcuts named SIWORLD 礦機 (standalone app window, no address bar) + a logon keep-alive for WSL → opens that window at <http://127.0.0.1:8787/>.
-4. The first run shows a **setup wizard**: paste **your own** `sivf1…` receiving address (or press “Create wallet” to make one offline on your machine) → pick a profile (default **ECO**) → Start.
+It verifies SHA256SUMS before running anything. The Ubuntu download shows progress, uses the direct web download first (not the Microsoft Store) and falls back to the official ubuntu.com image if it stalls.
 
-> ⚠️ **SmartScreen “Windows protected your PC / unknown publisher”**: the installer is **unsigned** (open-source project, no paid certificate). Verify the SHA-256 above, then choose “More info → Run anyway”. You can also open `SIWORLD-Setup.bat` in Notepad: it is plain, readable PowerShell (source: [`windows/SIWORLD-Setup.ps1`](windows/SIWORLD-Setup.ps1)).
+**Method 2 (backup): download the .bat and double-click it** — [`SIWORLD-Setup.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Setup.bat) + [`SHA256SUMS`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS). SmartScreen: “More info → Run anyway” (unsigned). Dry run: `SIWORLD-Setup.bat -Check`.
 
-
-**Prefer to skip SmartScreen?** Install from PowerShell with a one-liner (downloads into memory from GitHub, verifies SHA256SUMS first; the script is never saved as a from-the-Internet file, so SmartScreen usually does not appear). Paste this in a normal (non-admin) PowerShell window:
-
-```powershell
-irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1 | iex
-```
-
-Dry run (checks only): `& ([scriptblock]::Create((irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1))) -Check`
-
-A log is written to `%USERPROFILE%\SIWORLD-install.log`. On failure the window stays open.
+**Uninstall**: [`SIWORLD-Uninstall.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Uninstall.bat). Stops the services, removes the miner, dashboard, shortcuts, startup entries and the `.wslconfig` lines the installer added. Wallet files are kept unless `-RemoveWallet`; the Ubuntu distro is kept unless `-RemoveUbuntu`.
 
 If Microsoft Defender flags the official miner as a PUA / coin miner, re-run with `-AddDefenderExclusion` (one extra UAC prompt; adds an exclusion for the siworld-miner executable inside WSL only). Off by default; Defender is otherwise left alone.
 

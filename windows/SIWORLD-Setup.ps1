@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   SIWORLD Miner + Dashboard one-click installer for Windows (WSL2 + Ubuntu). Unsigned - see README.
 .DESCRIPTION
@@ -639,7 +639,13 @@ function Install-WslUbuntu([string]$name) {
   $a = @('--install', '-d', $online, '--web-download', '--no-launch')
   if ($target -ne $online) { $a += @('--name', $target, '--location', (Join-Path $script:AppDir ('wsl\' + $target))) }
   Say '下載並安裝 Ubuntu 24.04（約 400 MB，下面會顯示進度；最多等 20 分鐘，超過會自動改用其他下載方式）。Downloading Ubuntu 24.04 (web download, up to 20 min, then a fallback).'
-  $r = Invoke-WslLive $a -TimeoutSec 1200 -Label '下載 Ubuntu / downloading Ubuntu'
+  if ($env:SIWORLD_TEST_FORCE_IMAGE -eq '1') {
+    # test hook: exercise the ubuntu.com image fallback as if the web download had failed
+    Warn 'SIWORLD_TEST_FORCE_IMAGE=1: skipping the web download'
+    $r = @{ Code = -2; TimedOut = $false }
+  } else {
+    $r = Invoke-WslLive $a -TimeoutSec 1200 -Label '下載 Ubuntu / downloading Ubuntu'
+  }
   $found = Wait-WslDistro $target 30
   if ($found -and (Test-WslRoot $found)) { return $found }
   if ($found) {
@@ -768,7 +774,10 @@ function Invoke-HttpGet([string]$url, [int]$retries = 5, [int]$timeoutSec = 60) 
   $last = $null
   for ($i = 1; $i -le $retries; $i++) {
     try {
-      return (Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec $timeoutSec).Content
+      $c = (Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec $timeoutSec).Content
+      # PS 5.1 returns byte[] (not a string) when the server does not send a text/* content type
+      if ($c -is [byte[]]) { $c = [Text.Encoding]::UTF8.GetString($c) }
+      return [string]$c
     } catch {
       $last = $_
       Warn "download failed (try $i/$retries): $url — $($_.Exception.Message)"

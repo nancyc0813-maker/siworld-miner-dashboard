@@ -1,4 +1,4 @@
-<#
+﻿<#
   SIWORLD Miner Dashboard - Windows shortcuts (for WSL installs).
   Creates Desktop and Start Menu shortcuts named "SIWORLD 礦機" that:
     1. wake WSL and start the dashboard service if it is down (wsl -d <distro>);

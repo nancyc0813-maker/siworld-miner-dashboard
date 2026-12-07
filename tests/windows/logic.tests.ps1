@@ -1,4 +1,4 @@
-# Pure-logic tests for windows/SIWORLD-Setup.ps1 (run with: pwsh -File tests/windows/logic.tests.ps1)
+﻿# Pure-logic tests for windows/SIWORLD-Setup.ps1 (run with: pwsh -File tests/windows/logic.tests.ps1)
 $ErrorActionPreference = 'Stop'
 $env:SIWORLD_SETUP_LIB = '1'
 . (Join-Path $PSScriptRoot '../../windows/SIWORLD-Setup.ps1')
