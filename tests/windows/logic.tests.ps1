@@ -90,4 +90,36 @@ try {
   Assert ($changed2 -eq $false) 'second merge is idempotent'
 } finally { Remove-Item -Force -ErrorAction SilentlyContinue $tmp }
 
+# v1.1.2 regressions
+$setupSrc = Get-Content -Raw (Join-Path $PSScriptRoot '../../windows/SIWORLD-Setup.ps1')
+Assert ($setupSrc -match "'--exec'\) \+ \`$Cmd") 'Invoke-WslUtf8 uses --exec (no Linux shell re-parsing of Windows paths)'
+Assert ($setupSrc -notmatch "'--', 'wslpath'") 'wslpath is never called through "wsl --" (bash would strip backslashes)'
+Assert ($setupSrc -notmatch "-u \`$user -- bash -c") 'Linux installer started with --exec, not "-- bash -c"'
+Assert ($setupSrc -notmatch "'-Command', \`$script") 'Defender exclusion uses -EncodedCommand'
+$onl = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot '../../windows/online-install.ps1'))
+Assert (-not ($onl.Length -ge 3 -and $onl[0] -eq 239 -and $onl[1] -eq 187)) 'online script has no BOM (PS 5.1 irm|iex)'
+Assert (@($onl | Where-Object { $_ -gt 127 }).Count -eq 0) 'online script is ASCII-only (irm decodes Latin-1)'
+$e = $null; [void][Management.Automation.Language.Parser]::ParseInput([Text.Encoding]::GetEncoding(28591).GetString($onl), [ref]$null, [ref]$e)
+Assert ($e.Count -eq 0) 'online script parses when decoded as Latin-1 (what PS 5.1 irm does)'
+# resume settings round-trip (long address must not go on a command line)
+$tmpApp = Join-Path ([IO.Path]::GetTempPath()) ('siw-app-' + [guid]::NewGuid().ToString())
+$script:AppDir = $tmpApp
+New-Item -ItemType Directory -Force -Path (Join-Path $tmpApp 'Setup') | Out-Null
+try {
+  $cfg = [ordered]@{ PresetAddress = $good; AutoStart = $true; AddDefenderExclusion = $false; ThrottleProfile = 'balanced'; Distro = 'Ubuntu-24.04'; Port = 8790 }
+  [IO.File]::WriteAllText((Get-ResumeFile), (ConvertTo-Json $cfg -Compress))
+  $script:BoundParams = @{ Resume = $true }
+  $script:PresetAddress = ''; $script:AutoStart = $false; $script:ThrottleProfile = 'eco'; $script:Distro = 'Ubuntu'; $script:Port = 8787
+  Import-ResumeSettings
+  Assert ($script:PresetAddress -eq $good) 'resume restores the full 2042-char address from resume.json'
+  Assert ([bool]$script:AutoStart -and $script:ThrottleProfile -eq 'balanced' -and $script:Distro -eq 'Ubuntu-24.04' -and $script:Port -eq 8790) 'resume restores autostart/profile/distro/port'
+  $script:BoundParams = @{ Resume = $true; ThrottleProfile = 'max' }; $script:ThrottleProfile = 'max'
+  Import-ResumeSettings
+  Assert ($script:ThrottleProfile -eq 'max') 'explicit parameter wins over resume.json'
+  $ps64Len = 'C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe'.Length + 2
+  $cmdLen = $ps64Len + (' -NoProfile -ExecutionPolicy Bypass -File "C:\Users\ABCDEFGHIJKLMNOPQRST\AppData\Local\SiworldDashboard\Setup\SIWORLD-Setup.ps1" -Resume').Length
+  Assert ($cmdLen -lt 260) "RunOnce command fits in 260 chars even with a 20-char user name ($cmdLen)"
+  Assert ($setupSrc -notmatch "argList \+= @\('-PresetAddress'") 'resume command line never carries the address'
+} finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmpApp }
+
 if ($fail) { Write-Output "$fail failed"; exit 1 } else { Write-Output 'all windows logic tests passed' }

@@ -60,11 +60,13 @@ bat = ("@echo off\r\nchcp 65001 >nul\r\nsetlocal\r\ntitle SIWORLD Miner Setup\r\
        "\"%PS64%\" -NoProfile -ExecutionPolicy Bypass -File \"%TMPPS%\" %*\r\n"
        "set RC=%ERRORLEVEL%\r\nif not %RC%==0 pause\r\nexit /b %RC%\r\n"
        "##PS1##\r\n")
-open(out + "/SIWORLD-Setup.bat", "w", newline="", encoding="utf-8-sig").write(bat + ps.replace("\r\n", "\n").replace("\n", "\r\n"))
+# NO BOM in the .bat: on an English (CP437) console a BOM turns line 1 into "'\ufeff@echo' is not recognized"
+# and leaves echo on. ReadAllText() still reads the UTF-8 payload correctly without a BOM.
+open(out + "/SIWORLD-Setup.bat", "w", newline="", encoding="utf-8").write(bat + ps.replace("\r\n", "\n").replace("\n", "\r\n"))
 PY
 if [ -f windows/online-install.ps1 ]; then
-  # UTF-8 BOM so Windows PowerShell 5.1 parses it; the published name is SIWORLD-Online.ps1
-  python3 -c "import pathlib; p=pathlib.Path('windows/online-install.ps1'); pathlib.Path('$OUT/SIWORLD-Online.ps1').write_text(p.read_text(encoding='utf-8'), encoding='utf-8-sig', newline='\r\n')"
+  # ASCII, NO BOM: PS 5.1 'irm' decodes release assets as Latin-1, so a BOM breaks '| iex' (parse errors).
+  python3 -c "import pathlib; t=pathlib.Path('windows/online-install.ps1').read_text(encoding='utf-8'); t.encode('ascii'); pathlib.Path('$OUT/SIWORLD-Online.ps1').write_text(t, encoding='ascii', newline='\r\n')"
 fi
 (cd "$OUT" && sha256sum SIWORLD-Setup.bat SIWORLD-Setup.ps1 install.sh SIWORLD-Online.ps1 > SHA256SUMS 2>/dev/null || sha256sum SIWORLD-Setup.bat SIWORLD-Setup.ps1 install.sh > SHA256SUMS)
 

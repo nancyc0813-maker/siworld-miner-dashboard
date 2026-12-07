@@ -64,6 +64,8 @@ $script:LogPath = Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } elseif 
 $script:SelfPath = $PSCommandPath
 $script:FromBat = ($env:SIWORLD_FROM_BAT -eq '1')
 $script:TranscriptStarted = $false
+$script:BoundParams = @{} + $PSBoundParameters
+$script:SetupMutex = $null
 
 function Get-SiworldAppShortcutName {
   # "SIWORLD 礦機" from code points so Windows PowerShell 5.1 can parse this file without a UTF-8 BOM.
@@ -97,6 +99,12 @@ function Get-Ps64 {
 
 function Write-SiworldLog([string]$level, [string]$m) {
   $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $level, $m
+  if ($script:TranscriptStarted) {
+    # Start-Transcript holds the log open in Windows PowerShell 5.1 (Add-Content fails); the transcript
+    # already records Write-Host output, so only echo lines that were not printed (errors / stack traces).
+    if ($level -eq 'ERROR') { Write-Host $line -ForegroundColor DarkGray }
+    return
+  }
   try { Add-Content -LiteralPath $script:LogPath -Value $line -Encoding UTF8 } catch {}
 }
 
@@ -207,7 +215,9 @@ function Invoke-WslUtf8 {
   param([string]$DistroName, [string]$User, [string[]]$Cmd, [int]$TimeoutSec = 0)
   $a = @('-d', $DistroName)
   if ($User) { $a += @('-u', $User) }
-  $a += @('--') + $Cmd
+  # --exec (not --): '--' hands the rest to the Linux login shell, which strips the backslashes of
+  # Windows paths (C:\Users\x -> C:Usersx) and expands $ in arguments. --exec passes argv verbatim.
+  $a += @('--cd', '~', '--exec') + $Cmd
   return (Invoke-Native -File 'wsl.exe' -ArgList $a -TimeoutSec $TimeoutSec)
 }
 
@@ -351,7 +361,11 @@ function Save-SelfToAppDir {
   $dir = Join-Path $script:AppDir 'Setup'
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   $dest = Join-Path $dir 'SIWORLD-Setup.ps1'
-  if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {
+  $same = $false
+  try { $same = ($PSCommandPath -and ([IO.Path]::GetFullPath($PSCommandPath) -eq [IO.Path]::GetFullPath($dest))) } catch {}
+  if ($same) {
+    # already running from the saved copy (resume after reboot): nothing to copy
+  } elseif ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {
     Copy-Item -Force -LiteralPath $PSCommandPath $dest
   } elseif ($script:SelfPath -and (Test-Path -LiteralPath $script:SelfPath)) {
     Copy-Item -Force -LiteralPath $script:SelfPath $dest
@@ -368,38 +382,59 @@ function Save-SelfToAppDir {
 
 function Unregister-Resume {
   Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'SiworldSetup' -ErrorAction SilentlyContinue
+  Remove-Item -Force -ErrorAction SilentlyContinue (Get-ResumeFile)
   try { Unregister-ScheduledTask -TaskName $script:ResumeTask -Confirm:$false -ErrorAction SilentlyContinue } catch {}
   try { schtasks.exe /Delete /TN $script:ResumeTask /F 2>$null | Out-Null } catch {}
 }
 
+function Get-ResumeFile { return (Join-Path (Join-Path $script:AppDir 'Setup') 'resume.json') }
+
 function Register-Resume {
+  # Resume after reboot via ONE HKCU RunOnce entry (no second scheduled task = no two installers racing).
+  # Settings (incl. a long preset address, ~2042 chars) go to resume.json: RunOnce is limited to ~260 chars.
   $copy = Save-SelfToAppDir
   if (-not $copy) { Warn 'could not save a copy of the installer for resume-after-reboot'; return }
-  $ps64 = Get-Ps64
-  $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $copy, '-Resume', '-Yes')
-  if ($PresetAddress) { $argList += @('-PresetAddress', $PresetAddress) }
-  if ($AutoStart -or $script:BakedAutoStart) { $argList += '-AutoStart' }
-  if ($AddDefenderExclusion) { $argList += '-AddDefenderExclusion' }
-  $argList += @('-ThrottleProfile', $ThrottleProfile, '-Distro', $Distro, '-Port', "$Port")
-  $argLine = (($argList | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' ')
-  $runOnce = ('"{0}" {1}' -f $ps64, $argLine)
-  New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'SiworldSetup' -Value $runOnce -PropertyType String -Force | Out-Null
-  $okTask = $false
-  try {
-    $action = New-ScheduledTaskAction -Execute $ps64 -Argument $argLine
-    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-    $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
-    Register-ScheduledTask -TaskName $script:ResumeTask -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
-    $okTask = $true
-  } catch {
-    try {
-      $tr = '"{0}" {1}' -f $ps64, $argLine
-      $r = Start-Process -FilePath 'schtasks.exe' -ArgumentList @('/Create','/TN',$script:ResumeTask,'/SC','ONLOGON','/RL','LIMITED','/F','/TR',$tr,'/IT') -Wait -PassThru -WindowStyle Hidden
-      if ($r.ExitCode -eq 0) { $okTask = $true }
-    } catch {}
+  $cfg = [ordered]@{
+    PresetAddress = $(if ($PresetAddress) { $PresetAddress.Trim() } else { '' })
+    AutoStart = [bool]($AutoStart -or $script:BakedAutoStart)
+    AddDefenderExclusion = [bool]$AddDefenderExclusion
+    ThrottleProfile = $ThrottleProfile; Distro = $Distro; Port = [int]$Port
   }
-  if ($okTask) { Say 'registered a one-time sign-in task (and a RunOnce backup): setup will continue after you sign in again' }
-  else { Say 'registered a one-time RunOnce entry: setup will continue after you sign in again' }
+  [IO.File]::WriteAllText((Get-ResumeFile), (ConvertTo-Json $cfg -Compress), (New-Object Text.UTF8Encoding($false)))
+  $ps64 = Get-Ps64
+  $runOnce = '"{0}" -NoProfile -ExecutionPolicy Bypass -File {1} -Resume' -f $ps64, (ConvertTo-NativeArgument $copy)
+  New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'SiworldSetup' -Value $runOnce -PropertyType String -Force | Out-Null
+  if ($runOnce.Length -gt 259) {
+    Warn "the resume command is $($runOnce.Length) characters (RunOnce allows ~260); also adding a sign-in task"
+    try {
+      $action = New-ScheduledTaskAction -Execute $ps64 -Argument ('-NoProfile -ExecutionPolicy Bypass -File {0} -Resume' -f (ConvertTo-NativeArgument $copy))
+      $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+      $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+      Register-ScheduledTask -TaskName $script:ResumeTask -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
+    } catch { Warn "could not register the sign-in task: $($_.Exception.Message)" }
+  }
+  Say 'registered a one-time RunOnce entry: setup will continue after you sign in again'
+}
+
+function Import-ResumeSettings {
+  # -Resume: restore the settings saved by Register-Resume (explicit parameters still win).
+  $f = Get-ResumeFile
+  if (-not (Test-Path -LiteralPath $f)) { return }
+  try { $c = [IO.File]::ReadAllText($f) | ConvertFrom-Json } catch { Warn "could not read $f"; return }
+  if (-not $script:BoundParams.ContainsKey('PresetAddress') -and $c.PresetAddress) { $script:PresetAddress = [string]$c.PresetAddress }
+  if (-not $script:BoundParams.ContainsKey('AutoStart') -and $c.AutoStart) { $script:AutoStart = [switch]$true }
+  if (-not $script:BoundParams.ContainsKey('AddDefenderExclusion') -and $c.AddDefenderExclusion) { $script:AddDefenderExclusion = [switch]$true }
+  if (-not $script:BoundParams.ContainsKey('ThrottleProfile') -and $c.ThrottleProfile -in @('eco', 'balanced', 'max')) { $script:ThrottleProfile = [string]$c.ThrottleProfile }
+  if (-not $script:BoundParams.ContainsKey('Distro') -and $c.Distro -match '^[A-Za-z0-9._-]+$') { $script:Distro = [string]$c.Distro }
+  if (-not $script:BoundParams.ContainsKey('Port') -and [int]$c.Port -gt 0) { $script:Port = [int]$c.Port }
+}
+
+function Enter-SiworldSetupLock {
+  # One installer at a time (double-click twice, or a resume racing a manual re-run).
+  try {
+    $script:SetupMutex = New-Object Threading.Mutex($false, 'Local\SIWORLD-Setup')
+    try { return $script:SetupMutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { return $true }
+  } catch { return $true }
 }
 
 function Invoke-AdminStage {
@@ -528,17 +563,15 @@ function Add-MinerDefenderExclusion([string]$distroName, [string]$user) {
   # Narrow, opt-in only: the miner executable inside WSL. Never adds a folder-wide or Windows-wide exclusion.
   $rel = "/home/$user/.local/bin/siworld-miner"
   $win = "\\wsl`$\$distroName" + ($rel -replace '/', '\')
-  $script = @'
-$p = $args[0]
-try { Add-MpPreference -ExclusionPath $p; Write-Output "added Defender exclusion: $p" } catch { Write-Output "failed: $($_.Exception.Message)"; exit 1 }
-'@
+  $elevated = "try { Add-MpPreference -ExclusionPath '" + ($win -replace "'", "''") + "'; exit 0 } catch { exit 1 }"
+  $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($elevated))
   if (Test-Admin) {
     Say "adding a Microsoft Defender exclusion for the miner only: $win"
     try { Add-MpPreference -ExclusionPath $win; Say "Defender exclusion added: $win" } catch { Warn "could not add the exclusion: $($_.Exception.Message)" }
     return
   }
   Say 'a one-time UAC prompt will appear to add a Microsoft Defender exclusion for the miner executable only'
-  $p = Start-Process -FilePath (Get-Ps64) -ArgumentList @('-NoProfile','-Command', $script, $win) -Verb RunAs -Wait -PassThru
+  $p = Start-Process -FilePath (Get-Ps64) -ArgumentList @('-NoProfile', '-EncodedCommand', $enc) -Verb RunAs -Wait -PassThru
   if ($p.ExitCode -eq 0) { Say "Defender exclusion added: $win" } else { Warn "the Defender exclusion was not added (you can add it later: Windows Security → Virus & threat protection → exclusions → $win)" }
 }
 
@@ -638,6 +671,7 @@ function Invoke-WslShutdown {
 function Main {
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   if ($Uninstall) { Invoke-Uninstall; return }
+  if ($Resume) { Import-ResumeSettings }
 
   $preset = if ($PresetAddress) { $PresetAddress.Trim() } else { $script:BakedAddress }
   if ($preset -and -not (Test-FullAddress $preset)) { Fail 'the preset address is not a full public sivf1 address. Never pass recovery words or keys here.' }
@@ -645,7 +679,7 @@ function Main {
 
   Say "SIWORLD installer (source ref: $($script:PinnedRef))"
   Say "log: $($script:LogPath)"
-  if ($Resume) { Say 'resuming after a Windows restart'; Unregister-Resume }
+  if ($Resume) { Say 'resuming after a Windows restart' }
 
   $f = Get-HostFact
   $block = @()
@@ -684,6 +718,11 @@ Also turn on Windows features "Virtual Machine Platform" and "Windows Subsystem 
   }
   Show-Plan $f $w $preset $Port
   if ($Check) { Say 'check mode: nothing was changed.'; return }
+  if (-not (Enter-SiworldSetupLock)) {
+    if ($Resume) { Say 'another SIWORLD installer is already running; this copy exits.'; return }
+    Fail 'another SIWORLD installer window is already running. Let it finish (or close it), then try again.'
+  }
+  if ($Resume) { Unregister-Resume }
   # Non-interactive by default: no [y/N] confirmation, and never auto-reboot.
 
   # ---- WSL2 feature (admin only here) ----
@@ -696,7 +735,7 @@ Also turn on Windows features "Virtual Machine Platform" and "Windows Subsystem 
       Say 'Windows must restart to finish enabling WSL2. This installer will NOT reboot by itself.'
       Say '請自行重新啟動 Windows；登入後安裝會自動繼續。Please restart Windows yourself; setup resumes when you sign in.'
       Say "A log is at $($script:LogPath)"
-      if (-not $script:FromBat) { try { Read-Host 'Press Enter after you have read this (then restart Windows)' | Out-Null } catch {} }
+      try { Read-Host 'Press Enter after you have read this (then restart Windows)' | Out-Null } catch {}
       return
     }
   }
@@ -767,7 +806,7 @@ fi
 command -v git >/dev/null || { wait_apt; export DEBIAN_FRONTEND=noninteractive; apt-get install -y -qq git >/dev/null 2>&1 || true; }
 touch /etc/wsl.conf
 grep -q '^\[boot\]' /etc/wsl.conf || printf '\n[boot]\nsystemd=true\n' >> /etc/wsl.conf
-grep -q '^systemd *= *true' /etc/wsl.conf || sed -i '/^\[boot\]/a systemd=true' /etc/wsl.conf
+if grep -q '^systemd *=' /etc/wsl.conf; then sed -i 's/^systemd *=.*/systemd=true/' /etc/wsl.conf; else sed -i '/^\[boot\]/a systemd=true' /etc/wsl.conf; fi
 if ! grep -q '^default *=' /etc/wsl.conf; then
   grep -q '^\[user\]' /etc/wsl.conf || printf '\n[user]\n' >> /etc/wsl.conf
   sed -i "/^\[user\]/a default=$U" /etc/wsl.conf
@@ -777,7 +816,8 @@ echo "$U"
   $rsPath = Join-Path $env:TEMP 'siworld-rootsetup.sh'
   [IO.File]::WriteAllText($rsPath, ($rootSetup -replace "`r`n", "`n"), (New-Object Text.UTF8Encoding($false)))
   Unblock-SiworldFile $rsPath
-  $lin = (Invoke-Wsl @('-d', $Distro, '-u', 'root', '--', 'wslpath', '-a', $rsPath) -TimeoutSec 60).Text
+  $lin = (Invoke-WslUtf8 $Distro 'root' @('wslpath', '-a', $rsPath) -TimeoutSec 60).Text
+  if (-not $lin -or -not $lin.StartsWith('/')) { Fail "could not translate $rsPath for WSL: $lin" }
   $rr = Invoke-WslUtf8 $Distro 'root' @('bash', $lin, $user) -TimeoutSec 600
   if ($rr.Code -ne 0) { Fail "preparing $Distro failed: $($rr.Text)" }
   $user = ($rr.Text -split "`n" | Select-Object -Last 1).Trim()
@@ -795,14 +835,16 @@ echo "$U"
 
   # ---- Linux installer ----
   $inst = Get-InstallScriptPath
-  $linInst = (Invoke-Wsl @('-d', $Distro, '-u', $user, '--', 'wslpath', '-a', $inst) -TimeoutSec 60).Text
+  $linInst = (Invoke-WslUtf8 $Distro $user @('wslpath', '-a', $inst) -TimeoutSec 60).Text
+  if (-not $linInst -or -not $linInst.StartsWith('/')) { Fail "could not translate $inst for WSL: $linInst" }
   $envMap = [ordered]@{ SIWDASH_REF = $script:PinnedRef; SIWDASH_PORT = "$Port" }
   if ($preset) { $envMap.SIWDASH_PRESET_ADDRESS = $preset; $envMap.SIWDASH_PROFILE = $ThrottleProfile; if ($autostart) { $envMap.SIWDASH_AUTOSTART = '1' } }
   foreach ($k in $envMap.Keys) { Set-Item -Path "Env:$k" -Value $envMap[$k] }
   $env:WSLENV = (($envMap.Keys) -join ':')
   Say 'running the Linux installer inside WSL (official miner download + SHA-256 verification)'
   $ErrorActionPreference = 'Continue'
-  & wsl.exe -d $Distro -u $user -- bash -c "export XDG_RUNTIME_DIR=/run/user/`$(id -u); exec bash '$linInst'" | Out-Host
+  # --exec: the path is passed verbatim (spaces / CJK user names are safe); install.sh sets XDG_RUNTIME_DIR itself.
+  & wsl.exe -d $Distro -u $user --cd '~' --exec bash $linInst | Out-Host
   $linuxCode = $LASTEXITCODE
   $ErrorActionPreference = 'Stop'
   if ($linuxCode -ne 0) { Fail 'the Linux installer reported an error (see above). If you saw a SHA-256 mismatch, the download is not the official miner — nothing was installed. Network errors can be fixed by re-running this installer. Log: ' + $script:LogPath }
@@ -811,7 +853,7 @@ echo "$U"
   # ---- Windows side: keepalive + app shortcuts ----
   Register-Keepalive $Distro $user
 
-  $appWin = (Invoke-Wsl @('-d', $Distro, '-u', $user, '--', 'wslpath', '-w', "/home/$user/.local/share/siworld-dashboard/app/windows") -TimeoutSec 60).Text
+  $appWin = (Invoke-WslUtf8 $Distro $user @('wslpath', '-w', "/home/$user/.local/share/siworld-dashboard/app/windows") -TimeoutSec 60).Text
   $tmpWin = Join-Path $env:TEMP 'siworld-shortcut'
   New-Item -ItemType Directory -Force -Path $tmpWin | Out-Null
   foreach ($n in 'install-shortcut.ps1', 'siworld-dashboard.ico') { Copy-Item -Force (Join-Path $appWin $n) $tmpWin }
@@ -858,6 +900,7 @@ function Start-SiworldLogging {
 }
 
 function Complete-Setup([int]$code) {
+  if ($script:SetupMutex) { try { $script:SetupMutex.ReleaseMutex() } catch {} }
   if ($script:TranscriptStarted) { try { Stop-Transcript | Out-Null } catch {} }
   if ($code -ne 0) {
     Write-Host ''

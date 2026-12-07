@@ -27,6 +27,8 @@
 #   SIWDASH_PROFILE=eco|balanced|max   smart-throttle profile for a preset install (default eco)
 #   SIWDASH_AUTOSTART=1             with a preset address: enable + start the miner (also at boot)
 set -euo pipefail
+# systemctl --user needs XDG_RUNTIME_DIR; "wsl --exec" and some sudo/su shells do not set it.
+if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then XDG_RUNTIME_DIR="/run/user/$(id -u)"; export XDG_RUNTIME_DIR; fi
 
 REPO="${SIWDASH_REPO:-https://github.com/nancyc0813-maker/siworld-miner-dashboard}"
 REF="${SIWDASH_REF:-main}" # @PIN_REF (release builds pin this to an exact commit)
@@ -165,19 +167,23 @@ if [ "$CHECK" = "1" ]; then
   say "(check mode) would install the dashboard from $REPO ($REF) into $APP"
 else
   mkdir -p "$DATA" && chmod 700 "$DATA"
+  # Fetch into app.new and swap only on success: a network failure on a re-run keeps the working copy.
+  NEWAPP="$DATA/app.new"
+  rm -rf "$NEWAPP"; mkdir -p "$NEWAPP"
   if [ -n "${SIWDASH_LOCAL_SRC:-}" ]; then
-    rm -rf "$APP"; mkdir -p "$APP"; cp -a "$SIWDASH_LOCAL_SRC"/. "$APP"/; say "dashboard copied from $SIWDASH_LOCAL_SRC"
+    cp -a "$SIWDASH_LOCAL_SRC"/. "$NEWAPP"/; say "dashboard copied from $SIWDASH_LOCAL_SRC"
   elif command -v git >/dev/null; then
     say "fetching $REPO @ $REF (HTTPS)"
-    rm -rf "$APP"; mkdir -p "$APP"
-    git -C "$APP" init -q
-    git -C "$APP" remote add origin "$REPO"
-    if ! git -C "$APP" fetch -q --depth 1 origin "$REF"; then die "could not fetch the dashboard source ($REPO @ $REF)"; fi
-    git -C "$APP" -c advice.detachedHead=false checkout -q FETCH_HEAD
+    git -C "$NEWAPP" init -q
+    git -C "$NEWAPP" remote add origin "$REPO"
+    if ! git -C "$NEWAPP" fetch -q --depth 1 origin "$REF"; then rm -rf "$NEWAPP"; die "could not fetch the dashboard source ($REPO @ $REF). Re-run this installer."; fi
+    git -C "$NEWAPP" -c advice.detachedHead=false checkout -q FETCH_HEAD
   else
-    rm -rf "$APP"; mkdir -p "$APP"; say "downloading $REPO @ $REF (HTTPS)"
-    curl_get --max-time 300 "$REPO/archive/$REF.tar.gz" | tar xz --strip-components=1 -C "$APP" || die "could not download the dashboard source ($REPO @ $REF)"
+    say "downloading $REPO @ $REF (HTTPS)"
+    curl_get --max-time 300 "$REPO/archive/$REF.tar.gz" | tar xz --strip-components=1 -C "$NEWAPP" || { rm -rf "$NEWAPP"; die "could not download the dashboard source ($REPO @ $REF). Re-run this installer."; }
   fi
+  [ -f "$NEWAPP/siwdash/__main__.py" ] || { rm -rf "$NEWAPP"; die "the downloaded dashboard source is incomplete"; }
+  rm -rf "$APP"; mv "$NEWAPP" "$APP"
   if [ ! -f "$CONF" ]; then
     (cd "$APP" && python3 -m siwdash --init-config >/dev/null)
     WANT_PORT="${SIWDASH_PORT:-8787}"

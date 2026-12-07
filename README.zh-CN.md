@@ -18,6 +18,18 @@
 
 **Windows 10 / 11**（需要 AVX2 CPU、建议 ≥ 16 GB 内存）：
 
+**最简单：Win+R 一行安装（不用下载文件，不会被 SmartScreen 挡）**
+
+1. 复制下面这一行。
+2. 按键盘 **Windows 键 + R**，粘贴，按 **Enter**。
+3. 出现 UAC（管理员）提示时点「是」；如果要求重启，自己重启，登录后会自动继续。
+
+```
+powershell -NoExit -NoP -EP Bypass -c "[Net.ServicePointManager]::SecurityProtocol=3072;irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1|iex"
+```
+
+它会先核对 SHA256SUMS 再运行，窗口会一直开着，方便看结果。或者用下面的下载方式：
+
 1. 下载 [`SIWORLD-Setup.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Setup.bat)（与 [`SHA256SUMS`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS)），对照哈希：`certutil -hashfile SIWORLD-Setup.bat SHA256`。
 2. 双击执行。可先试跑（只检查、不改动任何东西）：`SIWORLD-Setup.bat -Check`。
 3. 它会：检查电脑 → 启用 WSL2（**只有这一步需要系统管理员权限**，可能需要重新启动；登录后会自动继续，安装程序**不会自行重启**）→ 安装 Ubuntu（不再依赖 ubuntu.exe，也不需要点「Welcome to WSL」）→ 在 Ubuntu 内从 **siworld.io 官方网站** 下载矿工并验证官方公布的 **SHA-256（不符就中止）** → 安装仪表板与服务 → 桌面与开始菜单快捷方式「SIWORLD 礦機」（独立窗口，没有地址栏）+ 登录时保持 WSL 运行 → 自动打开该窗口 <http://127.0.0.1:8787/>。

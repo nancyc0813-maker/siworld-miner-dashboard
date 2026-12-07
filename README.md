@@ -18,6 +18,19 @@
 
 **Windows 10 / 11**（需要 AVX2 CPU、建議 ≥ 16 GB 記憶體）：
 
+**最簡單：Win+R 一行安裝（不用下載檔案，不會被 SmartScreen 擋）**
+
+1. 複製下面這一行。
+2. 按鍵盤 **Windows 鍵 + R**，貼上，按 **Enter**。
+3. 看到 UAC（系統管理員）提示時按「是」；如果要求重新開機，自己重開，登入後會自動繼續。
+
+```
+powershell -NoExit -NoP -EP Bypass -c "[Net.ServicePointManager]::SecurityProtocol=3072;irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1|iex"
+```
+
+它會先核對 SHA256SUMS 再執行，視窗會一直開著，方便看結果。或者用下面的下載方式：
+
+
 1. 下載 [`SIWORLD-Setup.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Setup.bat)（與 [`SHA256SUMS`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS)），對照雜湊：`certutil -hashfile SIWORLD-Setup.bat SHA256`。
 2. 雙擊執行。可先試跑（只檢查、不更動任何東西）：`SIWORLD-Setup.bat -Check`。
 3. 它會：檢查電腦 → 啟用 WSL2（**只有這一步需要系統管理員權限**，可能需要重新開機；開機登入後會自動繼續，安裝程式**不會自行重開機**）→ 安裝 Ubuntu（不再依賴 ubuntu.exe，也不需要點「Welcome to WSL」）→ 在 Ubuntu 內從 **siworld.io 官方網站** 下載礦工並驗證官方公布的 **SHA-256（不符就中止）** → 安裝儀表板與服務 → 桌面與開始功能表捷徑「SIWORLD 礦機」（獨立視窗，沒有網址列）+ 登入時保持 WSL 運作 → 自動開啟該視窗 <http://127.0.0.1:8787/>。
@@ -162,6 +175,18 @@ python3 -m siwdash --demo --port 8799
 ## 🚀 Quick start (one click)
 
 **Windows 10 / 11** (AVX2 CPU; ≥ 16 GB RAM recommended):
+
+**Easiest: one line in Win+R (no file download, so no SmartScreen prompt)**
+
+1. Copy the line below.
+2. Press **Windows key + R**, paste, press **Enter**.
+3. Click **Yes** on the UAC (administrator) prompt; if a restart is requested, restart yourself and setup resumes after you sign in.
+
+```
+powershell -NoExit -NoP -EP Bypass -c "[Net.ServicePointManager]::SecurityProtocol=3072;irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1|iex"
+```
+
+It verifies SHA256SUMS before running anything and keeps the window open. Or use the download:
 
 1. Download [`SIWORLD-Setup.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Setup.bat) and [`SHA256SUMS`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS); compare with `certutil -hashfile SIWORLD-Setup.bat SHA256`.
 2. Double-click it. To rehearse first (checks only, changes nothing): `SIWORLD-Setup.bat -Check`.
