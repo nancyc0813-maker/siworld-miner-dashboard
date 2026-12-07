@@ -1,5 +1,10 @@
 # SIWORLD Miner Dashboard
 
+> ## ⏸ 暂停下载｜更新中
+> 旧版安装程序问题较多，**已暂停下载**。新版（Windows / Mac 桌面版，全自动安装、自动建钱包）正在测试，完成后会在这里和 X [@nancy_c813](https://x.com/nancy_c813) 通知，请先不要安装。
+> 已经装了旧版的朋友：不用卸载，新版会自动接手原来的地址和数据。
+
+
 [繁體中文](README.md) · **简体中文** · [English](README.md#english)
 
 ![dashboard](docs/screenshots/desktop.png)
