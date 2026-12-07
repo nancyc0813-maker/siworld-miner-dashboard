@@ -133,6 +133,7 @@ try {
   # ---- inside WSL ----
   $tmp = Join-Path $env:TEMP 'siworld-uninstall.sh'
   [IO.File]::WriteAllText($tmp, ($linux -replace "`r`n", "`n"), (New-Object Text.UTF8Encoding($false)))
+  $walletKept = @{}
   foreach ($d in $targets) {
     $lin = (Invoke-WslRaw @('-d', $d, '-u', 'root', '--exec', 'wslpath', '-a', $tmp) 60).Text
     if (-not $lin.StartsWith('/')) { Warn "could not reach $d ($lin)"; continue }
@@ -147,8 +148,8 @@ try {
     foreach ($line in ($r.Text -split "`n")) {
       if ($line -match '^USER:(.+)$') { $found = $true; Say "${d}: SIWORLD files of Linux user '$($Matches[1])'" }
       elseif ($line -match '^DONE:(.+)$') { Say "${d}: removed services, miner program, dashboard and miner data for '$($Matches[1])'" }
-      elseif ($line -match '^KEPT:(.+)$') { Write-Host "[siworld] KEPT (wallet-like, not deleted): $($Matches[1])" -ForegroundColor Yellow }
-      elseif ($line -match '^WALLET:(.+)$') { Write-Host "[siworld] would KEEP (wallet-like): $($Matches[1])" -ForegroundColor Yellow }
+      elseif ($line -match '^KEPT:(.+)$') { $walletKept[$d] = $true; Write-Host "[siworld] KEPT (wallet-like, not deleted): $($Matches[1])" -ForegroundColor Yellow }
+      elseif ($line -match '^WALLET:(.+)$') { $walletKept[$d] = $true; Write-Host "[siworld] would KEEP (wallet-like): $($Matches[1])" -ForegroundColor Yellow }
       elseif ($line -match '^(WOULD|REMOVED):(.+)$') { Say $line }
     }
     if (-not $found) { Say "${d}: no SIWORLD files found" }
@@ -218,6 +219,11 @@ try {
   # ---- optional: the distro itself ----
   if ($RemoveUbuntu) {
     foreach ($d in $targets) {
+      if ($walletKept[$d] -and -not $RemoveWallet) {
+        # unregistering would delete the kept wallet-like files with the distro
+        Warn "NOT removing '$d': it still has wallet-like files (listed above). Copy them somewhere safe first, then run again with -RemoveUbuntu -RemoveWallet. 這個 Ubuntu 裡還有錢包相關檔案，為了安全沒有刪除。"
+        continue
+      }
       if ($WhatIf) { Say "would unregister WSL distro '$d' (deletes everything inside it)"; continue }
       if (Confirm-Danger "-RemoveUbuntu: the WSL distro '$d' and EVERYTHING inside it will be deleted. 整個 $d（裡面所有檔案）都會被刪除！") {
         $r = Invoke-WslRaw @('--unregister', $d) 300

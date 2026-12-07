@@ -38,7 +38,7 @@ powershell -NoExit -NoP -EP Bypass -c "[Net.ServicePointManager]::SecurityProtoc
 2. 双击运行。被 SmartScreen 挡住时点「更多信息 → 仍要运行」（没有代码签名，属正常）。
 3. 只想先检查、不改动：`SIWORLD-Setup.bat -Check`。
 
-**解除安装**：下载 [`SIWORLD-Uninstall.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Uninstall.bat) 双击。会停止服务、移除矿工与仪表板、快捷方式、开机项和安装程序加的 `.wslconfig` 设置；**钱包文件默认保留**（要删除需加 `-RemoveWallet`），Ubuntu 默认保留（要删除需加 `-RemoveUbuntu`）。
+**解除安装**：下载 [`SIWORLD-Uninstall.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Uninstall.bat) 双击。会停止服务、移除矿工与仪表板、快捷方式、开机项和安装程序加的 `.wslconfig` 设置；**钱包文件默认保留**（要删除需加 `-RemoveWallet`），Ubuntu 默认保留（要删除：在命令提示符执行 `SIWORLD-Uninstall.bat -RemoveUbuntu`；如果 Ubuntu 里还有钱包文件，会拒绝删除并提醒你先备份）。
 
 若 Microsoft Defender 把官方矿工当成「挖矿程序 / PUA」而挡住，可再运行一次并加上 `-AddDefenderExclusion`（会多一次 UAC，只把 WSL 里的 siworld-miner 可执行文件加入排除，不会关防护、也不会排除整个文件夹）。默认不会改 Defender。
 

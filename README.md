@@ -40,7 +40,7 @@ powershell -NoExit -NoP -EP Bypass -c "[Net.ServicePointManager]::SecurityProtoc
 
 **安裝流程**：檢查電腦 → 啟用 WSL2（**只有這一步需要系統管理員權限**，可能需要重開機，安裝程式**不會自行重開機**）→ 安裝 Ubuntu 24.04 → 在 Ubuntu 內從 **siworld.io 官方網站** 下載礦工並驗證 **SHA-256（不符就中止）** → 安裝儀表板與服務 → 桌面與開始功能表「SIWORLD 礦機」（獨立視窗）→ 自動開啟。第一次開啟會出現**設定精靈**：貼上**你自己的** `sivf1…` 收款地址 → 選方案（預設 **ECO**）→ 開始挖礦。
 
-**解除安裝**：下載 [`SIWORLD-Uninstall.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Uninstall.bat) 雙擊。會停止服務、移除礦工與儀表板、捷徑、開機項目與安裝程式加的 `.wslconfig` 設定；**錢包檔案預設保留**（要刪除需加 `-RemoveWallet`），Ubuntu 預設保留（要刪除需加 `-RemoveUbuntu`）。
+**解除安裝**：下載 [`SIWORLD-Uninstall.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Uninstall.bat) 雙擊。會停止服務、移除礦工與儀表板、捷徑、開機項目與安裝程式加的 `.wslconfig` 設定；**錢包檔案預設保留**（要刪除需加 `-RemoveWallet`），Ubuntu 預設保留（要刪除：在命令提示字元執行 `SIWORLD-Uninstall.bat -RemoveUbuntu`；如果 Ubuntu 裡還有錢包檔案，會拒絕刪除並提醒你先備份）。
 
 安裝紀錄：`%USERPROFILE%\SIWORLD-install.log`。出錯時視窗會停住，不會一閃而過。
 
@@ -187,7 +187,7 @@ It verifies SHA256SUMS before running anything. The Ubuntu download shows progre
 
 **Method 2 (backup): download the .bat and double-click it** — [`SIWORLD-Setup.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Setup.bat) + [`SHA256SUMS`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS). SmartScreen: “More info → Run anyway” (unsigned). Dry run: `SIWORLD-Setup.bat -Check`.
 
-**Uninstall**: [`SIWORLD-Uninstall.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Uninstall.bat). Stops the services, removes the miner, dashboard, shortcuts, startup entries and the `.wslconfig` lines the installer added. Wallet files are kept unless `-RemoveWallet`; the Ubuntu distro is kept unless `-RemoveUbuntu`.
+**Uninstall**: [`SIWORLD-Uninstall.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Uninstall.bat). Stops the services, removes the miner, dashboard, shortcuts, startup entries and the `.wslconfig` lines the installer added. Wallet files are kept unless `-RemoveWallet`; the Ubuntu distro is kept unless you run `SIWORLD-Uninstall.bat -RemoveUbuntu` from a command prompt (it refuses while wallet-like files are still inside, until you back them up and add `-RemoveWallet`).
 
 If Microsoft Defender flags the official miner as a PUA / coin miner, re-run with `-AddDefenderExclusion` (one extra UAC prompt; adds an exclusion for the siworld-miner executable inside WSL only). Off by default; Defender is otherwise left alone.
 
