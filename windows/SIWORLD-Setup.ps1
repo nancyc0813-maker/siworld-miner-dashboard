@@ -21,6 +21,9 @@
 .PARAMETER Yes
   Accepted for compatibility. The installer is non-interactive by default (no [y/N] prompts).
   It never reboots the PC by itself.
+.PARAMETER NoMine
+  Install and configure everything (miner downloaded and verified, preset address written) but never
+  enable or start the miner, even in a preset build. Used for testing.
 .PARAMETER AddDefenderExclusion
   Opt-in. After a successful install, requests one UAC prompt to add a narrowly scoped Microsoft
   Defender exclusion for the miner executable only (the WSL path). Off by default; nothing is added
@@ -39,6 +42,7 @@ param(
   [string]$PresetAddress = '',
   [Alias('Profile')][ValidateSet('eco', 'balanced', 'max')][string]$ThrottleProfile = 'eco',
   [switch]$AutoStart,
+  [switch]$NoMine,
   [string]$Distro = 'Ubuntu',
   [int]$Port = 8787
 )
@@ -66,6 +70,7 @@ $script:FromBat = ($env:SIWORLD_FROM_BAT -eq '1')
 $script:TranscriptStarted = $false
 $script:BoundParams = @{} + $PSBoundParameters
 $script:SetupMutex = $null
+$script:BrokenDistros = @()
 
 function Get-SiworldAppShortcutName {
   # "SIWORLD 礦機" from code points so Windows PowerShell 5.1 can parse this file without a UTF-8 BOM.
@@ -136,6 +141,8 @@ function Get-WslDistroName([string]$raw) {
 }
 
 function Resolve-WslUbuntuName([string[]]$distros, [string]$preferred) {
+  # distros found broken in this run (listed but not startable) are never picked again
+  $distros = @($distros | Where-Object { $_ -and ($script:BrokenDistros -notcontains $_) })
   if (-not $distros) { return $preferred }
   if ($preferred -and ($distros -contains $preferred)) { return $preferred }
   if (-not $preferred -or $preferred -like 'Ubuntu*') {
@@ -459,17 +466,6 @@ function Invoke-AdminStage {
   return $p.ExitCode
 }
 
-function Update-WslKernel {
-  # On a partly-installed WSL, the feature may be on but the kernel / WSL app still needs an update.
-  Say 'checking for a WSL / kernel update'
-  $r = Invoke-Wsl @('--update') -TimeoutSec 300
-  if ($r.Code -ne 0) {
-    Warn $r.Text
-    $r2 = Invoke-Wsl @('--update', '--web-download') -TimeoutSec 300
-    if ($r2.Code -ne 0) { Warn "wsl --update did not succeed (will continue if wsl.exe already works): $($r2.Text)" }
-  }
-}
-
 function Set-WslDefaultVersion2 {
   $r = Invoke-Wsl @('--set-default-version', '2') -TimeoutSec 30
   if ($r.Code -ne 0 -and $r.Text) { Warn "could not set the default WSL version to 2: $($r.Text)" }
@@ -485,34 +481,172 @@ function Convert-WslDistroToV2([string]$name) {
   }
 }
 
-function Install-WslUbuntu([string]$name) {
-  Say "installing $name (this downloads about 300 MB). A 'Welcome to WSL' window, if it appears, can be closed; this installer does not need it."
-  $tries = @(
-    @{ Args = @('--install', '-d', $name, '--no-launch'); Timeout = 600 },
-    @{ Args = @('--install', '-d', $name, '--no-launch', '--web-download'); Timeout = 600 }
-  )
-  foreach ($c in $tries) {
-    Say ("running: wsl " + ($c.Args -join ' '))
-    $r = Invoke-Wsl $c.Args -TimeoutSec $c.Timeout
-    $found = Wait-WslDistro $name 20
-    if ($found) { return $found }
-    $unsupported = ($r.Text -match 'no-launch|--n\b|Invalid command|unrecognized|unknown option|未識別|未知')
-    if ($r.Code -eq 0 -or -not $unsupported) {
-      $found = Wait-WslDistro $name 40
-      if ($found) { return $found }
+function Invoke-WslLive {
+  # Runs wsl.exe with its output going STRAIGHT to this console (its own progress bar stays visible),
+  # prints a heartbeat every 10 s, and kills it after a hard timeout. Nothing is captured or hidden.
+  param([string[]]$WslArgs, [int]$TimeoutSec, [string]$Label)
+  $psi = New-Object Diagnostics.ProcessStartInfo
+  $psi.FileName = 'wsl.exe'
+  $psi.Arguments = (($WslArgs | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' ')
+  $psi.UseShellExecute = $false
+  try { $psi.EnvironmentVariables['WSL_UTF8'] = '1' } catch {}
+  Say ("running: wsl " + ($WslArgs -join ' ') + "  (time limit $([int]($TimeoutSec / 60)) min)")
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $p = [Diagnostics.Process]::Start($psi)
+  $next = 10
+  while (-not $p.WaitForExit(1000)) {
+    $s = [int]$sw.Elapsed.TotalSeconds
+    if ($s -ge $next) {
+      $mmss = '{0}:{1:00}' -f [int][math]::Floor($s / 60), ($s % 60)
+      Write-Host ("[siworld] {0}… 仍在進行中，已經過 {1}（still working, {1} elapsed; limit {2} min）" -f $Label, $mmss, [int]($TimeoutSec / 60)) -ForegroundColor DarkCyan
+      $next += 10
     }
-    if ($r.Code -ne 0 -and $r.Text) { Warn $r.Text }
+    if ($s -ge $TimeoutSec) {
+      Warn "$Label took longer than $([int]($TimeoutSec / 60)) minutes; stopping it and trying another way. 超過時間，改用其他方式。"
+      try { & taskkill.exe /PID $p.Id /T /F 2>$null | Out-Null } catch {}
+      try { $p.Kill() } catch {}
+      return @{ Code = -1; TimedOut = $true }
+    }
   }
-  # Last resort: without --no-launch (may briefly open the Welcome / OOBE window). We time out and continue via wsl -d -u root.
-  Say 'running: wsl --install -d ' + $name + ' (no --no-launch; if a Welcome window opens, you can close it)'
-  $r = Invoke-Wsl @('--install', '-d', $name) -TimeoutSec 600
-  $found = Wait-WslDistro $name 60
-  if ($found) { return $found }
-  if ($r.Code -ne 0 -and $r.Text) { Warn "wsl --install exited $($r.Code): $($r.Text)" }
-  # Non-zero is not fatal if we can already talk to a distro.
-  foreach ($cand in @($name, 'Ubuntu', 'Ubuntu-24.04')) {
-    if (Test-WslRoot $cand) { return $cand }
+  $p.WaitForExit()
+  Write-SiworldLog 'INFO' ("wsl {0} exited {1} after {2:n0}s" -f ($WslArgs -join ' '), $p.ExitCode, $sw.Elapsed.TotalSeconds)
+  return @{ Code = $p.ExitCode; TimedOut = $false }
+}
+
+function Stop-StuckWslInstall {
+  # A previous attempt may have left "wsl --install/--update/--import" running in the background (window
+  # closed, download stuck). Two installs at once fight each other, so stop the old one first.
+  try {
+    $old = @(Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" -ErrorAction Stop | Where-Object {
+      $_.ProcessId -ne $PID -and "$($_.CommandLine)" -match '\s--(install|update|import)\b' })
+  } catch { return }
+  foreach ($o in $old) {
+    Warn "發現上一次還沒結束的 WSL 下載/安裝（PID $($o.ProcessId)），先把它停止。Stopping a leftover WSL process from a previous attempt: $($o.CommandLine)"
+    try { & taskkill.exe /PID $o.ProcessId /T /F 2>$null | Out-Null } catch {}
   }
+  if ($old.Count -gt 0) { Start-Sleep -Seconds 3 }
+}
+
+function Get-WslClientVersion {
+  $r = Invoke-Wsl @('--version') -TimeoutSec 30
+  if ($r.Code -eq 0 -and $r.Text -match '(\d+)\.(\d+)\.(\d+)') { return [Version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) }
+  return $null
+}
+
+function Update-WslKernel {
+  # Only update when WSL is older than 2.4.4 (needed for --no-launch/--name/--web-download installs of the
+  # new image format). "wsl --update" from the Microsoft Store is a frequent hang, so --web-download goes first.
+  $v = Get-WslClientVersion
+  if ($v -and $v -ge [Version]::new(2, 4, 4)) { Say "WSL $v is up to date (no update needed). WSL 版本已是最新。"; return }
+  Say '更新 WSL（直接從 GitHub 下載，不經過 Microsoft Store）。Updating WSL (web download, not the Store).'
+  $r = Invoke-WslLive @('--update', '--web-download') -TimeoutSec 600 -Label '更新 WSL / updating WSL'
+  if ($r.Code -eq 0) { return }
+  $r2 = Invoke-WslLive @('--update') -TimeoutSec 600 -Label '更新 WSL（Store）/ updating WSL (Store)'
+  if ($r2.Code -ne 0) { Warn 'wsl --update did not succeed; continuing because wsl.exe already works. WSL 更新沒有成功，先繼續安裝。' }
+}
+
+function Save-UrlWithProgress([string]$url, [string]$dest, [string]$label) {
+  if (-not $url.StartsWith('https://')) { Fail 'refusing non-HTTPS URL' }
+  for ($try = 1; $try -le 3; $try++) {
+    $in = $null; $out = $null; $resp = $null
+    try {
+      $req = [Net.HttpWebRequest]::Create($url)
+      $req.UserAgent = 'SIWORLD-Setup'
+      $req.Timeout = 60000
+      $req.ReadWriteTimeout = 120000   # stalls longer than 2 min count as a failure
+      $resp = $req.GetResponse()
+      $total = $resp.ContentLength
+      $in = $resp.GetResponseStream()
+      $out = [IO.File]::Create($dest)
+      $buf = New-Object byte[] 1048576
+      $done = [long]0
+      $sw = [Diagnostics.Stopwatch]::StartNew(); $next = 0
+      while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+        $out.Write($buf, 0, $n); $done += $n
+        if ($sw.Elapsed.TotalSeconds -ge $next) {
+          $pct = if ($total -gt 0) { ' ({0:n0}%)' -f (100.0 * $done / $total) } else { '' }
+          Write-Host ('[siworld] {0}: 已下載 {1:n0} / {2:n0} MB{3}' -f $label, ($done / 1MB), ($total / 1MB), $pct) -ForegroundColor DarkCyan
+          $next += 10
+        }
+      }
+      $out.Close(); $out = $null
+      if ($total -gt 0 -and $done -ne $total) { throw "incomplete download ($done of $total bytes)" }
+      return
+    } catch {
+      Warn "download failed (try $try/3): $url - $($_.Exception.Message)"
+      Start-Sleep -Seconds (3 * $try)
+    } finally {
+      if ($out) { $out.Close() }
+      if ($in) { $in.Close() }
+      if ($resp) { $resp.Close() }
+    }
+  }
+  Fail "could not download $url. Check the internet connection and re-run the installer. 下載失敗，請確認網路後再執行一次。"
+}
+
+function Install-UbuntuFromImage([string]$name) {
+  # Last resort: the official Ubuntu 24.04 WSL image straight from ubuntu.com over HTTPS, SHA-256 checked
+  # against Ubuntu's published SHA256SUMS, then "wsl --import" (no Microsoft Store involved).
+  Say '改用 Ubuntu 官方網站直接下載 Ubuntu 24.04 映像檔（約 400 MB，會顯示進度並核對 SHA-256）。Downloading the official Ubuntu 24.04 WSL image from ubuntu.com.'
+  $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
+  $file = $null; $url = $null; $want = $null
+  try {
+    $sums = Invoke-HttpGet 'https://releases.ubuntu.com/noble/SHA256SUMS' 3 60
+    $best = $null
+    foreach ($line in ($sums -split "`n")) {
+      if ($line -match ('^([0-9a-f]{64}) \*?(ubuntu-24\.04(?:\.(\d+))?-wsl-' + $arch + '\.wsl)\s*$')) {
+        $pt = if ($Matches[3]) { [int]$Matches[3] } else { 0 }
+        if (-not $best -or $pt -gt $best.Point) { $best = @{ Sha = $Matches[1]; File = $Matches[2]; Point = $pt } }
+      }
+    }
+    if ($best) { $file = $best.File; $want = $best.Sha; $url = 'https://releases.ubuntu.com/noble/' + $file }
+  } catch { Warn "releases.ubuntu.com SHA256SUMS: $($_.Exception.Message)" }
+  if (-not $url) {
+    $sums = Invoke-HttpGet 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current/SHA256SUMS' 3 60
+    $f = "ubuntu-noble-wsl-$arch-24.04lts.rootfs.tar.gz"
+    foreach ($line in ($sums -split "`n")) { if ($line -match ('^([0-9a-f]{64})\s+\*?' + [regex]::Escape($f) + '\s*$')) { $want = $Matches[1] } }
+    if (-not $want) { Fail 'could not find the official Ubuntu 24.04 WSL image checksum' }
+    $file = $f; $url = 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current/' + $f
+  }
+  $dlDir = Join-Path $script:AppDir 'wsl\download'
+  New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
+  $img = Join-Path $dlDir $file
+  $have = $false
+  if (Test-Path -LiteralPath $img) { $have = ((Get-FileHash -LiteralPath $img -Algorithm SHA256).Hash.ToLowerInvariant() -eq $want) }
+  if (-not $have) { Save-UrlWithProgress $url $img 'Ubuntu 24.04' }
+  $got = (Get-FileHash -LiteralPath $img -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($got -ne $want) { Remove-Item -Force -ErrorAction SilentlyContinue $img; Fail "SHA-256 mismatch for $file (expected $want, got $got). Nothing was installed. 檔案核對失敗，沒有安裝。" }
+  Say "Ubuntu image SHA-256 verified: $got"
+  $dir = Join-Path $script:AppDir ('wsl\' + $name)
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $r = Invoke-WslLive @('--import', $name, $dir, $img, '--version', '2') -TimeoutSec 900 -Label '匯入 Ubuntu / importing Ubuntu'
+  if ($r.Code -ne 0) { Fail "wsl --import $name failed (exit $($r.Code)). Re-run this installer. 匯入失敗，請再執行一次。" }
+  Remove-Item -Force -ErrorAction SilentlyContinue $img
+  return $name
+}
+
+function Install-WslUbuntu([string]$name) {
+  # Installs Ubuntu 24.04. A name that is not an Ubuntu* store name (e.g. a test distro) is registered with
+  # --name/--location. Order: web download (GitHub/CDN) -> official ubuntu.com image + wsl --import.
+  # The Microsoft Store path is skipped: it is the step that most often sits for many minutes with no output.
+  Stop-StuckWslInstall
+  $online = 'Ubuntu-24.04'
+  $target = if ($name -like 'Ubuntu*') { $online } else { $name }
+  $a = @('--install', '-d', $online, '--web-download', '--no-launch')
+  if ($target -ne $online) { $a += @('--name', $target, '--location', (Join-Path $script:AppDir ('wsl\' + $target))) }
+  Say '下載並安裝 Ubuntu 24.04（約 400 MB，下面會顯示進度；最多等 20 分鐘，超過會自動改用其他下載方式）。Downloading Ubuntu 24.04 (web download, up to 20 min, then a fallback).'
+  $r = Invoke-WslLive $a -TimeoutSec 1200 -Label '下載 Ubuntu / downloading Ubuntu'
+  $found = Wait-WslDistro $target 30
+  if ($found -and (Test-WslRoot $found)) { return $found }
+  if ($found) {
+    # listed but not usable (e.g. a killed half install): remove only this fresh, empty registration
+    Warn "$found was registered but does not start; removing that incomplete registration and retrying."
+    [void](Invoke-Wsl @('--unregister', $found) -TimeoutSec 120)
+  }
+  Warn "wsl --install --web-download did not finish (exit $($r.Code)); using the direct ubuntu.com image instead. 改用備用下載方式。"
+  Stop-StuckWslInstall
+  $n = Install-UbuntuFromImage $target
+  if (Test-WslRoot $n) { return $n }
   return $null
 }
 
@@ -589,7 +723,7 @@ function Show-Plan($f, $w, [string]$preset, [int]$portNum) {
   Say "PC: $($f.Caption) build $($f.Build), $($f.Cpu), RAM $($f.RamGiB) GiB, free disk $($f.FreeGiB) GiB"
   $steps = New-Object System.Collections.Generic.List[string]
   if (-not $w.WslWorks) { $steps.Add('enable WSL2 (administrator prompt; a restart may be required, setup then resumes after you sign in — it will not reboot by itself)') }
-  if (-not $w.DistroPresent) { $steps.Add("install $Distro for WSL (creates a Linux user 'siworld' without password; no Windows changes; no Welcome-to-WSL click-through)") }
+  if (-not $w.DistroPresent) { $steps.Add("install Ubuntu 24.04 for WSL (web download with progress; fallback: official ubuntu.com image + SHA-256; creates a Linux user 'siworld' without password; no Windows changes; no Welcome-to-WSL click-through)") }
   if (-not $w.DistroPresent -or $w.SystemdOn -eq $false) { $steps.Add('turn on systemd in /etc/wsl.conf inside that distro (needed for services), then restart the distro') }
   if ($w.Version -eq 1) { $steps.Add("convert existing distro '$($w.ResolvedName)' from WSL 1 to WSL 2") }
   if (-not $f.WslConfigExists -and $f.RamGiB -ge 13) { $steps.Add("create $($f.WslConfig) giving WSL $([math]::Min([math]::Floor($f.RamGiB - 3), 14)) GiB and disable WSL idle shutdown (only because no file exists)") }
@@ -598,7 +732,7 @@ function Show-Plan($f, $w, [string]$preset, [int]$portNum) {
   $steps.Add('inside WSL: install the dashboard from the pinned source and the systemd --user services')
   if ($preset) { $steps.Add("preset PUBLIC payout address $($preset.Substring(0,10))...$($preset.Substring($preset.Length-6)) with profile $ThrottleProfile") }
   else { $steps.Add('no address preset: the dashboard first-run wizard asks for YOUR OWN sivf1 address') }
-  if ($preset -and ($AutoStart -or $script:BakedAutoStart)) { $steps.Add('enable + start the miner (it will also start at boot)') } else { $steps.Add('the miner is NOT started until you press Start in the wizard') }
+  if ($preset -and ($AutoStart -or $script:BakedAutoStart) -and -not $NoMine) { $steps.Add('enable + start the miner (it will also start at boot)') } else { $steps.Add('the miner is NOT started until you press Start in the wizard') }
   $steps.Add("add Startup keep-alive and Desktop + Start Menu shortcuts '$appName' (standalone app window, no address bar)")
   $steps.Add("open the $appName app window at http://127.0.0.1:$portNum/ (loopback only)")
   if ($AddDefenderExclusion) { $steps.Add('opt-in: add a Microsoft Defender exclusion for the miner executable path only (one extra UAC prompt)') }
@@ -684,7 +818,8 @@ function Main {
 
   $preset = if ($PresetAddress) { $PresetAddress.Trim() } else { $script:BakedAddress }
   if ($preset -and -not (Test-FullAddress $preset)) { Fail 'the preset address is not a full public sivf1 address. Never pass recovery words or keys here.' }
-  $autostart = [bool]($AutoStart -or $script:BakedAutoStart)
+  $autostart = [bool](($AutoStart -or $script:BakedAutoStart) -and -not $NoMine)
+  if ($NoMine) { Say '-NoMine: the miner will be installed and configured but NOT enabled or started.' }
 
   Say "SIWORLD installer (source ref: $($script:PinnedRef))"
   Say "log: $($script:LogPath)"
@@ -749,6 +884,7 @@ Also turn on Windows features "Virtual Machine Platform" and "Windows Subsystem 
     }
   }
 
+  Stop-StuckWslInstall
   Update-WslKernel
   Set-WslDefaultVersion2
 
@@ -765,6 +901,16 @@ Also turn on Windows features "Virtual Machine Platform" and "Windows Subsystem 
   if (Merge-WslConfigIdleTimeout $f.WslConfig $memLine) { Say "updated $($f.WslConfig) (idle shutdown disabled; existing settings kept)" }
 
   # ---- distro ----
+  if ($w.DistroPresent -and -not $w.RootOk) {
+    [void](Invoke-Wsl @('--terminate', $Distro) -TimeoutSec 30)
+    if (-not (Test-WslRoot $Distro)) {
+      $script:BrokenDistros += $Distro
+      $alt = if ($Distro -ne 'Ubuntu-24.04') { 'Ubuntu-24.04' } else { 'SIWORLD-Ubuntu' }
+      Warn "'$Distro' is listed but does not start (probably an unfinished earlier install). It is left untouched; installing a fresh '$alt' instead. 舊的 $Distro 無法啟動，改裝一個新的 $alt。"
+      $script:Distro = $alt
+      $w = Get-WslState $Distro
+    }
+  }
   if (-not $w.DistroPresent) {
     $found = Install-WslUbuntu $Distro
     if ($found) { $script:Distro = $found }
@@ -936,7 +1082,7 @@ function Restart-As64BitIfNeeded {
     $arg = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $copy)
     $map = @{
       Check = $Check; Uninstall = $Uninstall; RemoveMiner = $RemoveMiner; Yes = $Yes; Force = $Force
-      NoOpen = $NoOpen; Resume = $Resume; AddDefenderExclusion = $AddDefenderExclusion; AutoStart = $AutoStart
+      NoOpen = $NoOpen; Resume = $Resume; AddDefenderExclusion = $AddDefenderExclusion; AutoStart = $AutoStart; NoMine = $NoMine
     }
     foreach ($k in $map.Keys) { if ($map[$k]) { $arg += "-$k" } }
     if ($PresetAddress) { $arg += @('-PresetAddress', $PresetAddress) }

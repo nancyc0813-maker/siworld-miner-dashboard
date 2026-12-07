@@ -122,4 +122,15 @@ try {
   Assert ($setupSrc -notmatch "argList \+= @\('-PresetAddress'") 'resume command line never carries the address'
 } finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmpApp }
 
+# v1.1.3: broken distros are skipped; install path uses --web-download first and has a direct-image fallback
+$script:BrokenDistros = @('Ubuntu')
+Assert ((Resolve-WslUbuntuName @('Ubuntu','Ubuntu-24.04') 'Ubuntu-24.04') -eq 'Ubuntu-24.04') 'broken Ubuntu skipped, Ubuntu-24.04 chosen'
+Assert ((Resolve-WslUbuntuName @('Ubuntu') 'Ubuntu-24.04') -eq 'Ubuntu-24.04') 'only broken one listed: preferred kept (will be installed)'
+$script:BrokenDistros = @()
+$setupSrc3 = Get-Content -Raw (Join-Path $PSScriptRoot '../../windows/SIWORLD-Setup.ps1')
+Assert ($setupSrc3 -match "'--install', '-d', \`$online, '--web-download', '--no-launch'") 'first install attempt is --web-download'
+Assert ($setupSrc3 -match "Invoke-WslLive @\('--update', '--web-download'\)") 'update uses --web-download first'
+Assert ($setupSrc3 -match 'releases\.ubuntu\.com/noble/SHA256SUMS') 'direct image fallback verifies Ubuntu SHA256SUMS'
+Assert ($setupSrc3 -notmatch "Invoke-Wsl @\('--install'") 'wsl --install is never run with captured (hidden) output'
+
 if ($fail) { Write-Output "$fail failed"; exit 1 } else { Write-Output 'all windows logic tests passed' }
