@@ -1,5 +1,9 @@
 # SIWORLD Miner Dashboard
 
+> [!WARNING]
+> **⏸ 暫停下載：** 舊版 Windows 安裝程式在新版 WSL 上會出錯（找不到 `ubuntu.exe`），已暫時下架。修正版 **v1.1.1** 即將發布，請稍候再下載。已經裝到一半的電腦，之後直接執行新版就會接著完成。
+> **⏸ Downloads paused:** the previous Windows installer fails on newer WSL (`ubuntu.exe` not found). A fixed **v1.1.1** is coming shortly. Please wait for it.
+
 **繁體中文** · [简体中文](README.zh-CN.md) · [English](#english)
 
 ![dashboard](docs/screenshots/desktop.png)
