@@ -31,11 +31,12 @@ $acpi = [bool](Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZone
 $interval = [int]$env:SIWDASH_WIN_INTERVAL; if ($interval -lt 2) { $interval = 4 }
 # Exit when the dashboard goes away: it sends a heartbeat line on stdin every few
 # seconds; EOF or 60 s of silence ends this loop (no orphaned samplers).
-$in = [Console]::In; $hb = $in.ReadLineAsync(); $lastHb = [DateTime]::UtcNow
+$in = [Console]::OpenStandardInput(); $buf = New-Object byte[] 256
+$hb = $in.ReadAsync($buf, 0, 256); $lastHb = [DateTime]::UtcNow
 while ($true) {
   while ($hb.IsCompleted) {
-    if ($hb.IsFaulted -or $null -eq $hb.Result) { exit 0 }
-    $lastHb = [DateTime]::UtcNow; $hb = $in.ReadLineAsync()
+    if ($hb.IsFaulted -or $hb.Result -le 0) { exit 0 }
+    $lastHb = [DateTime]::UtcNow; $hb = $in.ReadAsync($buf, 0, 256)
   }
   if (([DateTime]::UtcNow - $lastHb).TotalSeconds -gt 60) { exit 0 }
   $o = @{ ncpu = $ncpu; mem_total_mb = $totalMB }
