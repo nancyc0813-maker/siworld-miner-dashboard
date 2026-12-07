@@ -1,0 +1,82 @@
+name: installer-ci
+# Gate for installer changes: builds the release assets, then checks them on Linux and on real
+# Windows (Windows PowerShell 5.1, the version every Windows 10/11 PC has).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build release assets (pinned to this commit)
+        run: bash scripts/build-release.sh --out release-assets --ref "$GITHUB_SHA"
+      - name: Checksums
+        run: cd release-assets && sha256sum -c SHA256SUMS
+      - name: shellcheck + bash -n
+        run: |
+          shellcheck -S warning scripts/*.sh release-assets/install.sh
+          for f in scripts/*.sh release-assets/install.sh; do bash -n "$f"; done
+      - name: Python unit tests
+        run: for t in tests/test_*.py; do python3 -m unittest -q "$t"; done
+      - name: install.sh check mode
+        run: SIWDASH_CHECK=1 bash release-assets/install.sh
+      - name: Windows logic tests (pwsh)
+        shell: pwsh
+        run: ./tests/windows/logic.tests.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets/
+
+  windows-ps51:
+    needs: build-linux
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Parse every script with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion
+          $bad = 0
+          $files = @(Get-ChildItem -Recurse -Include *.ps1 windows, tests, release-assets)
+          foreach ($f in $files) {
+            $e = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$e)
+            if ($e.Count) { $bad++; "FAIL $($f.FullName)"; $e | ForEach-Object { "  $($_.Extent.StartLineNumber): $($_.Message)" } } else { "ok   $($f.FullName)" }
+          }
+          # what "irm ... | iex" sees in PS 5.1: the asset decoded as Latin-1
+          $lat = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes('release-assets\SIWORLD-Online.ps1'))
+          $e = $null; [void][Management.Automation.Language.Parser]::ParseInput($lat, [ref]$null, [ref]$e)
+          if ($e.Count) { $bad++; 'FAIL SIWORLD-Online.ps1 does not parse as irm|iex sees it' } else { 'ok   SIWORLD-Online.ps1 parses as irm|iex sees it' }
+          $b = [IO.File]::ReadAllBytes('release-assets\SIWORLD-Setup.bat')
+          if ($b[0] -eq 0xEF) { $bad++; 'FAIL SIWORLD-Setup.bat starts with a BOM' }
+          if ($bad) { exit 1 }
+      - name: Logic tests in Windows PowerShell 5.1
+        shell: powershell
+        run: .\tests\windows\logic.tests.ps1; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: SIWORLD-Uninstall.bat -WhatIf
+        shell: cmd
+        run: |
+          cd release-assets
+          call SIWORLD-Uninstall.bat -WhatIf -Yes < nul || exit /b 1
+      - name: SIWORLD-Setup.bat -Check (CP950 and CP437 consoles)
+        shell: cmd
+        run: |
+          cd release-assets
+          chcp 950 >nul & call SIWORLD-Setup.bat -Check -Force < nul || exit /b 1
+          chcp 437 >nul & call SIWORLD-Setup.bat -Check -Force < nul || exit /b 1
+      - name: SHA256SUMS matches the installer that SIWORLD-Online.ps1 will verify
+        shell: powershell
+        run: |
+          $sums = Get-Content release-assets\SHA256SUMS -Raw
+          $h = (Get-FileHash release-assets\SIWORLD-Setup.ps1 -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sums -notmatch "$h\s+\*?SIWORLD-Setup\.ps1") { 'FAIL SHA256SUMS does not match SIWORLD-Setup.ps1'; exit 1 }
+          'ok   SHA256SUMS matches SIWORLD-Setup.ps1'
