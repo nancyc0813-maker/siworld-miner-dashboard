@@ -7,6 +7,7 @@
   --sans:Inter,"Segoe UI","Noto Sans TC","Microsoft JhengHei","PingFang TC",system-ui,sans-serif;
 }
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html{scroll-behavior:smooth;scroll-padding-top:84px}
 body{margin:0;background:radial-gradient(1200px 700px at 10% -10%,#0f1a3d 0,transparent 60%),radial-gradient(900px 600px at 110% 10%,#2a0f3d 0,transparent 55%),var(--bg);
   color:var(--tx);font:14px/1.5 var(--sans);min-height:100vh;overflow-x:hidden;-webkit-font-smoothing:antialiased}

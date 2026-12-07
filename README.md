@@ -4,6 +4,13 @@
 
 ![dashboard](docs/screenshots/desktop.png)
 
+| 智慧讓位 Smart throttle | 手機 Mobile | English |
+|---|---|---|
+| ![throttle](docs/screenshots/throttle.png) | ![mobile](docs/screenshots/mobile.png) | ![english](docs/screenshots/english.png) |
+| ![charts](docs/screenshots/charts.png) | ![alerts](docs/screenshots/alerts.png) | ![logs](docs/screenshots/logs.png) |
+
+<sub>截圖為內建示範模式（模擬資料）。Screenshots use the built-in demo mode (simulated data).</sub>
+
 一個在你自己電腦上執行的 **SIWORLD（SIP）CPU 礦工儀表板 + 控制台 + 智慧讓位**。
 只用 Python 標準函式庫，沒有任何第三方套件、沒有 CDN、資料不離開你的電腦（唯一的對外連線是可關閉的官方公開網路統計 `siworld.io/chain/testnet/v1/*`，以及你自己設定的 Telegram）。
 
