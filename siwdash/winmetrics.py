@@ -29,7 +29,15 @@ $lhm = $null
 foreach ($ns in 'root/LibreHardwareMonitor','root/OpenHardwareMonitor') { if (Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue | Select-Object -First 1) { $lhm = $ns; break } }
 $acpi = [bool](Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -First 1)
 $interval = [int]$env:SIWDASH_WIN_INTERVAL; if ($interval -lt 2) { $interval = 4 }
+# Exit when the dashboard goes away: it sends a heartbeat line on stdin every few
+# seconds; EOF or 60 s of silence ends this loop (no orphaned samplers).
+$in = [Console]::In; $hb = $in.ReadLineAsync(); $lastHb = [DateTime]::UtcNow
 while ($true) {
+  while ($hb.IsCompleted) {
+    if ($hb.IsFaulted -or $null -eq $hb.Result) { exit 0 }
+    $lastHb = [DateTime]::UtcNow; $hb = $in.ReadLineAsync()
+  }
+  if (([DateTime]::UtcNow - $lastHb).TotalSeconds -gt 60) { exit 0 }
   $o = @{ ncpu = $ncpu; mem_total_mb = $totalMB }
   $s = (Get-Counter $paths -SampleInterval 1).CounterSamples
   $vm = 0
@@ -76,6 +84,28 @@ class MachineMetrics:
         if self.nvsmi:
             threading.Thread(target=self._gpu_loop, daemon=True).start()
 
+    def _heartbeat(self, proc):
+        while proc.poll() is None and not self.stop.is_set():
+            try:
+                proc.stdin.write("hb\n")
+                proc.stdin.flush()
+            except (OSError, ValueError):
+                return
+            self.stop.wait(10)
+
+    def shutdown(self):
+        self.stop.set()
+        p = self.proc
+        if p and p.poll() is None:
+            try:
+                p.stdin.close()
+            except Exception:
+                pass
+            try:
+                p.terminate()
+            except Exception:
+                pass
+
     def _win_loop(self):
         while not self.stop.is_set():
             env = _interop_env()
@@ -83,8 +113,9 @@ class MachineMetrics:
             env["WSLENV"] = ":".join(filter(None, [env.get("WSLENV", ""), "SIWDASH_WIN_INTERVAL"]))
             try:
                 self.proc = subprocess.Popen([find_powershell(), "-NoProfile", "-NonInteractive", "-Command", PS_LOOP],
-                                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.PIPE,
                                              env=env, text=True, bufsize=1)
+                threading.Thread(target=self._heartbeat, args=(self.proc,), daemon=True).start()
                 for line in self.proc.stdout:
                     line = line.strip()
                     if line.startswith("{"):

@@ -1,5 +1,6 @@
 import argparse
 import os
+import signal
 import sys
 import threading
 
@@ -50,10 +51,17 @@ def main(argv=None):
                                                         "(demo)" if a.demo else ""), flush=True)
     if cfg["lan"]["enabled"]:
         print("LAN mode ON: open http://<this-ip>:%d/?token=<token from config>" % port, flush=True)
+    def _term(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, _term)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        m = getattr(col, "metrics", None)
+        if hasattr(m, "shutdown"):
+            m.shutdown()
     return 0
 
 
