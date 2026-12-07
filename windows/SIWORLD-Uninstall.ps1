@@ -91,6 +91,7 @@ for h in /root /home/*; do
   rm -f "$h/.config/systemd/user/siworld-miner.service" "$h/.config/systemd/user/siworld-dashboard.service" \
         "$h/.config/systemd/user/default.target.wants/siworld-miner.service" "$h/.config/systemd/user/default.target.wants/siworld-dashboard.service" \
         "$h/.local/bin/siworld-miner"
+  rm -rf "$h/.config/systemd/user/siworld-miner.service.d" "$h/.config/systemd/user/siworld-dashboard.service.d"
   [ -d "/run/user/$uid" ] && runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user daemon-reload >/dev/null 2>&1 || true
   rm -rf "$h/.local/share/siworld-dashboard" "$h/.config/siworld-dashboard"
   md="$h/.local/share/siworld-miner"
@@ -176,8 +177,15 @@ try {
     if ($WhatIf) { Say 'would remove the RunOnce resume entry' } else { Remove-ItemProperty -Path $ro -Name 'SiworldSetup'; Say 'removed the RunOnce resume entry' }
   }
   # stop the hidden keep-alive (wsl.exe ... sleep infinity) started by the installer
+  $kaNames = @($targets | Where-Object { $_ } | ForEach-Object { [regex]::Escape($_) })
+  $kaRe = if ($kaNames.Count) { '(-d|--distribution)\s+"?(' + ($kaNames -join '|') + ')"?\s' } else { $null }
   try {
-    Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" | Where-Object { "$($_.CommandLine)" -match 'sleep infinity|siworld-dashboard/app/scripts/wsl-start\.sh' } | ForEach-Object {
+    Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" | Where-Object {
+      # only the keep-alive our installer starts for this distro (-d <distro> ... --exec /usr/bin/sleep infinity)
+      # or the dashboard starter; never other "sleep infinity" keep-alives the user made themselves
+      $cl = "$($_.CommandLine)"
+      ($kaRe -and $cl -match $kaRe -and $cl -match '--exec\s+/usr/bin/sleep\s+infinity') -or ($cl -match 'siworld-dashboard/app/scripts/wsl-start\.sh')
+    } | ForEach-Object {
       if ($WhatIf) { Say "would stop keep-alive process $($_.ProcessId)" } else { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     }
   } catch {}

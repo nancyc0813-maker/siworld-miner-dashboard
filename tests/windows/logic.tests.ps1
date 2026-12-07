@@ -44,7 +44,7 @@ $quoted = ConvertTo-NativeArgument 'C:\Users\Jane Doe\AppData\Local\SiworldDashb
 Assert ($quoted.StartsWith('"') -and $quoted.EndsWith('"')) 'path with spaces is quoted'
 Assert ((Get-SiworldAppShortcutName) -eq ('SIWORLD ' + [char]0x7926 + [char]0x6A5F)) 'app shortcut name 礦機'
 
-if ($IsLinux) {
+if (Get-Variable -Name IsLinux -ValueOnly -ErrorAction SilentlyContinue) {
   $r = Invoke-Native -File '/bin/echo' -ArgList @('hello world')
   Assert ($r.Code -eq 0 -and $r.Text -eq 'hello world') 'Invoke-Native runs a program'
   $r = Invoke-Native -File '/bin/sh' -ArgList @('-c','echo err >&2; exit 3')
