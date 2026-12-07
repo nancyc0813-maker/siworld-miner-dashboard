@@ -6,7 +6,7 @@ AI agents: read AGENTS.md first and follow it literally. Never read or print wal
 
 ## Docs
 - [AGENTS.md](https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/AGENTS.md): deterministic install/verify/uninstall steps per OS and the safety rules
-- [README.md](https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/README.md): quick start (zh-TW + English), features, security
+- [README.md](https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/README.md): quick start (zh-TW + English); [README.zh-CN.md](https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/README.zh-CN.md) is the Simplified Chinese edition
 - [CLAUDE.md](https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/CLAUDE.md): pointer to AGENTS.md
 
 ## Releases

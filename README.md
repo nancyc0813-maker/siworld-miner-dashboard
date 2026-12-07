@@ -1,6 +1,6 @@
 # SIWORLD Miner Dashboard
 
-**繁體中文** · [English](#english)
+**繁體中文** · [简体中文](README.zh-CN.md) · [English](#english)
 
 ![dashboard](docs/screenshots/desktop.png)
 
@@ -74,7 +74,7 @@ curl -fsSL https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/
 | 🔔 **警報** | Windows 通知（從 WSL）+ Telegram：挖到區塊、礦工停止/崩潰、同步卡住、0 節點、算力下降、看門狗重啟，可在介面設定 |
 | 📜 **日誌** | journald + miner.log + 鏈事件，來源/等級篩選、搜尋高亮、跟隨、下載 |
 | 🔐 **完整性** | 執行檔 SHA-256 與 BUILD.json 比對、`config verify-network`、引導節點指紋、Network ID / Genesis |
-| 🌐 **雙語** | 繁體中文（預設）/ English，一鍵切換；手機版面；快捷鍵（按 `?`） |
+| 🌐 **三語** | 繁體中文（預設）/ 简体中文 / English；瀏覽器為 zh-CN、zh-SG 時自動選简体，一鍵切換；手機版面；快捷鍵（按 `?`） |
 
 ## 安裝（Linux / Windows WSL2）
 
@@ -189,7 +189,7 @@ A local **dashboard + control panel + smart auto-throttle** for the SIWORLD (SIP
 
 > Community tool, not affiliated with SIWORLD. SIWORLD is a **public testnet**; numbers and rules may change.
 
-**Features** — live hashrate (current/1m/10m from `siworld-miner status --json`, 1h/24h averages, interactive 1H/6H/24H/7D charts) · local height vs network tip, sync progress, checkpoint, average block time, network hashrate (official 2²⁵⁶/target formula) · block hunt (expected time per block, blocks/day, "a block was due" probability, confetti + sound when you find one) · reward estimate implemented from whitepaper §6 (85/12/3 split, Voyager 75% after 24 blocks / 20% Holder pool / 5% burn, maturity countdown, next subsidy cut) · **smart throttle** that watches the whole computer (Windows CPU/RAM/GPU/idle time via `powershell.exe` from WSL, GPU temperature via `nvidia-smi`) and caps, pauses or resumes the miner live with cgroup `CPUQuota`, with schedule, idle-only mode and lowest priority · per-core CPU, memory, threads, uptime, watchdog restarts · start/stop/restart, threads, RandomX mode (stop → config → start) with confirmations and a strict whitelist · alerts via Windows toast and Telegram (block found, stopped/crashed, sync stuck, zero peers, hashrate drop, watchdog restart) · merged live logs with filters/search/download · binary SHA-256 vs BUILD.json, `config verify-network`, bootstrap fingerprints · zh-TW / English toggle, mobile layout, keyboard shortcuts (`?`).
+**Features** — live hashrate (current/1m/10m from `siworld-miner status --json`, 1h/24h averages, interactive 1H/6H/24H/7D charts) · local height vs network tip, sync progress, checkpoint, average block time, network hashrate (official 2²⁵⁶/target formula) · block hunt (expected time per block, blocks/day, "a block was due" probability, confetti + sound when you find one) · reward estimate implemented from whitepaper §6 (85/12/3 split, Voyager 75% after 24 blocks / 20% Holder pool / 5% burn, maturity countdown, next subsidy cut) · **smart throttle** that watches the whole computer (Windows CPU/RAM/GPU/idle time via `powershell.exe` from WSL, GPU temperature via `nvidia-smi`) and caps, pauses or resumes the miner live with cgroup `CPUQuota`, with schedule, idle-only mode and lowest priority · per-core CPU, memory, threads, uptime, watchdog restarts · start/stop/restart, threads, RandomX mode (stop → config → start) with confirmations and a strict whitelist · alerts via Windows toast and Telegram (block found, stopped/crashed, sync stuck, zero peers, hashrate drop, watchdog restart) · merged live logs with filters/search/download · binary SHA-256 vs BUILD.json, `config verify-network`, bootstrap fingerprints · zh-TW / zh-CN / English (auto-picks zh-CN for zh-CN/zh-SG browsers), mobile layout, keyboard shortcuts (`?`).
 
 **Install (Linux / WSL2)**, as the mining user:
 

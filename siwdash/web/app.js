@@ -2,7 +2,22 @@
 (function () {
   'use strict';
   const $ = s => document.querySelector(s), $$ = s => Array.from(document.querySelectorAll(s));
-  const S = { lang: localStorage.getItem('siwdash.lang') || 'zh', csrf: null, cfg: null, snap: null, chain: null, logs: [], events: [],
+  const LANGS = ['zh', 'zh-CN', 'en'];
+  const LANG_LOCALE = { zh: 'zh-TW', 'zh-CN': 'zh-CN', en: 'en-US' };
+  const LANG_HTML = { zh: 'zh-Hant', 'zh-CN': 'zh-Hans', en: 'en' };
+  const LANG_BTN = { zh: '繁體', 'zh-CN': '简体', en: 'EN' };
+  function detectLang() {
+    const saved = localStorage.getItem('siwdash.lang');
+    if (saved && I18N[saved]) return saved;
+    const list = (navigator.languages && navigator.languages.length ? Array.from(navigator.languages) : []).concat(navigator.language || '');
+    for (let i = 0; i < list.length; i++) {
+      const l = String(list[i] || '').toLowerCase().replace(/_/g, '-');
+      if (l === 'zh-cn' || l === 'zh-sg' || l === 'zh-hans' || l.indexOf('zh-hans-') === 0) return 'zh-CN';
+      if (l === 'zh-tw' || l === 'zh-hk' || l === 'zh-mo' || l === 'zh-hant' || l.indexOf('zh-hant-') === 0) return 'zh';
+    }
+    return 'zh';
+  }
+  const S = { lang: detectLang(), csrf: null, cfg: null, snap: null, chain: null, logs: [], events: [],
     range: +(localStorage.getItem('siwdash.range') || 3600), follow: true, srcOff: new Set(), lvl: 'info', q: '', tl: 'all',
     sound: localStorage.getItem('siwdash.sound') === '1', thrDirty: false, rxSel: null, lastFound: null, connected: false };
   const LV = { debug: 0, info: 1, warn: 2, error: 3 };
@@ -10,11 +25,11 @@
   // ---------- i18n ----------
   const t = (k, v) => { let s = (I18N[S.lang] || I18N.zh)[k] ?? I18N.zh[k] ?? k; if (v) for (const [a, b] of Object.entries(v)) s = s.split('{' + a + '}').join(b); return s; };
   function applyLang() {
-    document.documentElement.lang = S.lang === 'zh' ? 'zh-Hant' : 'en';
+    document.documentElement.lang = LANG_HTML[S.lang] || 'en';
     $$('[data-i18n]').forEach(e => e.textContent = t(e.dataset.i18n));
     $$('[data-i18n-ph]').forEach(e => e.placeholder = t(e.dataset.i18nPh));
     $$('[data-i18n-title]').forEach(e => e.title = t(e.dataset.i18nTitle));
-    $('#langBtn').textContent = S.lang === 'zh' ? 'EN' : '中文';
+    $('#langBtn').textContent = LANG_BTN[S.lang] || 'EN'; $('#langBtn').setAttribute('aria-label', t('k_lang'));
     renderRules(); fillThrottleForm(); if (S.snap) render(S.snap); renderTimeline(); renderLogs(true); if (S.chain) renderChain();
     updFx(); (window.SIW ? SIW.onLang : []).forEach(f => f());
   }
@@ -22,12 +37,13 @@
   // ---------- formatting ----------
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const NA = () => t('na');
-  const num = (v, d = 0) => v == null || !isFinite(v) ? NA() : Number(v).toLocaleString(S.lang === 'zh' ? 'zh-TW' : 'en-US', { maximumFractionDigits: d, minimumFractionDigits: d });
+  const loc = () => LANG_LOCALE[S.lang] || 'en-US';
+  const num = (v, d = 0) => v == null || !isFinite(v) ? NA() : Number(v).toLocaleString(loc(), { maximumFractionDigits: d, minimumFractionDigits: d });
   const hps = v => { if (v == null || !isFinite(v)) return NA(); const u = ['H/s', 'kH/s', 'MH/s', 'GH/s']; let i = 0; while (Math.abs(v) >= 1000 && i < 3) { v /= 1000; i++; } return num(v, i ? 2 : 0) + ' ' + u[i]; };
   const bytes = v => { if (v == null || !isFinite(v)) return NA(); const u = ['B', 'KiB', 'MiB', 'GiB', 'TiB']; let i = 0; while (v >= 1024 && i < 4) { v /= 1024; i++; } return num(v, i >= 3 ? 2 : 0) + ' ' + u[i]; };
   const dur = s => { if (s == null || !isFinite(s)) return NA(); s = Math.max(0, Math.round(s)); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
     return d ? `${d}${t('d')} ${h}${t('hr')}` : h ? `${h}${t('hr')} ${m}${t('min')}` : m ? `${m}${t('min')} ${x}${t('sec')}` : `${x}${t('sec')}`; };
-  const fmtTime = (ms, full) => { if (!ms) return '—'; const d = new Date(ms); return full ? d.toLocaleString(S.lang === 'zh' ? 'zh-TW' : 'en-US', { hour12: false }) : d.toLocaleTimeString(S.lang === 'zh' ? 'zh-TW' : 'en-US', { hour12: false }); };
+  const fmtTime = (ms, full) => { if (!ms) return '—'; const d = new Date(ms); return full ? d.toLocaleString(loc(), { hour12: false }) : d.toLocaleTimeString(loc(), { hour12: false }); };
   const fmtTs = ms => { const d = new Date(ms), p = n => String(n).padStart(2, '0'); return `${d.getMonth() + 1}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
   let firstPaint = true;
   function setText(id, v) {
@@ -70,7 +86,7 @@
     xFmt: (ms, full) => full ? fmtTime(ms, true) : (S.range > 86400 ? new Date(ms).toLocaleDateString() : fmtTime(ms).slice(0, 5)),
     series: [{ k: 'tip', c: '#ff4fd8', w: 1.5, dash: [5, 4], n: () => t('network_tip') }, { k: 'height', c: '#3dff9e', w: 2.2, glow: true, n: () => t('local_height') }]
   });
-  const btChart = new C.BarChart($('#btChart'), { ref: 300, refLabel: () => (S.lang === 'zh' ? '目標 ' : 'target ') + '300s', yFmt: v => Math.round(v) + 's',
+  const btChart = new C.BarChart($('#btChart'), { ref: 300, refLabel: () => t('target') + ' 300s', yFmt: v => Math.round(v) + 's',
     tip: d => `#${d.label}<br>${Math.round(d.v)} s<br><span style="color:#9aa8cc">${esc(d.mode || '')}</span>` });
   $('#hrLegend').innerHTML = `<span><i style="background:#22e5ff"></i>1 min</span><span><i style="background:#b14dff"></i>10 min</span>`;
 
@@ -114,7 +130,7 @@
     setText('#hrNow', cur == null ? '—' : num(cur));
     setText('#hr1', hps(hr.m1)); setText('#hr10', hps(hr.m10)); setText('#hr24', hps(s.hr_avg_24h));
     const dl = $('#hrDelta');
-    if (cur != null && s.hr_avg_1h) { const p = (cur / s.hr_avg_1h - 1) * 100; dl.textContent = (p >= 0 ? '▲ ' : '▼ ') + Math.abs(p).toFixed(1) + '% vs ' + t('hr_avg'); dl.className = 'delta ' + (Math.abs(p) < 5 ? '' : p >= 0 ? 'up' : 'down'); } else { dl.textContent = st.running ? (S.lang === 'zh' ? '收集樣本中…' : 'collecting samples…') : ''; dl.className = 'delta'; }
+    if (cur != null && s.hr_avg_1h) { const p = (cur / s.hr_avg_1h - 1) * 100; dl.textContent = (p >= 0 ? '▲ ' : '▼ ') + Math.abs(p).toFixed(1) + '% vs ' + t('hr_avg'); dl.className = 'delta ' + (Math.abs(p) < 5 ? '' : p >= 0 ? 'up' : 'down'); } else { dl.textContent = st.running ? t('collecting') : ''; dl.className = 'delta'; }
     $('#hrSource').textContent = st.source === 'status-text' ? 'status (text)' : '';
     $('#powAttempts').textContent = st.pow_attempts != null ? 'PoW attempts ' + num(st.pow_attempts) : '';
 
@@ -137,7 +153,7 @@
     const since = lastMs ? Math.max(0, (Date.now() - lastMs) / 1000) : (s.uptime_ms ? s.uptime_ms / 1000 : null);
     setText('#eta', est ? dur(est.seconds_per_block) : NA()); setText('#perDay', est ? num(est.blocks_per_day, 2) : NA());
     setText('#sinceLast', since != null ? dur(since) + (lastMs ? '' : '*') : NA());
-    setText('#foundTotal', num(blocks.length) + (st.session_mined_blocks != null ? ` (${S.lang === 'zh' ? '本次' : 'run'} ${st.session_mined_blocks})` : ''));
+    setText('#foundTotal', num(blocks.length) + (st.session_mined_blocks != null ? ` (${t('this_run')} ${st.session_mined_blocks})` : ''));
     const prob = est && since != null ? 1 - Math.exp(-since / est.seconds_per_block) : null;
     FX.ring($('#luck'), prob || 0, { width: 10, pad: 10, colors: ['#3dff9e', '#ffd84d', '#ff4fd8'] }, C.ring);
     setText('#luckPct', prob == null ? '—' : Math.max(0, Math.min(100, Math.round(prob * 100))) + '%');
@@ -148,7 +164,7 @@
     setText('#sipDay', est ? num(est.sip_per_day_available, 2) : '—');
     setText('#perBlock', b.available != null ? num(b.available, 4) + ' SIP' : NA());
     setText('#matured', num(eco.matured_sip || 0, 2) + ' SIP'); setText('#pending', num(eco.pending_sip || 0, 2) + ' SIP');
-    const nc = eco.next_change; setText('#nextCut', nc ? (S.lang === 'zh' ? `${num(nc.blocks_left)} 塊後` : `in ${num(nc.blocks_left)} blk`) : NA()); $('#nextCut').title = nc ? `#${nc.height} → ${(nc.subsidy / 1e8).toFixed(4)} SIP` : '';
+    const nc = eco.next_change; setText('#nextCut', nc ? t('blocks_later', { n: num(nc.blocks_left) }) : NA()); $('#nextCut').title = nc ? `#${nc.height} → ${(nc.subsidy / 1e8).toFixed(4)} SIP` : '';
     $('#modeTag').textContent = (st.reward_mode || 'n/a').toUpperCase();
     if (b.subsidy) {
       const parts = [[b.available, '#3dff9e', t('avail_short')], [b.voyager_to_pool, '#b14dff', t('to_pool')], [b.burn, '#ff4d6a', t('burn')], [b.dev_fund, '#64719a', t('dev_fund')], [b.holder_pool, '#ffd84d', t('pool3')]];
@@ -284,7 +300,7 @@
     renderChainViz();
     btChart.set(list, c.error ? t('public_err') : t('na'));
     $('#btSource').textContent = src;
-    $('#btLegend').innerHTML = src === t('public_src') ? `<span><i style="background:#22e5ff"></i>Voyager</span><span><i style="background:#ffd84d"></i>Holder</span><span><i style="background:#ff4fd8"></i>${S.lang === 'zh' ? '目標間隔' : 'target interval'}</span>` : '';
+    $('#btLegend').innerHTML = src === t('public_src') ? `<span><i style="background:#22e5ff"></i>Voyager</span><span><i style="background:#ffd84d"></i>Holder</span><span><i style="background:#ff4fd8"></i>${t('target_interval')}</span>` : '';
   }
 
   // ---------- job / controls ----------
@@ -392,7 +408,7 @@
     try { const r = await api('/api/alerts/test', { channel: b.dataset.test }); $('#testResult').textContent = Object.entries(r.results).map(([k, v]) => `${k}: ${v.ok ? '✓' : '✗'} ${v.detail || ''}`).join('\n'); } catch (e) { $('#testResult').textContent = '✗ ' + e.message; } });
 
   // ---------- misc UI ----------
-  $('#langBtn').onclick = () => { S.lang = S.lang === 'zh' ? 'en' : 'zh'; localStorage.setItem('siwdash.lang', S.lang); applyLang(); loadHistory(); };
+  $('#langBtn').onclick = () => { const i = Math.max(0, LANGS.indexOf(S.lang)); S.lang = LANGS[(i + 1) % LANGS.length]; localStorage.setItem('siwdash.lang', S.lang); applyLang(); loadHistory(); };
   const updSound = () => { $('#soundBtn').textContent = S.sound ? '🔊' : '🔈'; };
   $('#soundBtn').onclick = () => { S.sound = !S.sound; localStorage.setItem('siwdash.sound', S.sound ? '1' : '0'); updSound(); if (S.sound) beep(); };
   $('#copyAddr').onclick = async () => { const a = $('#addr').title; if (!a) return; try { await navigator.clipboard.writeText(a); } catch (e) { const r = document.createRange(); r.selectNodeContents($('#addr')); getSelection().removeAllRanges(); getSelection().addRange(r); document.execCommand('copy'); } toast('✓ ' + t('copied'), 'success', 1800); };
@@ -466,7 +482,7 @@
     const tc = S.cfg && S.cfg.throttle; if (!tc) return;
     $$('#thForm [data-k]').forEach(i => { const v = tc[i.dataset.k]; if (i.type === 'checkbox') i.checked = !!v; else i.value = v ?? ''; });
     const days = t('days_lbl');
-    const dayChar = i => S.lang === 'zh' ? days[i] : days[i];
+    const dayChar = i => days[i];
     $('#thSched').innerHTML = (tc.schedule || []).map((w, n) => `<div class="sched" data-n="${n}">
       <label class="switch"><input type="checkbox" data-s="enabled" ${w.enabled ? 'checked' : ''}><i></i></label>
       <input type="time" data-s="start" value="${esc(w.start)}"> → <input type="time" data-s="end" value="${esc(w.end)}">
