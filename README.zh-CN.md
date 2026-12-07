@@ -1,8 +1,5 @@
 # SIWORLD Miner Dashboard
 
-> [!WARNING]
-> **⏸ 暂停下载：** 旧版 Windows 安装程序在新版 WSL 上会出错（找不到 `ubuntu.exe`），已暂时下架。修正版 **v1.1.1** 即将发布，请稍候再下载。已经装到一半的电脑，之后直接运行新版就会接着完成。
-
 [繁體中文](README.md) · **简体中文** · [English](README.md#english)
 
 ![dashboard](docs/screenshots/desktop.png)
@@ -23,10 +20,23 @@
 
 1. 下载 [`SIWORLD-Setup.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Setup.bat)（与 [`SHA256SUMS`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS)），对照哈希：`certutil -hashfile SIWORLD-Setup.bat SHA256`。
 2. 双击执行。可先试跑（只检查、不改动任何东西）：`SIWORLD-Setup.bat -Check`。
-3. 它会：检查电脑 → 启用 WSL2（**只有这一步需要系统管理员权限**，可能需要重新启动，重启并登录后会自动继续）→ 安装 Ubuntu → 在 Ubuntu 内从 **siworld.io 官方网站** 下载矿工并验证官方公布的 **SHA-256（不符就中止）** → 安装仪表板与服务 → 桌面快捷方式 + 登录时保持 WSL 运行 → 打开 <http://127.0.0.1:8787/>。
+3. 它会：检查电脑 → 启用 WSL2（**只有这一步需要系统管理员权限**，可能需要重新启动；登录后会自动继续，安装程序**不会自行重启**）→ 安装 Ubuntu（不再依赖 ubuntu.exe，也不需要点「Welcome to WSL」）→ 在 Ubuntu 内从 **siworld.io 官方网站** 下载矿工并验证官方公布的 **SHA-256（不符就中止）** → 安装仪表板与服务 → 桌面与开始菜单快捷方式「SIWORLD 礦機」（独立窗口，没有地址栏）+ 登录时保持 WSL 运行 → 自动打开该窗口 <http://127.0.0.1:8787/>。
 4. 第一次打开会出现**设置向导**：粘贴**你自己的** `sivf1…` 收款地址（或按「创建钱包」在本地离线创建）→ 选择方案（默认 **ECO**）→ 按「开始挖矿」。
 
 > ⚠️ **SmartScreen「Windows 已保护您的电脑 / 未知的发布者」**：安装程序**没有代码签名**（开源项目，没有付费凭证）。请先核对上面的 SHA-256，再按「更多信息 → 仍要运行」。你也可以先打开 `SIWORLD-Setup.bat` 用记事本阅读，内容就是公开的 PowerShell 脚本（源码在 [`windows/SIWORLD-Setup.ps1`](windows/SIWORLD-Setup.ps1)）。
+
+
+**不想被 SmartScreen 挡住？用 PowerShell 一行命令安装**（从 GitHub 在内存中下载，会先核对 SHA256SUMS，文件不会被标成「来自互联网」，因此通常不会弹出 SmartScreen）。在普通（非管理员）PowerShell 窗口粘贴：
+
+```powershell
+irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1 | iex
+```
+
+先试跑（只检查、不改动）：`& ([scriptblock]::Create((irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1))) -Check`
+
+安装记录会写到 `%USERPROFILE%\SIWORLD-install.log`。安装失败时窗口会停住，不会一闪而过。
+
+若 Microsoft Defender 把官方矿工当成「挖矿程序 / PUA」而挡住，可再运行一次并加上 `-AddDefenderExclusion`（会多一次 UAC，只把 WSL 里的 siworld-miner 可执行文件加入排除，不会关防护、也不会排除整个文件夹）。默认不会改 Defender。
 
 **Linux**（一行指令，不需要 root；固定版本的发行档）：
 
@@ -35,7 +45,9 @@ curl -fsSL https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/
 ```
 想先验证：`curl -fsSLO https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/install.sh -O https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS && bash install.sh`。
 
-**安装程序会更改什么**：Windows 端——启用 WSL2 功能（需管理员，一次）、在 `%LOCALAPPDATA%\SiworldDashboard` 放置快捷方式文件、桌面快捷方式、启动文件夹的「SIWORLD WSL keepalive」快捷方式，（若你**没有** `.wslconfig`）建立一个设置内存上限的 `.wslconfig`。Linux/WSL 端——`~/.local/bin/siworld-miner`、`~/.local/share/siworld-dashboard/`、`~/.config/siworld-dashboard/`、两个 `systemd --user` 服务。**不会**：关闭或修改防火墙 / Defender / UAC、加入杀毒软件排除项、开放对外端口、上传任何数据、读取或创建你的钱包（仪表板只听 `127.0.0.1`）。
+**macOS：** 官方命令行矿工目前只有 Linux（x86_64 / aarch64）；Apple Silicon 的官方挖矿方式是 [SIVault](https://siworld.io/sivault.html)。本仪表板的 macOS 一键安装会在后续版本提供。
+
+**安装程序会更改什么**：Windows 端——启用 WSL2 功能（需管理员，一次）、在 `%LOCALAPPDATA%\SiworldDashboard` 放置启动程序与图标、桌面与开始菜单的「SIWORLD 礦機」快捷方式、启动文件夹与登录任务的 WSL keepalive，（若你**没有** `.wslconfig`）建立内存上限并关闭 WSL 闲置自动关机；若已有 `.wslconfig` 只补上闲置设置、不改你的其他值。只有在你加上 `-AddDefenderExclusion` 时，才会为矿工可执行文件新增一条 Defender 排除。Linux/WSL 端——`~/.local/bin/siworld-miner`、`~/.local/share/siworld-dashboard/`、`~/.config/siworld-dashboard/`、两个 `systemd --user` 服务。**不会**：关闭或修改防火墙 / UAC、开放对外端口、上传任何数据、读取或创建你的钱包（仪表板只听 `127.0.0.1`）。默认也不会改 Defender；只有你主动加上 `-AddDefenderExclusion` 时，才会为矿工可执行文件新增一条排除。
 
 **移除**：Windows：`SIWORLD-Setup.bat -Uninstall`（再加 `-RemoveMiner` 一并移除矿工程序；矿工数据与钱包文件永远不会被删）。Linux：`bash ~/.local/share/siworld-dashboard/app/scripts/uninstall.sh`。
 
@@ -89,13 +101,13 @@ curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dash
 
 然后开 <http://127.0.0.1:8787/>。安装程序会建立 `systemd --user` 服务 `siworld-dashboard.service`（需要 systemd；若要不开终端也常驻：`sudo loginctl enable-linger $USER`）。
 
-**Windows 桌面快捷方式**（WSL 使用者）：安装完成时终端会显示路径，或在 PowerShell 运行：
+**Windows 桌面 / 开始菜单快捷方式「SIWORLD 礦機」**（WSL 使用者）：一键安装会自动建立；若只要补快捷方式，在 PowerShell 运行：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File \\wsl$\Ubuntu\home\<你的使用者>\.local\share\siworld-dashboard\app\windows\install-shortcut.ps1
 ```
 
-会在桌面新增「SIWORLD Miner Dashboard」，点两下即唤醒 WSL、启动仪表板并开浏览器。
+会在桌面与开始菜单新增「SIWORLD 礦機」（重复运行会覆盖）。点两下会唤醒 WSL、确认仪表板服务已启动，并用 Edge（没有则用 Chrome）以独立应用窗口打开（没有地址栏，约 1100×760）；两者都没有时才退回默认浏览器。
 
 **移除**：`bash ~/.local/share/siworld-dashboard/app/scripts/uninstall.sh`（加 `--purge` 一并删除设置与历史）；Windows 端执行 `windows/uninstall-shortcut.ps1`。
 

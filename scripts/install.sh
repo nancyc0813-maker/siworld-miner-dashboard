@@ -48,6 +48,25 @@ say()  { printf '\033[36m[siworld]\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m[siworld] WARNING: %s\033[0m\n' "$*" >&2; }
 die()  { printf '\033[31m[siworld] ERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 doit() { if [ "$CHECK" = "1" ]; then say "(check mode) would run: $*"; else "$@"; fi; }
+# HTTPS only, with retries. --retry-all-errors needs curl 7.71+ (Ubuntu 22.04+); fall back if unknown.
+curl_get() {
+  extra="--retry 5 --retry-delay 2 --retry-connrefused --proto =https --proto-redir =https"
+  if curl --help all 2>/dev/null | grep -q -- --retry-all-errors; then extra="$extra --retry-all-errors"; fi
+  # shellcheck disable=SC2086
+  curl -fsSL $extra "$@"
+}
+pick_port() {
+  python3 -c 'import socket,sys
+start=int(sys.argv[1])
+for p in [start]+[i for i in range(8788,8800) if i!=start]:
+    s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+    try:
+        s.bind(("127.0.0.1",p)); s.close(); print(p); raise SystemExit
+    except OSError:
+        s.close()
+print(start)
+' "$1"
+}
 
 [ "$(id -u)" != "0" ] || die "do not run as root; run as your normal user"
 
@@ -104,7 +123,7 @@ if [ "${SIWDASH_NO_MINER:-0}" = "1" ]; then
   say "skipping miner download (SIWDASH_NO_MINER=1)"
 else
   say "looking up the official miner on $SITE/sivault.html"
-  PAGE="$(curl -fsSL --proto '=https' --proto-redir '=https' --max-time 30 "$SITE/sivault.html")" || die "cannot reach $SITE/sivault.html"
+  PAGE="$(curl_get --max-time 30 "$SITE/sivault.html")" || die "cannot reach $SITE/sivault.html (network or TLS). Re-run when the network is back."
   REL="$(printf '%s' "$PAGE" | grep -oE "downloads/siworld-miner-[A-Za-z0-9._-]*-linux-$ARCH\.tar\.gz" | sort -u | tail -1)"
   [ -n "$REL" ] || die "could not find a Linux $ARCH miner archive on the official page"
   URL="$SITE/$REL"; NAME="$(basename "$REL")"
@@ -113,12 +132,12 @@ else
     say "(check mode) would download $URL and $URL.sha256, verify, install to $MINER"
   else
     TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-    curl -fsSL --proto '=https' --proto-redir '=https' --max-time 600 -o "$TMP/$NAME" "$URL" || die "download failed: $URL"
-    curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 -o "$TMP/$NAME.sha256" "$URL.sha256" || die "cannot fetch the published checksum"
+    curl_get --max-time 600 -o "$TMP/$NAME" "$URL" || die "download failed: $URL (network or TLS). Re-run this installer; nothing unverified was installed."
+    curl_get --max-time 60 -o "$TMP/$NAME.sha256" "$URL.sha256" || die "cannot fetch the published SHA-256 checksum from $URL.sha256 (network or TLS). Re-run this installer."
     WANT="$(awk '{print tolower($1)}' "$TMP/$NAME.sha256" | head -1)"
     GOT="$(sha256sum "$TMP/$NAME" | awk '{print $1}')"
     if [ -n "${SIWDASH_MINER_SHA256:-}" ] && [ "$(printf '%s' "$SIWDASH_MINER_SHA256" | tr 'A-F' 'a-f')" != "$GOT" ]; then die "archive hash does not match the SHA-256 you pinned in SIWDASH_MINER_SHA256 (got $GOT). Refusing to install."; fi
-    [ -n "$WANT" ] && [ "$WANT" = "$GOT" ] || die "SHA-256 MISMATCH for $NAME (published $WANT, got $GOT). Refusing to install."
+    [ -n "$WANT" ] && [ "$WANT" = "$GOT" ] || die "SHA-256 MISMATCH for $NAME (published by siworld.io: $WANT; file we downloaded: $GOT). The download is not the official miner (or it was truncated). Nothing was installed. Re-run this installer, or compare the hash by hand at https://siworld.io/sivault.html."
     say "archive SHA-256 verified: $GOT"
     mkdir -p "$TMP/x" && tar xzf "$TMP/$NAME" -C "$TMP/x" --strip-components=1
     (cd "$TMP/x" && sha256sum --quiet -c SHA256SUMS) || die "SHA256SUMS inside the archive do not match. Refusing to install."
@@ -157,18 +176,20 @@ else
     git -C "$APP" -c advice.detachedHead=false checkout -q FETCH_HEAD
   else
     rm -rf "$APP"; mkdir -p "$APP"; say "downloading $REPO @ $REF (HTTPS)"
-    curl -fsSL --proto '=https' --proto-redir '=https' "$REPO/archive/$REF.tar.gz" | tar xz --strip-components=1 -C "$APP" || die "could not download the dashboard source"
+    curl_get --max-time 300 "$REPO/archive/$REF.tar.gz" | tar xz --strip-components=1 -C "$APP" || die "could not download the dashboard source ($REPO @ $REF)"
   fi
   if [ ! -f "$CONF" ]; then
     (cd "$APP" && python3 -m siwdash --init-config >/dev/null)
-    if [ -n "${SIWDASH_PORT:-}" ]; then
-      python3 - "$CONF" "$SIWDASH_PORT" <<'PY'
-import json, sys
-p, port = sys.argv[1], int(sys.argv[2])
-d = json.load(open(p)); d["port"] = port
-json.dump(d, open(p, "w"), indent=2)
-PY
+    WANT_PORT="${SIWDASH_PORT:-8787}"
+    FREE_PORT="$(pick_port "$WANT_PORT")"
+    if [ "$FREE_PORT" != "$WANT_PORT" ]; then
+      if [ -n "${SIWDASH_PORT:-}" ]; then
+        warn "port $WANT_PORT is already in use; using $FREE_PORT instead"
+      else
+        say "port 8787 is already in use; the dashboard will listen on $FREE_PORT"
+      fi
     fi
+    python3 -c "import json,sys; p,port=sys.argv[1],int(sys.argv[2]); d=json.load(open(p)); d['port']=port; json.dump(d, open(p,'w'), indent=2)" "$CONF" "$FREE_PORT"
     chmod 600 "$CONF"; say "created config $CONF"
   else
     say "keeping existing config $CONF"

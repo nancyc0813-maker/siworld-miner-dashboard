@@ -5,20 +5,26 @@
   What it does, in order (nothing else):
    1. Checks your PC: Windows build, 64-bit, AVX2 (x86-64-v3), virtualization, RAM, disk.
    2. Enables WSL2 if missing (the ONLY step that needs administrator; a reboot may be needed,
-      setup then resumes by itself via a one-time RunOnce entry) and installs Ubuntu (no Store login).
+      setup then resumes by itself after you sign in) and installs Ubuntu (no Store login).
    3. Inside Ubuntu runs scripts/install.sh, which downloads the OFFICIAL miner from siworld.io over
       HTTPS and verifies the published SHA-256 (aborts on mismatch), then installs the dashboard.
-   4. Adds a Startup-folder shortcut that keeps WSL alive, a desktop shortcut, and opens the dashboard
-      at http://127.0.0.1:8787/ (loopback only).
-  It never touches wallets/seeds/keys, never changes the firewall, Defender or UAC, adds no antivirus
-  exclusions, opens no inbound ports and sends no telemetry.
+   4. Adds a Startup keep-alive, Desktop and Start Menu "SIWORLD 礦機" app shortcuts, and opens the
+      dashboard in a standalone app window at http://127.0.0.1:8787/ (loopback only).
+  It never touches wallets/seeds/keys, never changes the firewall, Defender or UAC unless you pass
+  -AddDefenderExclusion (opt-in, miner path only), opens no inbound ports and sends no telemetry.
+  Re-runs are idempotent: a half-finished install can be started again and will continue.
 .PARAMETER Check
   Dry run: run all checks and print the plan; change nothing, no admin needed.
 .PARAMETER Uninstall
   Remove the dashboard, shortcuts and keepalive. Add -RemoveMiner to also stop/disable/delete the miner
   program (your miner data and any wallet files are never deleted).
 .PARAMETER Yes
-  Do not ask for confirmation (still never reboots without -Yes either).
+  Accepted for compatibility. The installer is non-interactive by default (no [y/N] prompts).
+  It never reboots the PC by itself.
+.PARAMETER AddDefenderExclusion
+  Opt-in. After a successful install, requests one UAC prompt to add a narrowly scoped Microsoft
+  Defender exclusion for the miner executable only (the WSL path). Off by default; nothing is added
+  unless you pass this switch. See the README.
 #>
 [CmdletBinding()]
 param(
@@ -29,6 +35,7 @@ param(
   [switch]$Force,
   [switch]$NoOpen,
   [switch]$Resume,
+  [switch]$AddDefenderExclusion,
   [string]$PresetAddress = '',
   [Alias('Profile')][ValidateSet('eco', 'balanced', 'max')][string]$ThrottleProfile = 'eco',
   [switch]$AutoStart,
@@ -50,37 +57,90 @@ $script:Repo = 'https://github.com/nancyc0813-maker/siworld-miner-dashboard'
 $script:RawBase = 'https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard'
 $script:AppDir = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'SiworldDashboard' } else { 'SiworldDashboard' }
 $script:StartupLnk = 'SIWORLD WSL keepalive.lnk'
+$script:ResumeTask = 'SIWORLD-Setup-Resume'
+$script:KeepaliveTask = 'SIWORLD-WSL-keepalive'
 $script:FullAddressRegex = '^sivf1[a-z2-7]{2037}$'
+$script:LogPath = Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($env:TEMP) { $env:TEMP } elseif ($env:TMPDIR) { $env:TMPDIR } else { [IO.Path]::GetTempPath() }) 'SIWORLD-install.log'
+$script:SelfPath = $PSCommandPath
+$script:FromBat = ($env:SIWORLD_FROM_BAT -eq '1')
+$script:TranscriptStarted = $false
 
-function Say([string]$m) { Write-Host "[siworld] $m" -ForegroundColor Cyan }
-function Warn([string]$m) { Write-Host "[siworld] WARNING: $m" -ForegroundColor Yellow }
-function Fail([string]$m) { Write-Host "[siworld] ERROR: $m" -ForegroundColor Red; throw $m }
+function Get-SiworldAppShortcutName {
+  # "SIWORLD 礦機" from code points so Windows PowerShell 5.1 can parse this file without a UTF-8 BOM.
+  return ('SIWORLD ' + [char]0x7926 + [char]0x6A5F)
+}
+
+function Get-UserDesktopPath {
+  try {
+    $p = (New-Object -ComObject Shell.Application).NameSpace('shell:Desktop').Self.Path
+    if ($p) { return $p }
+  } catch {}
+  return [Environment]::GetFolderPath('Desktop')
+}
+
+function Get-StartMenuProgramsPath {
+  try {
+    $p = (New-Object -ComObject Shell.Application).NameSpace('shell:Programs').Self.Path
+    if ($p) { return $p }
+  } catch {}
+  return [Environment]::GetFolderPath('Programs')
+}
+
+function Get-Ps64 {
+  # Always the 64-bit host. 32-bit PowerShell sees System32 as SysWOW64; sysnative reaches the real one.
+  if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+    $p = Join-Path $env:SystemRoot 'sysnative\WindowsPowerShell\v1.0\powershell.exe'
+    if (Test-Path -LiteralPath $p) { return $p }
+  }
+  return (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe')
+}
+
+function Write-SiworldLog([string]$level, [string]$m) {
+  $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $level, $m
+  try { Add-Content -LiteralPath $script:LogPath -Value $line -Encoding UTF8 } catch {}
+}
+
+function Say([string]$m) { Write-Host "[siworld] $m" -ForegroundColor Cyan; Write-SiworldLog 'INFO' $m }
+function Warn([string]$m) { Write-Host "[siworld] WARNING: $m" -ForegroundColor Yellow; Write-SiworldLog 'WARN' $m }
+function Fail([string]$m) { Write-Host "[siworld] ERROR: $m" -ForegroundColor Red; Write-SiworldLog 'ERROR' $m; throw $m }
 
 function Test-FullAddress([string]$a) {
   if ([string]::IsNullOrWhiteSpace($a)) { return $false }
   return [regex]::IsMatch($a.Trim(), $script:FullAddressRegex)
 }
 
-function Get-LauncherName([string]$distro) {
-  # Microsoft Store launcher executables: Ubuntu -> ubuntu.exe, Ubuntu-24.04 -> ubuntu2404.exe
-  $n = $distro.ToLowerInvariant() -replace '[^a-z0-9]', ''
-  if ($n -eq 'ubuntu') { return 'ubuntu.exe' }
-  return "$n.exe"
-}
-
 function ConvertFrom-WslText([string]$s) {
   if ($null -eq $s) { return '' }
-  return ($s -replace "`0", '' -replace "`r", '').Trim()
+  return ($s -replace "`0", '' -replace "`r", '' -replace [char]0xFEFF, '').Trim()
 }
 
 function Get-WslDistroName([string]$raw) {
   $t = ConvertFrom-WslText $raw
-  if (-not $t) { return @() }
-  return @($t -split "`n" | ForEach-Object { $_.Trim().TrimStart('*').Trim() } | Where-Object { $_ })
+  $names = New-Object System.Collections.Generic.List[string]
+  if ($t) {
+    foreach ($line in ($t -split "`n")) {
+      $n = $line.Trim().TrimStart('*').Trim() -replace [char]0xFEFF, ''
+      if ($n -and $n -match '^[A-Za-z0-9][A-Za-z0-9._-]*$') { [void]$names.Add($n) }
+    }
+  }
+  # Callers should wrap with @(...): an empty list unrolls to $null, @() turns that into a 0-length array.
+  return @($names)
+}
+
+function Resolve-WslUbuntuName([string[]]$distros, [string]$preferred) {
+  if (-not $distros) { return $preferred }
+  if ($preferred -and ($distros -contains $preferred)) { return $preferred }
+  if (-not $preferred -or $preferred -like 'Ubuntu*') {
+    foreach ($n in @('Ubuntu', 'Ubuntu-24.04', 'Ubuntu-22.04', 'Ubuntu-20.04')) {
+      if ($distros -contains $n) { return $n }
+    }
+    $alt = @($distros | Where-Object { $_ -like 'Ubuntu*' }) | Select-Object -First 1
+    if ($alt) { return [string]$alt }
+  }
+  return $preferred
 }
 
 function Get-MemoryPlan([double]$ramGiB, [double]$wslGiB) {
-  # Returns warning text (or '') following the miner requirement: Fast needs 12 GiB, Light 10 GiB.
   if ($wslGiB -lt 10) { return "WSL would get only $([math]::Round($wslGiB,1)) GiB; the miner needs at least 10 GiB (Light) or 12 GiB (Fast)." }
   if ($wslGiB -lt 12) { return "WSL would get $([math]::Round($wslGiB,1)) GiB: Fast mode (12 GiB) will not fit, Light mode (10 GiB) will be used." }
   return ''
@@ -105,8 +165,7 @@ function ConvertFrom-NativeByteArray([byte[]]$b) {
 }
 
 function Invoke-Native {
-  # Runs a program, returns @{Code; Text} (stdout+stderr as text; bytes decoded by ConvertFrom-NativeByteArray).
-  param([string]$File, [string[]]$ArgList)
+  param([string]$File, [string[]]$ArgList, [int]$TimeoutSec = 0)
   $psi = New-Object Diagnostics.ProcessStartInfo
   $psi.FileName = $File
   $psi.Arguments = (($ArgList | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' ')
@@ -114,13 +173,25 @@ function Invoke-Native {
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
   $psi.CreateNoWindow = $true
+  if ($File -match '(?i)wsl(\.exe)?$') {
+    try { $psi.EnvironmentVariables['WSL_UTF8'] = '1' } catch {}
+  }
   $p = [Diagnostics.Process]::Start($psi)
   $errMs = New-Object IO.MemoryStream
   $errTask = $p.StandardError.BaseStream.CopyToAsync($errMs)
   $outMs = New-Object IO.MemoryStream
-  $p.StandardOutput.BaseStream.CopyTo($outMs)
-  $errTask.Wait()
-  $p.WaitForExit()
+  $outTask = $p.StandardOutput.BaseStream.CopyToAsync($outMs)
+  if ($TimeoutSec -gt 0) {
+    if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+      try { $p.Kill() } catch {}
+      try { [void]$p.WaitForExit(8000) } catch {}
+      return @{ Code = -1; Text = "timed out after ${TimeoutSec}s" }
+    }
+  } else {
+    $p.WaitForExit()
+  }
+  try { [void]$outTask.Wait(2000) } catch {}
+  try { [void]$errTask.Wait(2000) } catch {}
   $text = (ConvertFrom-NativeByteArray $outMs.ToArray())
   $err = (ConvertFrom-NativeByteArray $errMs.ToArray())
   if ($err) { $text = ($text + "`n" + $err).Trim() }
@@ -128,16 +199,64 @@ function Invoke-Native {
 }
 
 function Invoke-Wsl {
-  param([string[]]$WslArgs)
-  return (Invoke-Native -File 'wsl.exe' -ArgList $WslArgs)
+  param([string[]]$WslArgs, [int]$TimeoutSec = 0)
+  return (Invoke-Native -File 'wsl.exe' -ArgList $WslArgs -TimeoutSec $TimeoutSec)
 }
 
 function Invoke-WslUtf8 {
-  param([string]$DistroName, [string]$User, [string[]]$Cmd)
+  param([string]$DistroName, [string]$User, [string[]]$Cmd, [int]$TimeoutSec = 0)
   $a = @('-d', $DistroName)
   if ($User) { $a += @('-u', $User) }
   $a += @('--') + $Cmd
-  return (Invoke-Native -File 'wsl.exe' -ArgList $a)
+  return (Invoke-Native -File 'wsl.exe' -ArgList $a -TimeoutSec $TimeoutSec)
+}
+
+function Test-WslRoot([string]$name) {
+  if (-not $name) { return $false }
+  $r = Invoke-WslUtf8 $name 'root' @('true') -TimeoutSec 60
+  return ($r.Code -eq 0)
+}
+
+function Wait-WslDistro([string]$preferred, [int]$Seconds = 60) {
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  do {
+    $l = Invoke-Wsl @('-l', '-q') -TimeoutSec 30
+    $names = @(Get-WslDistroName $l.Text)
+    $hit = Resolve-WslUbuntuName $names $preferred
+    if ($hit -and ($names -contains $hit)) { return $hit }
+    Start-Sleep -Seconds 2
+  } while ((Get-Date) -lt $deadline)
+  return $null
+}
+
+function Test-TcpPortFree([int]$portNum) {
+  try {
+    $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $portNum)
+    $l.Start()
+    $l.Stop()
+    return $true
+  } catch { return $false }
+}
+
+function Resolve-DashboardPort([int]$preferred) {
+  if ($preferred -lt 1) { $preferred = 8787 }
+  if (Test-TcpPortFree $preferred) { return $preferred }
+  for ($p = 8788; $p -le 8799; $p++) {
+    if ($p -ne $preferred -and (Test-TcpPortFree $p)) {
+      Warn "port $preferred is already in use; the dashboard will use http://127.0.0.1:$p/ instead"
+      return $p
+    }
+  }
+  Fail "ports $preferred and 8788-8799 are all in use. Stop the other program, or re-run with -Port <free-port>."
+}
+
+function Unblock-SiworldFile([string]$path) {
+  if (-not $path -or -not (Test-Path -LiteralPath $path)) { return }
+  try { Unblock-File -LiteralPath $path -ErrorAction SilentlyContinue } catch {}
+  try {
+    $s = Get-Item -LiteralPath $path -Stream Zone.Identifier -ErrorAction SilentlyContinue
+    if ($s) { Remove-Item -LiteralPath ($path + ':Zone.Identifier') -Force -ErrorAction SilentlyContinue }
+  } catch {}
 }
 
 function Get-HostFact {
@@ -146,14 +265,18 @@ function Get-HostFact {
   $f.Build = [int]$os.BuildNumber
   $f.Caption = $os.Caption
   $f.Is64 = [Environment]::Is64BitOperatingSystem
+  $f.Is64Process = [Environment]::Is64BitProcess
   $f.RamGiB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1)
   $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
   $f.Cpu = $cpu.Name.Trim()
-  $f.VirtEnabled = $true
+  $f.VirtEnabled = $null
+  $f.HypervisorPresent = $null
   try {
-    $hv = (Get-CimInstance Win32_ComputerSystem).HypervisorPresent
-    if (-not $hv -and $null -ne $cpu.VirtualizationFirmwareEnabled) { $f.VirtEnabled = [bool]$cpu.VirtualizationFirmwareEnabled }
-  } catch { $f.VirtEnabled = $true }
+    $cs = Get-CimInstance Win32_ComputerSystem
+    $f.HypervisorPresent = [bool]$cs.HypervisorPresent
+    if ($f.HypervisorPresent) { $f.VirtEnabled = $true }
+    elseif ($null -ne $cpu.VirtualizationFirmwareEnabled) { $f.VirtEnabled = [bool]$cpu.VirtualizationFirmwareEnabled }
+  } catch {}
   $f.Avx2 = $null
   try {
     Add-Type -Namespace Siw -Name Cpu -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool IsProcessorFeaturePresent(uint f);' -ErrorAction Stop
@@ -163,36 +286,300 @@ function Get-HostFact {
   $f.FreeGiB = if ($drv) { [math]::Round($drv.Free / 1GB, 1) } else { 0 }
   $wc = Join-Path $env:USERPROFILE '.wslconfig'
   $f.WslConfig = $wc
-  $f.WslConfigExists = Test-Path $wc
+  $f.WslConfigExists = Test-Path -LiteralPath $wc
   $f.WslMemGiB = [math]::Round($f.RamGiB / 2, 1)   # WSL default = 50% of RAM
   if ($f.WslConfigExists) {
-    $m = Select-String -Path $wc -Pattern '^\s*memory\s*=\s*([0-9.]+)\s*(GB|MB)?' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $m = Select-String -LiteralPath $wc -Pattern '^\s*memory\s*=\s*([0-9.]+)\s*(GB|MB)?' -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($m) { $v = [double]$m.Matches[0].Groups[1].Value; if ($m.Matches[0].Groups[2].Value -eq 'MB') { $v = $v / 1024 }; $f.WslMemGiB = $v }
   }
   return $f
 }
 
 function Get-WslState([string]$distroName) {
-  $s = [ordered]@{ Distros = @(); HasWslExe = $false; WslWorks = $false; DistroPresent = $false; SystemdOn = $null; User = '' }
+  $s = [ordered]@{ Distros = @(); HasWslExe = $false; WslWorks = $false; DistroPresent = $false; ResolvedName = $distroName; SystemdOn = $null; User = ''; RootOk = $false; Version = $null }
   if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return $s }
   $s.HasWslExe = $true
-  $st = Invoke-Wsl @('--status')
-  $l = Invoke-Wsl @('-l', '-q')
+  $st = Invoke-Wsl @('--status') -TimeoutSec 30
+  $l = Invoke-Wsl @('-l', '-q') -TimeoutSec 30
   if ($st.Code -eq 0 -or $l.Code -eq 0) { $s.WslWorks = $true }
-  if ($l.Code -eq 0) { $s.Distros = @(Get-WslDistroName $l.Text); $s.DistroPresent = $s.Distros -contains $distroName }
+  if ($l.Code -eq 0 -or $l.Text) { $s.Distros = @(Get-WslDistroName $l.Text) }
+  $resolved = Resolve-WslUbuntuName $s.Distros $distroName
+  $s.ResolvedName = $resolved
+  $s.DistroPresent = ($resolved -and ($s.Distros -contains $resolved))
   if ($s.DistroPresent) {
-    $u = Invoke-WslUtf8 $distroName '' @('id', '-un')
-    if ($u.Code -eq 0) { $s.User = $u.Text }
-    $sd = Invoke-WslUtf8 $distroName '' @('test', '-d', '/run/systemd/system')
-    $s.SystemdOn = ($sd.Code -eq 0)
+    $s.RootOk = Test-WslRoot $resolved
+    if ($s.RootOk) {
+      $u = Invoke-WslUtf8 $resolved 'root' @('bash', '-c', 'U=""; if [ -f /etc/wsl.conf ]; then U=$(awk -F= "/^\\[user\\]/{s=1;next} /^\\[/{s=0} s && \$1 ~ /^ *default */{gsub(/ /,\"\",\$2); print \$2; exit}" /etc/wsl.conf); fi; if [ -z "$U" ] || [ "$U" = "root" ]; then if id siworld >/dev/null 2>&1; then U=siworld; else U=root; fi; fi; printf "%s" "$U"') -TimeoutSec 60
+      if ($u.Code -eq 0 -and $u.Text) { $s.User = ($u.Text -split "`n" | Select-Object -Last 1).Trim() }
+      $sd = Invoke-WslUtf8 $resolved 'root' @('test', '-d', '/run/systemd/system') -TimeoutSec 30
+      $s.SystemdOn = ($sd.Code -eq 0)
+    }
+    $lv = Invoke-Wsl @('-l', '-v') -TimeoutSec 30
+    if ($lv.Text -match [regex]::Escape($resolved) + '\s+\w+\s+1\b') { $s.Version = 1 }
+    elseif ($lv.Text -match [regex]::Escape($resolved) + '\s+\w+\s+2\b') { $s.Version = 2 }
   }
   return $s
 }
 
-function Confirm-Step([string]$q) {
-  if ($Yes) { return $true }
-  $a = Read-Host "$q [y/N]"
-  return ($a -match '^(y|yes)$')
+function Merge-WslConfigIdleTimeout([string]$path, [string]$memoryLine) {
+  # Merge idle-timeout keys so WSL does not shut the distro/VM down after a short idle period.
+  # Never overwrites an existing memory= (or other) setting the user already has.
+  $orig = ''
+  if (Test-Path -LiteralPath $path) { $orig = [IO.File]::ReadAllText($path) }
+  $t = $orig
+  if ($memoryLine -and $t -notmatch '(?im)^\s*memory\s*=') {
+    if ($t -notmatch '(?im)^\[wsl2\]') { $t = $t.TrimEnd() + "`r`n[wsl2]`r`n" }
+    $t = $t + $(if ($t -notmatch "`n$") { "`r`n" } else { '' }) + $memoryLine + "`r`n"
+  }
+  if ($t -notmatch '(?im)^\[general\]') { $t = $t.TrimEnd() + "`r`n[general]`r`n" }
+  if ($t -notmatch '(?im)^\s*instanceIdleTimeout\s*=') {
+    $t = [regex]::Replace($t, '(?im)^\[general\]\s*$', "[general]`r`ninstanceIdleTimeout=-1", 1)
+  }
+  if ($t -notmatch '(?im)^\[wsl2\]') { $t = $t.TrimEnd() + "`r`n[wsl2]`r`n" }
+  if ($t -notmatch '(?im)^\s*vmIdleTimeout\s*=') {
+    $t = [regex]::Replace($t, '(?im)^\[wsl2\]\s*$', "[wsl2]`r`nvmIdleTimeout=-1", 1)
+  }
+  $t = $t.TrimEnd() + "`r`n"
+  if ($t -ne $orig) {
+    [IO.File]::WriteAllText($path, $t, [Text.UTF8Encoding]::new($false))
+    return $true
+  }
+  return $false
+}
+
+function Save-SelfToAppDir {
+  $dir = Join-Path $script:AppDir 'Setup'
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $dest = Join-Path $dir 'SIWORLD-Setup.ps1'
+  if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {
+    Copy-Item -Force -LiteralPath $PSCommandPath $dest
+  } elseif ($script:SelfPath -and (Test-Path -LiteralPath $script:SelfPath)) {
+    Copy-Item -Force -LiteralPath $script:SelfPath $dest
+  } elseif ($script:SourceText) {
+    $utf8 = New-Object Text.UTF8Encoding $true
+    [IO.File]::WriteAllText($dest, $script:SourceText, $utf8)
+  } else {
+    return $null
+  }
+  Unblock-SiworldFile $dest
+  $script:SelfPath = $dest
+  return $dest
+}
+
+function Unregister-Resume {
+  Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'SiworldSetup' -ErrorAction SilentlyContinue
+  try { Unregister-ScheduledTask -TaskName $script:ResumeTask -Confirm:$false -ErrorAction SilentlyContinue } catch {}
+  try { schtasks.exe /Delete /TN $script:ResumeTask /F 2>$null | Out-Null } catch {}
+}
+
+function Register-Resume {
+  $copy = Save-SelfToAppDir
+  if (-not $copy) { Warn 'could not save a copy of the installer for resume-after-reboot'; return }
+  $ps64 = Get-Ps64
+  $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $copy, '-Resume', '-Yes')
+  if ($PresetAddress) { $argList += @('-PresetAddress', $PresetAddress) }
+  if ($AutoStart -or $script:BakedAutoStart) { $argList += '-AutoStart' }
+  if ($AddDefenderExclusion) { $argList += '-AddDefenderExclusion' }
+  $argList += @('-ThrottleProfile', $ThrottleProfile, '-Distro', $Distro, '-Port', "$Port")
+  $argLine = (($argList | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' ')
+  $runOnce = ('"{0}" {1}' -f $ps64, $argLine)
+  New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'SiworldSetup' -Value $runOnce -PropertyType String -Force | Out-Null
+  $okTask = $false
+  try {
+    $action = New-ScheduledTaskAction -Execute $ps64 -Argument $argLine
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+    $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskName $script:ResumeTask -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
+    $okTask = $true
+  } catch {
+    try {
+      $tr = '"{0}" {1}' -f $ps64, $argLine
+      $r = Start-Process -FilePath 'schtasks.exe' -ArgumentList @('/Create','/TN',$script:ResumeTask,'/SC','ONLOGON','/RL','LIMITED','/F','/TR',$tr,'/IT') -Wait -PassThru -WindowStyle Hidden
+      if ($r.ExitCode -eq 0) { $okTask = $true }
+    } catch {}
+  }
+  if ($okTask) { Say 'registered a one-time sign-in task (and a RunOnce backup): setup will continue after you sign in again' }
+  else { Say 'registered a one-time RunOnce entry: setup will continue after you sign in again' }
+}
+
+function Invoke-AdminStage {
+  # The ONLY elevated action (unless -AddDefenderExclusion): enable the WSL2 feature.
+  # The elevated process runs a fixed inline command (never a user-writable script file).
+  $cmd = 'wsl.exe --install --no-distribution; exit $LASTEXITCODE'
+  if (Test-Admin) {
+    & wsl.exe --install --no-distribution | Out-Host
+    return $LASTEXITCODE
+  }
+  Say 'a Windows administrator prompt (UAC) will appear: it is only used to run "wsl --install --no-distribution"'
+  $p = Start-Process -FilePath (Get-Ps64) -ArgumentList @('-NoProfile', '-Command', $cmd) -Verb RunAs -Wait -PassThru
+  return $p.ExitCode
+}
+
+function Update-WslKernel {
+  # On a partly-installed WSL, the feature may be on but the kernel / WSL app still needs an update.
+  Say 'checking for a WSL / kernel update'
+  $r = Invoke-Wsl @('--update') -TimeoutSec 300
+  if ($r.Code -ne 0) {
+    Warn $r.Text
+    $r2 = Invoke-Wsl @('--update', '--web-download') -TimeoutSec 300
+    if ($r2.Code -ne 0) { Warn "wsl --update did not succeed (will continue if wsl.exe already works): $($r2.Text)" }
+  }
+}
+
+function Set-WslDefaultVersion2 {
+  $r = Invoke-Wsl @('--set-default-version', '2') -TimeoutSec 30
+  if ($r.Code -ne 0 -and $r.Text) { Warn "could not set the default WSL version to 2: $($r.Text)" }
+}
+
+function Convert-WslDistroToV2([string]$name) {
+  if (-not $name) { return }
+  $lv = Invoke-Wsl @('-l', '-v') -TimeoutSec 30
+  if ($lv.Text -match [regex]::Escape($name) + '\s+\w+\s+1\b') {
+    Say "converting $name from WSL 1 to WSL 2 (this can take several minutes)"
+    $r = Invoke-Wsl @('--set-version', $name, '2') -TimeoutSec 1800
+    if ($r.Code -ne 0) { Fail "could not convert $name to WSL 2: $($r.Text)" }
+  }
+}
+
+function Install-WslUbuntu([string]$name) {
+  Say "installing $name (this downloads about 300 MB). A 'Welcome to WSL' window, if it appears, can be closed; this installer does not need it."
+  $tries = @(
+    @{ Args = @('--install', '-d', $name, '--no-launch'); Timeout = 600 },
+    @{ Args = @('--install', '-d', $name, '--no-launch', '--web-download'); Timeout = 600 }
+  )
+  foreach ($c in $tries) {
+    Say ("running: wsl " + ($c.Args -join ' '))
+    $r = Invoke-Wsl $c.Args -TimeoutSec $c.Timeout
+    $found = Wait-WslDistro $name 20
+    if ($found) { return $found }
+    $unsupported = ($r.Text -match 'no-launch|--n\b|Invalid command|unrecognized|unknown option|未識別|未知')
+    if ($r.Code -eq 0 -or -not $unsupported) {
+      $found = Wait-WslDistro $name 40
+      if ($found) { return $found }
+    }
+    if ($r.Code -ne 0 -and $r.Text) { Warn $r.Text }
+  }
+  # Last resort: without --no-launch (may briefly open the Welcome / OOBE window). We time out and continue via wsl -d -u root.
+  Say 'running: wsl --install -d ' + $name + ' (no --no-launch; if a Welcome window opens, you can close it)'
+  $r = Invoke-Wsl @('--install', '-d', $name) -TimeoutSec 600
+  $found = Wait-WslDistro $name 60
+  if ($found) { return $found }
+  if ($r.Code -ne 0 -and $r.Text) { Warn "wsl --install exited $($r.Code): $($r.Text)" }
+  # Non-zero is not fatal if we can already talk to a distro.
+  foreach ($cand in @($name, 'Ubuntu', 'Ubuntu-24.04')) {
+    if (Test-WslRoot $cand) { return $cand }
+  }
+  return $null
+}
+
+function Register-Keepalive([string]$distroName, [string]$user) {
+  $dir = $script:AppDir
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $ka = Join-Path $dir 'keepalive.ps1'
+  $body = @"
+# Generated by SIWORLD-Setup.ps1 — keeps WSL (and the dashboard service) running after sign-in.
+`$ErrorActionPreference = 'Continue'
+`$distro = '$distroName'
+`$user = '$user'
+Start-Process -WindowStyle Hidden -FilePath (Join-Path `$env:SystemRoot 'System32\conhost.exe') -ArgumentList @('--headless','wsl.exe','-d',`$distro,'-u',`$user,'--exec','/usr/bin/sleep','infinity') -ErrorAction SilentlyContinue
+`$wslArgs = @('-d', `$distro)
+if (`$user) { `$wslArgs += @('-u', `$user) }
+`$wslArgs += @('--cd','~','--','bash','.local/share/siworld-dashboard/app/scripts/wsl-start.sh')
+Start-Process -WindowStyle Hidden -FilePath 'wsl.exe' -ArgumentList `$wslArgs -ErrorAction SilentlyContinue
+"@
+  [IO.File]::WriteAllText($ka, $body, [Text.UTF8Encoding]::new($true))
+  Unblock-SiworldFile $ka
+  $startup = [Environment]::GetFolderPath('Startup')
+  $ws = New-Object -ComObject WScript.Shell
+  $k = $ws.CreateShortcut((Join-Path $startup $script:StartupLnk))
+  $k.TargetPath = (Get-Ps64)
+  $k.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$ka`""
+  $k.WindowStyle = 7
+  $k.WorkingDirectory = $dir
+  $k.Description = 'Keeps WSL (and the SIWORLD miner/dashboard services) running after sign-in'
+  $k.Save()
+  Say "keepalive added to Startup: $($script:StartupLnk)"
+  try {
+    $action = New-ScheduledTaskAction -Execute (Get-Ps64) -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$ka`""
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+    $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskName $script:KeepaliveTask -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
+    Say "keepalive scheduled task registered: $($script:KeepaliveTask)"
+  } catch { Warn "could not register the sign-in keepalive task (the Startup shortcut is still in place): $($_.Exception.Message)" }
+  # Run it once now so this session stays alive.
+  Start-Process -WindowStyle Hidden -FilePath (Get-Ps64) -ArgumentList @('-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',$ka)
+}
+
+function Get-DefenderMinerStatus {
+  $info = [ordered]@{ Available = $false; Threats = @(); Note = '' }
+  try {
+    if (-not (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue)) { $info.Note = 'Microsoft Defender cmdlets not available'; return $info }
+    $info.Available = $true
+    $threats = @()
+    try { $threats += @(Get-MpThreat -ErrorAction SilentlyContinue) } catch {}
+    try { $threats += @(Get-MpThreatDetection -ErrorAction SilentlyContinue) } catch {}
+    $hit = @($threats | Where-Object { $_ -and ( ($_.ThreatName -match 'Miner|CoinMiner|PUA') -or ($_.Resources -match 'siworld-miner') -or ("$($_.Resources)") -match 'siworld-miner' ) })
+    $info.Threats = $hit
+  } catch { $info.Note = $_.Exception.Message }
+  return $info
+}
+
+function Add-MinerDefenderExclusion([string]$distroName, [string]$user) {
+  # Narrow, opt-in only: the miner executable inside WSL. Never adds a folder-wide or Windows-wide exclusion.
+  $rel = "/home/$user/.local/bin/siworld-miner"
+  $win = "\\wsl`$\$distroName" + ($rel -replace '/', '\')
+  $script = @'
+$p = $args[0]
+try { Add-MpPreference -ExclusionPath $p; Write-Output "added Defender exclusion: $p" } catch { Write-Output "failed: $($_.Exception.Message)"; exit 1 }
+'@
+  if (Test-Admin) {
+    Say "adding a Microsoft Defender exclusion for the miner only: $win"
+    try { Add-MpPreference -ExclusionPath $win; Say "Defender exclusion added: $win" } catch { Warn "could not add the exclusion: $($_.Exception.Message)" }
+    return
+  }
+  Say 'a one-time UAC prompt will appear to add a Microsoft Defender exclusion for the miner executable only'
+  $p = Start-Process -FilePath (Get-Ps64) -ArgumentList @('-NoProfile','-Command', $script, $win) -Verb RunAs -Wait -PassThru
+  if ($p.ExitCode -eq 0) { Say "Defender exclusion added: $win" } else { Warn "the Defender exclusion was not added (you can add it later: Windows Security → Virus & threat protection → exclusions → $win)" }
+}
+
+function Show-Plan($f, $w, [string]$preset, [int]$portNum) {
+  $appName = Get-SiworldAppShortcutName
+  Say "PC: $($f.Caption) build $($f.Build), $($f.Cpu), RAM $($f.RamGiB) GiB, free disk $($f.FreeGiB) GiB"
+  $steps = New-Object System.Collections.Generic.List[string]
+  if (-not $w.WslWorks) { $steps.Add('enable WSL2 (administrator prompt; a restart may be required, setup then resumes after you sign in — it will not reboot by itself)') }
+  if (-not $w.DistroPresent) { $steps.Add("install $Distro for WSL (creates a Linux user 'siworld' without password; no Windows changes; no Welcome-to-WSL click-through)") }
+  if (-not $w.DistroPresent -or $w.SystemdOn -eq $false) { $steps.Add('turn on systemd in /etc/wsl.conf inside that distro (needed for services), then restart the distro') }
+  if ($w.Version -eq 1) { $steps.Add("convert existing distro '$($w.ResolvedName)' from WSL 1 to WSL 2") }
+  if (-not $f.WslConfigExists -and $f.RamGiB -ge 13) { $steps.Add("create $($f.WslConfig) giving WSL $([math]::Min([math]::Floor($f.RamGiB - 3), 14)) GiB and disable WSL idle shutdown (only because no file exists)") }
+  else { $steps.Add("merge WSL idle-timeout settings into $($f.WslConfig) without changing your other values") }
+  $steps.Add('inside WSL: download the OFFICIAL miner from siworld.io (HTTPS, with retries) and verify its SHA-256 (abort on mismatch)')
+  $steps.Add('inside WSL: install the dashboard from the pinned source and the systemd --user services')
+  if ($preset) { $steps.Add("preset PUBLIC payout address $($preset.Substring(0,10))...$($preset.Substring($preset.Length-6)) with profile $ThrottleProfile") }
+  else { $steps.Add('no address preset: the dashboard first-run wizard asks for YOUR OWN sivf1 address') }
+  if ($preset -and ($AutoStart -or $script:BakedAutoStart)) { $steps.Add('enable + start the miner (it will also start at boot)') } else { $steps.Add('the miner is NOT started until you press Start in the wizard') }
+  $steps.Add("add Startup keep-alive and Desktop + Start Menu shortcuts '$appName' (standalone app window, no address bar)")
+  $steps.Add("open the $appName app window at http://127.0.0.1:$portNum/ (loopback only)")
+  if ($AddDefenderExclusion) { $steps.Add('opt-in: add a Microsoft Defender exclusion for the miner executable path only (one extra UAC prompt)') }
+  Say 'PLAN:'
+  $i = 1; foreach ($s in $steps) { Write-Host ("   {0}. {1}" -f $i, $s); $i++ }
+  Say 'NOT done by this installer: firewall/UAC changes, antivirus exclusions (unless you passed -AddDefenderExclusion), inbound ports, telemetry, wallet/seed handling.'
+  Say "a full log will be written to $($script:LogPath)"
+}
+
+function Invoke-HttpGet([string]$url, [int]$retries = 5, [int]$timeoutSec = 60) {
+  if (-not $url.StartsWith('https://')) { Fail 'refusing non-HTTPS URL' }
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  $last = $null
+  for ($i = 1; $i -le $retries; $i++) {
+    try {
+      return (Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec $timeoutSec).Content
+    } catch {
+      $last = $_
+      Warn "download failed (try $i/$retries): $url — $($_.Exception.Message)"
+      Start-Sleep -Seconds ([Math]::Min(2 * $i, 15))
+    }
+  }
+  Fail "could not download $url after $retries tries (TLS or network). Last error: $($last.Exception.Message). Check your internet connection and try again."
 }
 
 function Get-InstallScriptPath {
@@ -200,86 +587,52 @@ function Get-InstallScriptPath {
   if ($script:EmbeddedInstallB64) {
     $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($script:EmbeddedInstallB64))
   } else {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $url = "$($script:RawBase)/$($script:PinnedRef)/scripts/install.sh"
-    if (-not $url.StartsWith('https://')) { Fail 'refusing non-HTTPS URL' }
     Say "downloading installer script: $url"
-    $text = (Invoke-WebRequest -UseBasicParsing -Uri $url).Content
+    $text = Invoke-HttpGet $url
   }
   $text = $text -replace "`r`n", "`n"
   [IO.File]::WriteAllText($dest, $text, (New-Object Text.UTF8Encoding($false)))
+  Unblock-SiworldFile $dest
   return $dest
 }
 
-function Register-Resume {
-  $dir = Join-Path $script:AppDir 'Setup'
-  New-Item -ItemType Directory -Force -Path $dir | Out-Null
-  $copy = Join-Path $dir 'SIWORLD-Setup.ps1'
-  Copy-Item -Force $PSCommandPath $copy
-  $argLine = "-NoProfile -ExecutionPolicy Bypass -File `"$copy`" -Resume"
-  if ($Yes) { $argLine += ' -Yes' }
-  if ($PresetAddress) { $argLine += " -PresetAddress $PresetAddress" }
-  if ($AutoStart -or $script:BakedAutoStart) { $argLine += ' -AutoStart' }
-  $argLine += " -ThrottleProfile $ThrottleProfile -Distro $Distro -Port $Port"
-  New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'SiworldSetup' -Value "powershell.exe $argLine" -PropertyType String -Force | Out-Null
-  Say 'registered a one-time RunOnce entry: setup will continue after you sign in again'
-}
-
-function Invoke-AdminStage {
-  # The ONLY elevated action: enable the WSL2 feature. The elevated process runs a fixed inline command
-  # (never a user-writable script file), so nothing can be swapped between the UAC prompt and execution.
-  $cmd = 'wsl.exe --install --no-distribution; exit $LASTEXITCODE'
-  if (Test-Admin) {
-    & wsl.exe --install --no-distribution | Out-Host
-    return $LASTEXITCODE
+function Remove-SiworldShortcuts {
+  $names = @((Get-SiworldAppShortcutName), 'SIWORLD Miner Dashboard')
+  foreach ($folder in @((Get-UserDesktopPath), (Get-StartMenuProgramsPath), [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
+    if (-not $folder) { continue }
+    foreach ($n in $names) {
+      Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $folder ($n + '.lnk'))
+    }
   }
-  Say 'a Windows administrator prompt (UAC) will appear: it is only used to run "wsl --install --no-distribution"'
-  $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList @('-NoProfile', '-Command', $cmd) -Verb RunAs -Wait -PassThru
-  return $p.ExitCode
-}
-
-function Show-Plan($f, $w, [string]$preset) {
-  Say "PC: $($f.Caption) build $($f.Build), $($f.Cpu), RAM $($f.RamGiB) GiB, free disk $($f.FreeGiB) GiB"
-  $steps = New-Object System.Collections.Generic.List[string]
-  if (-not $w.WslWorks) { $steps.Add('enable WSL2 (administrator prompt; a restart may be required, setup then resumes)') }
-  if (-not $w.DistroPresent) { $steps.Add("install $Distro for WSL (creates a Linux user 'siworld' without password; no Windows changes)") }
-  if (-not $w.DistroPresent -or $w.SystemdOn -eq $false) { $steps.Add('turn on systemd in /etc/wsl.conf inside that distro (needed for services)') }
-  if (-not $f.WslConfigExists -and $f.RamGiB -ge 13) { $steps.Add("create $($f.WslConfig) giving WSL $([math]::Min([math]::Floor($f.RamGiB - 3), 14)) GiB (only because no file exists)") }
-  $steps.Add('inside WSL: download the OFFICIAL miner from siworld.io (HTTPS) and verify its SHA-256 (abort on mismatch)')
-  $steps.Add('inside WSL: install the dashboard from the pinned source and the systemd --user services')
-  if ($preset) { $steps.Add("preset PUBLIC payout address $($preset.Substring(0,10))...$($preset.Substring($preset.Length-6)) with profile $ThrottleProfile") }
-  else { $steps.Add('no address preset: the dashboard first-run wizard asks for YOUR OWN sivf1 address') }
-  if ($preset -and ($AutoStart -or $script:BakedAutoStart)) { $steps.Add('enable + start the miner (it will also start at boot)') } else { $steps.Add('the miner is NOT started until you press Start in the wizard') }
-  $steps.Add("add Startup shortcut '$($script:StartupLnk)' (keeps WSL alive) and a desktop shortcut")
-  $steps.Add("open http://127.0.0.1:$Port/ (loopback only)")
-  Say 'PLAN:'
-  $i = 1; foreach ($s in $steps) { Write-Host ("   {0}. {1}" -f $i, $s); $i++ }
-  Say 'NOT done by this installer: firewall/Defender/UAC changes, antivirus exclusions, inbound ports, telemetry, wallet/seed handling.'
+  $startup = [Environment]::GetFolderPath('Startup')
+  Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $startup $script:StartupLnk)
 }
 
 function Invoke-Uninstall {
   Say 'uninstalling (miner data and wallet files are never deleted)'
-  $lnk = Join-Path ([Environment]::GetFolderPath('Startup')) $script:StartupLnk
-  Remove-Item -Force -ErrorAction SilentlyContinue $lnk
-  $desk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'SIWORLD Miner Dashboard.lnk'
-  Remove-Item -Force -ErrorAction SilentlyContinue $desk
-  Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'SiworldSetup' -ErrorAction SilentlyContinue
+  Unregister-Resume
+  try { Unregister-ScheduledTask -TaskName $script:KeepaliveTask -Confirm:$false -ErrorAction SilentlyContinue } catch {}
+  try { schtasks.exe /Delete /TN $script:KeepaliveTask /F 2>$null | Out-Null } catch {}
+  Remove-SiworldShortcuts
   $w = Get-WslState $Distro
-  if (-not $w.DistroPresent -and -not $PSBoundParameters.ContainsKey('Distro')) {
-    $alt = @($w.Distros | Where-Object { $_ -like 'Ubuntu*' }) | Select-Object -First 1
-    if ($alt) { $script:Distro = $alt; $w = Get-WslState $Distro }
-  }
+  if ($w.DistroPresent -and $w.ResolvedName) { $script:Distro = $w.ResolvedName }
   if ($w.DistroPresent) {
     $sh = 'bash "$HOME/.local/share/siworld-dashboard/app/scripts/uninstall.sh" || true'
     if ($RemoveMiner) {
       $sh += '; export XDG_RUNTIME_DIR=/run/user/$(id -u); systemctl --user disable --now siworld-miner.service 2>/dev/null || true; rm -f "$HOME/.config/systemd/user/siworld-miner.service" "$HOME/.local/bin/siworld-miner"'
     }
     $u = if ($w.User -and $w.User -ne 'root') { $w.User } else { 'siworld' }
-    $r = Invoke-WslUtf8 $Distro $u @('bash', '-c', $sh)
+    $r = Invoke-WslUtf8 $Distro $u @('bash', '-c', $sh) -TimeoutSec 180
     Write-Host $r.Text
   }
   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $script:AppDir
   Say 'done. WSL/Ubuntu were left installed (remove with: wsl --unregister Ubuntu - this deletes that distro).'
+}
+
+function Invoke-WslShutdown {
+  [void](Invoke-Wsl @('--shutdown') -TimeoutSec 60)
+  Start-Sleep -Seconds 3
 }
 
 function Main {
@@ -291,13 +644,28 @@ function Main {
   $autostart = [bool]($AutoStart -or $script:BakedAutoStart)
 
   Say "SIWORLD installer (source ref: $($script:PinnedRef))"
+  Say "log: $($script:LogPath)"
+  if ($Resume) { Say 'resuming after a Windows restart'; Unregister-Resume }
+
   $f = Get-HostFact
   $block = @()
   if ($f.Build -lt 19041) { $block += "Windows build $($f.Build) is too old for WSL2 (need 19041+, i.e. Windows 10 2004 or newer)." }
   if (-not $f.Is64) { $block += 'a 64-bit Windows is required.' }
   if ($f.Avx2 -eq $false) { $block += 'this CPU has no AVX2 (x86-64-v3), which the official miner requires.' }
   if ($null -eq $f.Avx2) { Warn 'could not verify AVX2; the Linux installer will check again inside WSL.' }
-  if (-not $f.VirtEnabled) { $block += 'hardware virtualization looks disabled in BIOS/UEFI; enable it (Intel VT-x / AMD-V) for WSL2.' }
+  if ($f.VirtEnabled -eq $false) {
+    $block += @'
+hardware virtualization looks disabled. WSL2 cannot run until you enable it:
+  1. Reboot and enter BIOS/UEFI (often Del, F2 or F10 at startup).
+  2. Enable Intel VT-x / Intel Virtualization Technology, or AMD-V / SVM.
+  3. Save, boot Windows, then run this installer again.
+硬體虛擬化似乎已關閉，WSL2 無法執行。請重開機進入 BIOS/UEFI，開啟 Intel VT-x 或 AMD-V，儲存後再執行一次安裝程式。
+Also turn on Windows features "Virtual Machine Platform" and "Windows Subsystem for Linux" if they were disabled (this installer will try to enable them after virtualization is on).
+'@
+  }
+  if ($null -eq $f.VirtEnabled -and -not $f.HypervisorPresent) {
+    Warn 'could not confirm that hardware virtualization is enabled. If setup later fails to start WSL, enable Intel VT-x or AMD-V in BIOS/UEFI.'
+  }
   if ($f.FreeGiB -lt 15) { $block += "only $($f.FreeGiB) GiB free on $env:SystemDrive; at least 15 GiB are needed." }
   $mw = Get-MemoryPlan $f.RamGiB $(if ($f.WslConfigExists -or $f.RamGiB -lt 13) { $f.WslMemGiB } else { [math]::Min([math]::Floor($f.RamGiB - 3), 14) })
   if ($f.RamGiB -lt 10) { $block += "only $($f.RamGiB) GiB RAM; the miner needs at least 10 GiB." }
@@ -307,14 +675,16 @@ function Main {
     if (-not $Force) { Fail 'checks failed (use -Force to continue anyway, not recommended)' }
   } else { Say 'hardware checks passed' }
 
+  $Port = Resolve-DashboardPort $Port
   $w = Get-WslState $Distro
-  if (-not $w.DistroPresent -and -not $PSBoundParameters.ContainsKey('Distro')) {
-    $alt = @($w.Distros | Where-Object { $_ -like 'Ubuntu*' }) | Select-Object -First 1
-    if ($alt) { Say "using the existing distro '$alt'"; $script:Distro = $alt; $w = Get-WslState $Distro }
+  if ($w.DistroPresent -and $w.ResolvedName -and $w.ResolvedName -ne $Distro) {
+    Say "using the existing distro '$($w.ResolvedName)'"
+    $script:Distro = $w.ResolvedName
+    $w = Get-WslState $Distro
   }
-  Show-Plan $f $w $preset
+  Show-Plan $f $w $preset $Port
   if ($Check) { Say 'check mode: nothing was changed.'; return }
-  if (-not $Resume -and -not (Confirm-Step 'Continue with the installation?')) { Say 'cancelled.'; return }
+  # Non-interactive by default: no [y/N] confirmation, and never auto-reboot.
 
   # ---- WSL2 feature (admin only here) ----
   if (-not $w.WslWorks) {
@@ -322,54 +692,79 @@ function Main {
     $w = Get-WslState $Distro
     if (-not $w.WslWorks) {
       if ($code -ne 0 -and $code -ne 3010 -and $null -ne $code) { Warn "'wsl --install --no-distribution' returned $code." }
-      # WSL2 is not usable yet: on a fresh machine Windows needs a restart to finish enabling the feature
       Register-Resume
-      Say 'Windows must restart to finish enabling WSL2.'
-      if (Confirm-Step 'Restart now? (save your work first)') { Restart-Computer -Force } else { Say 'please restart Windows yourself; setup resumes when you sign in.' }
+      Say 'Windows must restart to finish enabling WSL2. This installer will NOT reboot by itself.'
+      Say '請自行重新啟動 Windows；登入後安裝會自動繼續。Please restart Windows yourself; setup resumes when you sign in.'
+      Say "A log is at $($script:LogPath)"
+      if (-not $script:FromBat) { try { Read-Host 'Press Enter after you have read this (then restart Windows)' | Out-Null } catch {} }
       return
     }
   }
 
-  # optional .wslconfig (only if none exists and nothing is running)
+  Update-WslKernel
+  Set-WslDefaultVersion2
+
+  # optional .wslconfig memory (only if none exists) + idle-timeout merge
+  $memLine = $null
   if (-not $f.WslConfigExists -and $f.RamGiB -ge 13) {
-    $running = Invoke-Wsl @('-l', '--running', '-q')
+    $running = Invoke-Wsl @('-l', '--running', '-q') -TimeoutSec 30
     if (-not (Get-WslDistroName $running.Text) -or $running.Code -ne 0) {
       $gib = [math]::Min([math]::Floor($f.RamGiB - 3), 14)
-      Set-Content -Path $f.WslConfig -Value "[wsl2]`r`nmemory=${gib}GB`r`n" -Encoding ASCII
-      Say "created $($f.WslConfig): WSL memory limit ${gib} GiB"
-    } else { Warn "WSL is running; not creating $($f.WslConfig). The default (50% of RAM) may be too small for the miner." }
+      $memLine = "memory=${gib}GB"
+      Say "will give WSL a memory limit of ${gib} GiB in $($f.WslConfig)"
+    } else { Warn "WSL is running; not setting a new memory= line in $($f.WslConfig). The default (50% of RAM) may be too small for the miner." }
   }
+  if (Merge-WslConfigIdleTimeout $f.WslConfig $memLine) { Say "updated $($f.WslConfig) (idle shutdown disabled; existing settings kept)" }
 
   # ---- distro ----
   if (-not $w.DistroPresent) {
-    Say "installing $Distro (this downloads about 300 MB)"
-    $r = Invoke-Wsl @('--install', '-d', $Distro, '--no-launch')
-    if ($r.Code -ne 0) { Warn $r.Text; $r = Invoke-Wsl @('--install', '-d', $Distro, '--no-launch', '--web-download') }
-    if ($r.Code -ne 0) { Fail "could not install $Distro`: $($r.Text)" }
-    $launcher = Get-LauncherName $Distro
-    if (-not (Get-Command $launcher -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 5 }
-    if (Get-Command $launcher -ErrorAction SilentlyContinue) {
-      $ErrorActionPreference = 'Continue'
-      & $launcher install --root | Out-Host
-      $ErrorActionPreference = 'Stop'
-    } else { Fail "$launcher not found after install; open '$Distro' once from the Start menu, then re-run this installer." }
-    $w = Get-WslState $Distro
-    if (-not $w.DistroPresent) { Fail "$Distro did not register." }
+    $found = Install-WslUbuntu $Distro
+    if ($found) { $script:Distro = $found }
   }
+  # Dismiss a stuck Welcome / OOBE window so we can configure the user as root.
+  [void](Invoke-Wsl @('--terminate', $Distro) -TimeoutSec 30)
+  Start-Sleep -Seconds 2
+  $w = Get-WslState $Distro
+  if ($w.ResolvedName) { $script:Distro = $w.ResolvedName; $w = Get-WslState $Distro }
+  if (-not $w.DistroPresent -and -not (Test-WslRoot $Distro)) {
+    Fail "Ubuntu did not register and 'wsl -d $Distro -u root' does not work yet. Re-run this installer. If a 'Welcome to WSL' window is open, close it first. Log: $($script:LogPath)"
+  }
+  Convert-WslDistroToV2 $Distro
 
   # ---- Linux user, systemd, packages (root inside the distro, no Windows rights) ----
   $user = $w.User
   $rootSetup = @'
 set -e
 U="$1"
+wait_apt() {
+  i=0
+  while [ "$i" -lt 60 ]; do
+    if command -v fuser >/dev/null 2>&1; then
+      if fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || fuser /var/lib/apt/lists/lock >/dev/null 2>&1; then
+        i=$((i+1)); sleep 2; continue
+      fi
+    fi
+    return 0
+  done
+}
 if [ "$U" = "root" ] || [ -z "$U" ]; then
   U=siworld
   id "$U" >/dev/null 2>&1 || useradd -m -s /bin/bash "$U"
 fi
 need=""
 for c in python3 curl tar sha256sum; do command -v "$c" >/dev/null || need="$need $c"; done
-if [ -n "$need" ]; then export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq python3 curl ca-certificates tar coreutils >/dev/null; fi
-command -v git >/dev/null || { export DEBIAN_FRONTEND=noninteractive; apt-get install -y -qq git >/dev/null 2>&1 || true; }
+if [ -n "$need" ]; then
+  wait_apt
+  export DEBIAN_FRONTEND=noninteractive
+  n=0
+  until apt-get update -qq && apt-get install -y -qq python3 curl ca-certificates tar coreutils >/dev/null; do
+    n=$((n+1)); [ "$n" -ge 8 ] && exit 1
+    echo "apt retry $n" >&2
+    wait_apt
+    sleep 3
+  done
+fi
+command -v git >/dev/null || { wait_apt; export DEBIAN_FRONTEND=noninteractive; apt-get install -y -qq git >/dev/null 2>&1 || true; }
 touch /etc/wsl.conf
 grep -q '^\[boot\]' /etc/wsl.conf || printf '\n[boot]\nsystemd=true\n' >> /etc/wsl.conf
 grep -q '^systemd *= *true' /etc/wsl.conf || sed -i '/^\[boot\]/a systemd=true' /etc/wsl.conf
@@ -381,24 +776,26 @@ echo "$U"
 '@
   $rsPath = Join-Path $env:TEMP 'siworld-rootsetup.sh'
   [IO.File]::WriteAllText($rsPath, ($rootSetup -replace "`r`n", "`n"), (New-Object Text.UTF8Encoding($false)))
-  $lin = (Invoke-Wsl @('-d', $Distro, '-u', 'root', '--', 'wslpath', '-a', $rsPath)).Text
-  $rr = Invoke-WslUtf8 $Distro 'root' @('bash', $lin, $user)
+  Unblock-SiworldFile $rsPath
+  $lin = (Invoke-Wsl @('-d', $Distro, '-u', 'root', '--', 'wslpath', '-a', $rsPath) -TimeoutSec 60).Text
+  $rr = Invoke-WslUtf8 $Distro 'root' @('bash', $lin, $user) -TimeoutSec 600
   if ($rr.Code -ne 0) { Fail "preparing $Distro failed: $($rr.Text)" }
   $user = ($rr.Text -split "`n" | Select-Object -Last 1).Trim()
-  [void](Invoke-Wsl @('--terminate', $Distro))
-  Start-Sleep -Seconds 2
+  # Apply /etc/wsl.conf (systemd + default user) with a full shutdown, not only --terminate.
+  Say 'restarting WSL so systemd and the default user take effect (other Linux distros will also restart)'
+  Invoke-WslShutdown
   # restart (starts systemd), enable linger, wait for the user manager
-  [void](Invoke-WslUtf8 $Distro 'root' @('bash', '-c', "loginctl enable-linger $user || true"))
+  [void](Invoke-WslUtf8 $Distro 'root' @('bash', '-c', "loginctl enable-linger $user || true") -TimeoutSec 60)
   $ready = $false
   for ($i = 0; $i -lt 30 -and -not $ready; $i++) {
-    $t = Invoke-WslUtf8 $Distro $user @('bash', '-c', 'export XDG_RUNTIME_DIR=/run/user/$(id -u); systemctl --user show-environment >/dev/null 2>&1')
+    $t = Invoke-WslUtf8 $Distro $user @('bash', '-c', 'export XDG_RUNTIME_DIR=/run/user/$(id -u); systemctl --user show-environment >/dev/null 2>&1') -TimeoutSec 30
     if ($t.Code -eq 0) { $ready = $true } else { Start-Sleep -Seconds 2 }
   }
-  if (-not $ready) { Warn 'systemd user session is not ready; services may be skipped (open Ubuntu once and re-run).' }
+  if (-not $ready) { Warn 'systemd user session is not ready; services may be skipped (open the SIWORLD 礦機 shortcut later, or re-run this installer).' }
 
   # ---- Linux installer ----
   $inst = Get-InstallScriptPath
-  $linInst = (Invoke-Wsl @('-d', $Distro, '-u', $user, '--', 'wslpath', '-a', $inst)).Text
+  $linInst = (Invoke-Wsl @('-d', $Distro, '-u', $user, '--', 'wslpath', '-a', $inst) -TimeoutSec 60).Text
   $envMap = [ordered]@{ SIWDASH_REF = $script:PinnedRef; SIWDASH_PORT = "$Port" }
   if ($preset) { $envMap.SIWDASH_PRESET_ADDRESS = $preset; $envMap.SIWDASH_PROFILE = $ThrottleProfile; if ($autostart) { $envMap.SIWDASH_AUTOSTART = '1' } }
   foreach ($k in $envMap.Keys) { Set-Item -Path "Env:$k" -Value $envMap[$k] }
@@ -406,39 +803,110 @@ echo "$U"
   Say 'running the Linux installer inside WSL (official miner download + SHA-256 verification)'
   $ErrorActionPreference = 'Continue'
   & wsl.exe -d $Distro -u $user -- bash -c "export XDG_RUNTIME_DIR=/run/user/`$(id -u); exec bash '$linInst'" | Out-Host
+  $linuxCode = $LASTEXITCODE
   $ErrorActionPreference = 'Stop'
-  if ($LASTEXITCODE -ne 0) { Fail 'the Linux installer reported an error (see above). Nothing unverified was installed.' }
+  if ($linuxCode -ne 0) { Fail 'the Linux installer reported an error (see above). If you saw a SHA-256 mismatch, the download is not the official miner — nothing was installed. Network errors can be fixed by re-running this installer. Log: ' + $script:LogPath }
   Remove-Item -Force -ErrorAction SilentlyContinue $inst, $rsPath
 
-  # ---- Windows side: keepalive + shortcut ----
-  $startup = [Environment]::GetFolderPath('Startup')
-  $ws = New-Object -ComObject WScript.Shell
-  $k = $ws.CreateShortcut((Join-Path $startup $script:StartupLnk))
-  $k.TargetPath = Join-Path $env:SystemRoot 'System32\conhost.exe'
-  $k.Arguments = "--headless wsl.exe -d $Distro -u $user --exec /usr/bin/sleep infinity"
-  $k.WindowStyle = 7
-  $k.Description = 'Keeps WSL (and the SIWORLD miner/dashboard services) running after sign-in'
-  $k.Save()
-  Say "keepalive added to Startup: $($script:StartupLnk)"
-  Start-Process -WindowStyle Hidden -FilePath (Join-Path $env:SystemRoot 'System32\conhost.exe') -ArgumentList "--headless wsl.exe -d $Distro -u $user --exec /usr/bin/sleep infinity"
+  # ---- Windows side: keepalive + app shortcuts ----
+  Register-Keepalive $Distro $user
 
-  $appWin = (Invoke-Wsl @('-d', $Distro, '-u', $user, '--', 'wslpath', '-w', "/home/$user/.local/share/siworld-dashboard/app/windows")).Text
+  $appWin = (Invoke-Wsl @('-d', $Distro, '-u', $user, '--', 'wslpath', '-w', "/home/$user/.local/share/siworld-dashboard/app/windows") -TimeoutSec 60).Text
   $tmpWin = Join-Path $env:TEMP 'siworld-shortcut'
   New-Item -ItemType Directory -Force -Path $tmpWin | Out-Null
   foreach ($n in 'install-shortcut.ps1', 'siworld-dashboard.ico') { Copy-Item -Force (Join-Path $appWin $n) $tmpWin }
-  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $tmpWin 'install-shortcut.ps1') -Port $Port -Distro $Distro | Out-Host
+  Unblock-SiworldFile (Join-Path $tmpWin 'install-shortcut.ps1')
+  Unblock-SiworldFile (Join-Path $tmpWin 'siworld-dashboard.ico')
+  & (Get-Ps64) -NoProfile -ExecutionPolicy Bypass -File (Join-Path $tmpWin 'install-shortcut.ps1') -Port $Port -Distro $Distro | Out-Host
   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmpWin
 
   $url = "http://127.0.0.1:$Port/"
   $up = $false
-  for ($i = 0; $i -lt 30 -and -not $up; $i++) {
+  for ($i = 0; $i -lt 40 -and -not $up; $i++) {
     try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 ($url + 'healthz') | Out-Null; $up = $true } catch { Start-Sleep -Seconds 1 }
   }
-  if ($up) { Say "dashboard is healthy: $url" } else { Warn "dashboard did not answer yet at $url (use the desktop shortcut)" }
-  if (-not $NoOpen) { Start-Process $url }
-  Say 'finished.'
+  if ($up) { Say "dashboard is healthy: $url" } else { Warn "dashboard did not answer yet at $url (use the desktop shortcut '$($appName = Get-SiworldAppShortcutName; $appName)')" }
+
+  $def = Get-DefenderMinerStatus
+  if ($def.Available -and $def.Threats -and @($def.Threats).Count -gt 0) {
+    Warn 'Microsoft Defender appears to have flagged a miner-related file. This official siworld-miner binary is a known CPU miner and some antivirus products treat miners as PUA (potentially unwanted). If the miner cannot start, re-run with -AddDefenderExclusion to add a narrow exclusion for the miner executable only, or see the README.'
+  }
+  if ($AddDefenderExclusion) { Add-MinerDefenderExclusion $Distro $user }
+
+  if (-not $NoOpen) {
+    $open = Join-Path $script:AppDir 'open-dashboard.ps1'
+    if (Test-Path -LiteralPath $open) {
+      Unblock-SiworldFile $open
+      Start-Process -FilePath (Get-Ps64) -ArgumentList @('-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',$open)
+    } else { Start-Process $url }
+  }
+  Unregister-Resume
+  $appName = Get-SiworldAppShortcutName
+  Say "finished. Open '$appName' on the Desktop or Start Menu (standalone window, no address bar)."
+  Say "log: $($script:LogPath)"
 }
 
+function Start-SiworldLogging {
+  try {
+    $dir = Split-Path $script:LogPath
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $needHeader = -not (Test-Path -LiteralPath $script:LogPath)
+    Start-Transcript -Path $script:LogPath -Append -ErrorAction SilentlyContinue | Out-Null
+    $script:TranscriptStarted = $true
+    if ($needHeader) { Write-SiworldLog 'INFO' '=== SIWORLD installer log started ===' }
+  } catch {}
+}
+
+function Complete-Setup([int]$code) {
+  if ($script:TranscriptStarted) { try { Stop-Transcript | Out-Null } catch {} }
+  if ($code -ne 0) {
+    Write-Host ''
+    Write-Host "[siworld] The installer stopped with an error. A log was saved to:" -ForegroundColor Red
+    Write-Host "          $($script:LogPath)" -ForegroundColor Yellow
+    Write-Host "          安裝失敗，完整紀錄已寫入上面的檔案。請把這個檔案傳給協助你的人。" -ForegroundColor Yellow
+    if (-not $script:FromBat) {
+      try { Read-Host 'Press Enter to close' | Out-Null } catch {}
+    }
+  }
+  if ($PSCommandPath -and -not $env:SIWORLD_SETUP_LIB) { exit $code }
+  $global:LASTEXITCODE = $code
+}
+
+function Restart-As64BitIfNeeded {
+  if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+    $exe = Get-Ps64
+    $copy = $PSCommandPath
+    if (-not $copy -or -not (Test-Path -LiteralPath $copy)) { $copy = Save-SelfToAppDir }
+    if (-not $copy) { Fail 'this installer must run in 64-bit PowerShell, but the 32-bit host could not re-launch it. Open "Windows PowerShell" (not "Windows PowerShell (x86)") and try again.' }
+    $arg = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $copy)
+    $map = @{
+      Check = $Check; Uninstall = $Uninstall; RemoveMiner = $RemoveMiner; Yes = $Yes; Force = $Force
+      NoOpen = $NoOpen; Resume = $Resume; AddDefenderExclusion = $AddDefenderExclusion; AutoStart = $AutoStart
+    }
+    foreach ($k in $map.Keys) { if ($map[$k]) { $arg += "-$k" } }
+    if ($PresetAddress) { $arg += @('-PresetAddress', $PresetAddress) }
+    $arg += @('-ThrottleProfile', $ThrottleProfile, '-Distro', $Distro, '-Port', "$Port")
+    $p = Start-Process -FilePath $exe -ArgumentList $arg -Wait -PassThru -NoNewWindow
+    exit $p.ExitCode
+  }
+}
+
+try {
+  if ($PSCommandPath) { $script:SourceText = $null } else { $script:SourceText = $MyInvocation.MyCommand.ScriptBlock.ToString() }
+} catch { $script:SourceText = $null }
+
 if (-not $env:SIWORLD_SETUP_LIB) {
-  try { Main } catch { Write-Host "[siworld] stopped: $($_.Exception.Message)" -ForegroundColor Red; exit 1 }
+  try {
+    try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; [Console]::InputEncoding = [Console]::OutputEncoding; $OutputEncoding = [Console]::OutputEncoding; chcp 65001 | Out-Null } catch {}
+    Restart-As64BitIfNeeded
+    Start-SiworldLogging
+    Save-SelfToAppDir | Out-Null
+    Main
+    Complete-Setup 0
+  } catch {
+    Write-Host "[siworld] stopped: $($_.Exception.Message)" -ForegroundColor Red
+    Write-SiworldLog 'ERROR' $_.Exception.Message
+    if ($_.ScriptStackTrace) { Write-SiworldLog 'ERROR' $_.ScriptStackTrace }
+    Complete-Setup 1
+  }
 }

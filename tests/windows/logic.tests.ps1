@@ -12,12 +12,14 @@ Assert (-not (Test-FullAddress $good.Substring(0, 100))) 'short rejected'
 Assert (-not (Test-FullAddress ('sivf1' + ('A' * 2037)))) 'uppercase rejected'
 Assert (-not (Test-FullAddress 'abandon ability able about above absent absorb abstract')) 'recovery words rejected'
 Assert (-not (Test-FullAddress '')) 'empty rejected'
-Assert ((Get-LauncherName 'Ubuntu') -eq 'ubuntu.exe') 'launcher Ubuntu'
-Assert ((Get-LauncherName 'Ubuntu-24.04') -eq 'ubuntu2404.exe') 'launcher Ubuntu-24.04'
+
 $u16 = "U`0b`0u`0n`0t`0u`0`r`0`n`0D`0e`0b`0i`0a`0n`0"
 $list = Get-WslDistroName $u16
 Assert ($list.Count -eq 2 -and $list[0] -eq 'Ubuntu' -and $list[1] -eq 'Debian') 'decode UTF-16 wsl -l output'
 Assert ((Get-WslDistroName "* Ubuntu`r`n") -contains 'Ubuntu') 'default-distro star stripped'
+Assert ((Get-WslDistroName "Ubuntu-24.04`nUbuntu") -contains 'Ubuntu-24.04') 'Ubuntu-24.04 kept'
+$emptyNames = @(Get-WslDistroName "Windows Subsystem for Linux has no installed distributions.")
+Assert ($emptyNames.Count -eq 0) 'prose error line filtered'
 Assert ((Get-MemoryPlan 16 8) -match 'only') 'warn <10 GiB'
 Assert ((Get-MemoryPlan 16 11) -match 'Light') 'warn <12 GiB (Light)'
 Assert ((Get-MemoryPlan 32 16) -eq '') 'no warning >=12 GiB'
@@ -25,13 +27,67 @@ $utf16 = [Text.Encoding]::Unicode.GetBytes("Ubuntu`r`nDebian`r`n")
 $utf8 = [Text.Encoding]::UTF8.GetBytes("Ubuntu`r`nDebian`r`n")
 Assert ((Get-WslDistroName (ConvertFrom-NativeByteArray $utf16)).Count -eq 2) 'decode UTF-16 bytes'
 Assert ((Get-WslDistroName (ConvertFrom-NativeByteArray $utf8)).Count -eq 2) 'decode UTF-8 bytes (WSL_UTF8=1)'
+$u2404 = [Text.Encoding]::Unicode.GetBytes("Ubuntu-24.04`r`n")
+Assert ((@(Get-WslDistroName (ConvertFrom-NativeByteArray $u2404)))[0] -eq 'Ubuntu-24.04') 'UTF-16 Ubuntu-24.04'
+$bom = [byte[]](0xFF, 0xFE) + [Text.Encoding]::Unicode.GetBytes("Ubuntu`r`n")
+Assert ((Get-WslDistroName (ConvertFrom-NativeByteArray $bom)) -contains 'Ubuntu') 'UTF-16 BOM tolerated'
+
+Assert ((Resolve-WslUbuntuName @('Ubuntu','Debian') 'Ubuntu') -eq 'Ubuntu') 'resolve exact Ubuntu'
+Assert ((Resolve-WslUbuntuName @('Ubuntu-24.04','Debian') 'Ubuntu') -eq 'Ubuntu-24.04') 'resolve Ubuntu-24.04 when Ubuntu missing'
+Assert ((Resolve-WslUbuntuName @('Ubuntu','Ubuntu-24.04') 'Ubuntu') -eq 'Ubuntu') 'prefer exact name Ubuntu'
+Assert ((Resolve-WslUbuntuName @('Debian') 'Ubuntu') -eq 'Ubuntu') 'no Ubuntu variant: keep preferred'
+Assert ((Resolve-WslUbuntuName @('Debian') 'Debian') -eq 'Debian') 'non-Ubuntu preferred kept when present'
 Assert ((ConvertTo-NativeArgument 'a b') -eq '"a b"') 'arg quoting'
 Assert ((ConvertTo-NativeArgument '') -eq '""') 'empty arg quoting'
-if ($IsLinux) { $r = Invoke-Native -File '/bin/echo' -ArgList @('hello world'); Assert ($r.Code -eq 0 -and $r.Text -eq 'hello world') 'Invoke-Native runs a program' ; $r = Invoke-Native -File '/bin/sh' -ArgList @('-c','echo err >&2; exit 3'); Assert ($r.Code -eq 3 -and $r.Text -match 'err') 'Invoke-Native exit code + stderr' }
-# security properties of the script text
+Assert ((ConvertTo-NativeArgument 'C:\Users\王小明\AppData\Local\SiworldDashboard\Setup\SIWORLD-Setup.ps1') -eq 'C:\Users\王小明\AppData\Local\SiworldDashboard\Setup\SIWORLD-Setup.ps1') 'CJK path without spaces needs no quotes'
+$quoted = ConvertTo-NativeArgument 'C:\Users\Jane Doe\AppData\Local\SiworldDashboard\Setup\SIWORLD-Setup.ps1'
+Assert ($quoted.StartsWith('"') -and $quoted.EndsWith('"')) 'path with spaces is quoted'
+Assert ((Get-SiworldAppShortcutName) -eq ('SIWORLD ' + [char]0x7926 + [char]0x6A5F)) 'app shortcut name 礦機'
+
+if ($IsLinux) {
+  $r = Invoke-Native -File '/bin/echo' -ArgList @('hello world')
+  Assert ($r.Code -eq 0 -and $r.Text -eq 'hello world') 'Invoke-Native runs a program'
+  $r = Invoke-Native -File '/bin/sh' -ArgList @('-c','echo err >&2; exit 3')
+  Assert ($r.Code -eq 3 -and $r.Text -match 'err') 'Invoke-Native exit code + stderr'
+  $r = Invoke-Native -File '/bin/sleep' -ArgList @('8') -TimeoutSec 1
+  Assert ($r.Code -eq -1 -and $r.Text -match 'timed out') 'Invoke-Native timeout'
+}
+
+# security / regression properties of the script text
 $src = Get-Content -Raw (Join-Path $PSScriptRoot '../../windows/SIWORLD-Setup.ps1')
-Assert ($src -notmatch 'Set-MpPreference|Add-MpPreference|netsh\s+advfirewall|New-NetFirewallRule|EnableLUA|Set-NetFirewallProfile') 'no Defender/firewall/UAC changes'
-Assert ($src -notmatch 'Invoke-Expression|\biex\b') 'no Invoke-Expression'
+Assert ($src -notmatch 'ubuntu\.exe|ubuntu2404\.exe|Get-LauncherName') 'no legacy ubuntu.exe / ubuntu2404.exe launcher'
+Assert ($src -match '--no-launch') 'uses wsl --install --no-launch'
+Assert ($src -match "wsl\.exe' -ArgList" -or $src -match 'File ''wsl.exe''') 'talks to the distro via wsl.exe'
+Assert ($src -match 'Unblock-File') 'Unblock-File is used'
+Assert ($src -match 'SIWORLD-install\.log') 'writes SIWORLD-install.log'
+Assert ($src -match 'chcp 65001') 'sets UTF-8 code page'
+Assert ($src -match 'sysnative') 're-execs 64-bit PowerShell via sysnative'
+Assert ($src -match 'instanceIdleTimeout') 'disables WSL instance idle shutdown'
+Assert ($src -match 'AddDefenderExclusion') 'optional Defender exclusion switch exists'
+Assert ($src -notmatch 'Set-MpPreference|Add-MpPreference(?![^\n]*ExclusionPath)|netsh\s+advfirewall|New-NetFirewallRule|EnableLUA|Set-NetFirewallProfile') 'no Defender/firewall/UAC changes besides the opt-in exclusion path'
+Assert ($src -notmatch 'Invoke-Expression|\biex\b') 'no Invoke-Expression in the setup script itself'
 Assert ($src -notmatch 'http://(?!127\.0\.0\.1)') 'no plain-http URLs (loopback only)'
 Assert ($src -notmatch 'Invoke-RestMethod|Invoke-WebRequest[^\r\n]*-Method\s+(Post|Put)') 'no uploads'
+# Restart-Computer must not run automatically (no -Yes auto-reboot)
+Assert ($src -notmatch 'Restart-Computer') 'never auto-reboots Windows'
+$sc = Get-Content -Raw (Join-Path $PSScriptRoot '../../windows/install-shortcut.ps1')
+Assert ($sc -match '--app=') 'shortcut opens a standalone --app window'
+Assert ($sc -match 'window-size=1100,760') 'app window size 1100x760'
+Assert ($sc -match 'shell:Desktop') 'uses the official Desktop folder (OneDrive-aware)'
+Assert ($sc -match 'shell:Programs') 'creates a Start Menu shortcut'
+
+# merge idle-timeout into a fake .wslconfig
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ('siw-wslconfig-' + [guid]::NewGuid().ToString() + '.wslconfig')
+try {
+  [IO.File]::WriteAllText($tmp, "[wsl2]`r`nmemory=12GB`r`n")
+  $changed = Merge-WslConfigIdleTimeout $tmp $null
+  $got = [IO.File]::ReadAllText($tmp)
+  Assert ($changed -eq $true) 'merge reports a change'
+  Assert ($got -match 'memory=12GB') 'existing memory= kept'
+  Assert ($got -match 'instanceIdleTimeout=-1') 'instanceIdleTimeout added'
+  Assert ($got -match 'vmIdleTimeout=-1') 'vmIdleTimeout added'
+  $changed2 = Merge-WslConfigIdleTimeout $tmp $null
+  Assert ($changed2 -eq $false) 'second merge is idempotent'
+} finally { Remove-Item -Force -ErrorAction SilentlyContinue $tmp }
+
 if ($fail) { Write-Output "$fail failed"; exit 1 } else { Write-Output 'all windows logic tests passed' }

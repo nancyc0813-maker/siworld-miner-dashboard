@@ -2,8 +2,9 @@
 # Builds the installer release assets into a directory (default: ./release-assets, git-ignored):
 #   SIWORLD-Setup.bat   Windows one-click installer (self-contained: a .bat that carries the .ps1)
 #   SIWORLD-Setup.ps1   the same installer as plain PowerShell
+#   SIWORLD-Online.ps1  in-memory one-liner helper (SHA-256 verified)
 #   install.sh          Linux one-liner script
-#   SHA256SUMS          checksums of the three files
+#   SHA256SUMS          checksums of the files
 # The dashboard source is PINNED to an exact commit (--ref, default HEAD; it must already be pushed).
 # Optional preset build: --preset-file FILE (a file containing ONLY a public sivf1 address) --autostart --profile eco
 set -euo pipefail
@@ -49,12 +50,22 @@ sub("AUTOSTART", "$script:BakedAutoStart = %s  # preset autostart" % ("$true" if
 if addr:
     ps = ps.replace("[Alias('Profile')][ValidateSet('eco', 'balanced', 'max')][string]$ThrottleProfile = 'eco',", "[Alias('Profile')][ValidateSet('eco', 'balanced', 'max')][string]$ThrottleProfile = '%s'," % profile)
 open(out + "/SIWORLD-Setup.ps1", "w", newline="\r\n", encoding="utf-8-sig").write(ps)
-bat = ("@echo off\r\nsetlocal\r\ntitle SIWORLD Miner Setup\r\n"
+bat = ("@echo off\r\nchcp 65001 >nul\r\nsetlocal\r\ntitle SIWORLD Miner Setup\r\n"
        "set \"SELF=%~f0\"\r\nset \"TMPPS=%TEMP%\\SIWORLD-Setup.ps1\"\r\n"
-       "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$t=[IO.File]::ReadAllText($env:SELF); $i=$t.IndexOf('#'+'#PS1#'+'#'); [IO.File]::WriteAllText($env:TMPPS,$t.Substring($i+7),(New-Object Text.UTF8Encoding($true)))\"\r\n"
-       "powershell -NoProfile -ExecutionPolicy Bypass -File \"%TMPPS%\" %*\r\nset RC=%ERRORLEVEL%\r\npause\r\nexit /b %RC%\r\n"
+       "set \"PS64=%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\"\r\n"
+       "if exist \"%SystemRoot%\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe\" set \"PS64=%SystemRoot%\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe\"\r\n"
+       "set SIWORLD_FROM_BAT=1\r\n"
+       "\"%PS64%\" -NoProfile -ExecutionPolicy Bypass -Command \"Unblock-File -LiteralPath $env:SELF -ErrorAction SilentlyContinue; $t=[IO.File]::ReadAllText($env:SELF); $i=$t.IndexOf('#'+'#PS1#'+'#'); if ($i -lt 0) { Write-Host '[siworld] ERROR: installer payload missing'; exit 1 }; [IO.File]::WriteAllText($env:TMPPS,$t.Substring($i+7),(New-Object Text.UTF8Encoding($true))); Unblock-File -LiteralPath $env:TMPPS -ErrorAction SilentlyContinue\"\r\n"
+       "if errorlevel 1 (\r\n  echo [siworld] failed to extract the installer.\r\n  pause\r\n  exit /b 1\r\n)\r\n"
+       "\"%PS64%\" -NoProfile -ExecutionPolicy Bypass -File \"%TMPPS%\" %*\r\n"
+       "set RC=%ERRORLEVEL%\r\nif not %RC%==0 pause\r\nexit /b %RC%\r\n"
        "##PS1##\r\n")
-open(out + "/SIWORLD-Setup.bat", "w", newline="", encoding="utf-8").write(bat + ps.replace("\r\n", "\n").replace("\n", "\r\n"))
+open(out + "/SIWORLD-Setup.bat", "w", newline="", encoding="utf-8-sig").write(bat + ps.replace("\r\n", "\n").replace("\n", "\r\n"))
 PY
-(cd "$OUT" && sha256sum SIWORLD-Setup.bat SIWORLD-Setup.ps1 install.sh > SHA256SUMS)
+if [ -f windows/online-install.ps1 ]; then
+  # UTF-8 BOM so Windows PowerShell 5.1 parses it; the published name is SIWORLD-Online.ps1
+  python3 -c "import pathlib; p=pathlib.Path('windows/online-install.ps1'); pathlib.Path('$OUT/SIWORLD-Online.ps1').write_text(p.read_text(encoding='utf-8'), encoding='utf-8-sig', newline='\r\n')"
+fi
+(cd "$OUT" && sha256sum SIWORLD-Setup.bat SIWORLD-Setup.ps1 install.sh SIWORLD-Online.ps1 > SHA256SUMS 2>/dev/null || sha256sum SIWORLD-Setup.bat SIWORLD-Setup.ps1 install.sh > SHA256SUMS)
+
 echo "built into $OUT (pinned ref $REF$( [ -n "$ADDR" ] && echo ', PRESET build' ))"

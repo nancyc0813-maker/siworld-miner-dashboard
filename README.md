@@ -1,9 +1,5 @@
 # SIWORLD Miner Dashboard
 
-> [!WARNING]
-> **⏸ 暫停下載：** 舊版 Windows 安裝程式在新版 WSL 上會出錯（找不到 `ubuntu.exe`），已暫時下架。修正版 **v1.1.1** 即將發布，請稍候再下載。已經裝到一半的電腦，之後直接執行新版就會接著完成。
-> **⏸ Downloads paused:** the previous Windows installer fails on newer WSL (`ubuntu.exe` not found). A fixed **v1.1.1** is coming shortly. Please wait for it.
-
 **繁體中文** · [简体中文](README.zh-CN.md) · [English](#english)
 
 ![dashboard](docs/screenshots/desktop.png)
@@ -24,10 +20,23 @@
 
 1. 下載 [`SIWORLD-Setup.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Setup.bat)（與 [`SHA256SUMS`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS)），對照雜湊：`certutil -hashfile SIWORLD-Setup.bat SHA256`。
 2. 雙擊執行。可先試跑（只檢查、不更動任何東西）：`SIWORLD-Setup.bat -Check`。
-3. 它會：檢查電腦 → 啟用 WSL2（**只有這一步需要系統管理員權限**，可能需要重新開機，開機登入後會自動繼續）→ 安裝 Ubuntu → 在 Ubuntu 內從 **siworld.io 官方網站** 下載礦工並驗證官方公布的 **SHA-256（不符就中止）** → 安裝儀表板與服務 → 桌面捷徑 + 登入時保持 WSL 運作 → 開啟 <http://127.0.0.1:8787/>。
+3. 它會：檢查電腦 → 啟用 WSL2（**只有這一步需要系統管理員權限**，可能需要重新開機；開機登入後會自動繼續，安裝程式**不會自行重開機**）→ 安裝 Ubuntu（不再依賴 ubuntu.exe，也不需要點「Welcome to WSL」）→ 在 Ubuntu 內從 **siworld.io 官方網站** 下載礦工並驗證官方公布的 **SHA-256（不符就中止）** → 安裝儀表板與服務 → 桌面與開始功能表捷徑「SIWORLD 礦機」（獨立視窗，沒有網址列）+ 登入時保持 WSL 運作 → 自動開啟該視窗 <http://127.0.0.1:8787/>。
 4. 第一次開啟會出現**設定精靈**：貼上**你自己的** `sivf1…` 收款地址（或按「建立錢包」在本機離線建立）→ 選擇方案（預設 **ECO**）→ 按「開始挖礦」。
 
 > ⚠️ **SmartScreen「Windows 已保護您的電腦 / 不明的發行者」**：安裝程式**沒有程式碼簽章**（開源專案，沒有付費憑證）。請先核對上面的 SHA-256，再按「其他資訊 → 仍要執行」。你也可以先打開 `SIWORLD-Setup.bat` 用記事本閱讀，內容就是公開的 PowerShell 指令稿（原始碼在 [`windows/SIWORLD-Setup.ps1`](windows/SIWORLD-Setup.ps1)）。
+
+
+**不想被 SmartScreen 擋住？用 PowerShell 一行指令安裝**（從 GitHub 在記憶體中下載，會先核對 SHA256SUMS，檔案不會被標成「來自網際網路」，因此通常不會跳出 SmartScreen）。在一般（非系統管理員）PowerShell 視窗貼上：
+
+```powershell
+irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1 | iex
+```
+
+先試跑（只檢查、不更動）：`& ([scriptblock]::Create((irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1))) -Check`
+
+安裝紀錄會寫到 `%USERPROFILE%\SIWORLD-install.log`。安裝失敗時視窗會停住，不會一閃而過。
+
+若 Microsoft Defender 把官方礦工當成「挖礦程式 / PUA」而擋住，可再執行一次並加上 `-AddDefenderExclusion`（會多一次 UAC，只把 WSL 裡的 siworld-miner 可執行檔加入排除，不會關防護、也不會排除整個資料夾）。預設不會改 Defender。
 
 **Linux**（一行指令，不需要 root；固定版本的發行檔）：
 
@@ -36,7 +45,9 @@ curl -fsSL https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/
 ```
 想先驗證：`curl -fsSLO https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/install.sh -O https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS && bash install.sh`。
 
-**安裝程式會變更什麼**：Windows 端——啟用 WSL2 功能（需管理員，一次）、在 `%LOCALAPPDATA%\SiworldDashboard` 放置捷徑檔、桌面捷徑、啟動資料夾的「SIWORLD WSL keepalive」捷徑，（若你**沒有** `.wslconfig`）建立一個設定記憶體上限的 `.wslconfig`。Linux/WSL 端——`~/.local/bin/siworld-miner`、`~/.local/share/siworld-dashboard/`、`~/.config/siworld-dashboard/`、兩個 `systemd --user` 服務。**不會**：關閉或修改防火牆 / Defender / UAC、加入防毒排除、開放對外連接埠、上傳任何資料、讀取或建立你的錢包（儀表板只聽 `127.0.0.1`）。
+**macOS：** 官方命令列礦工目前只有 Linux（x86_64 / aarch64）；Apple Silicon 的官方挖礦方式是 [SIVault](https://siworld.io/sivault.html)。本儀表板的 macOS 一鍵安裝會在後續版本提供。
+
+**安裝程式會變更什麼**：Windows 端——啟用 WSL2 功能（需管理員，一次）、在 `%LOCALAPPDATA%\SiworldDashboard` 放置啟動程式與圖示、桌面與開始功能表的「SIWORLD 礦機」捷徑、啟動資料夾與登入工作的 WSL keepalive，（若你**沒有** `.wslconfig`）建立記憶體上限並關閉 WSL 閒置自動關機；若已有 `.wslconfig` 只補上閒置設定、不改你的其他值。只有在你加上 `-AddDefenderExclusion` 時，才會為礦工可執行檔新增一條 Defender 排除。Linux/WSL 端——`~/.local/bin/siworld-miner`、`~/.local/share/siworld-dashboard/`、`~/.config/siworld-dashboard/`、兩個 `systemd --user` 服務。**不會**：關閉或修改防火牆 / UAC、開放對外連接埠、上傳任何資料、讀取或建立你的錢包（儀表板只聽 `127.0.0.1`）。預設也不會改 Defender；只有你主動加上 `-AddDefenderExclusion` 時，才會為礦工可執行檔新增一條排除。
 
 **移除**：Windows：`SIWORLD-Setup.bat -Uninstall`（再加 `-RemoveMiner` 一併移除礦工程式；礦工資料與錢包檔永遠不會被刪）。Linux：`bash ~/.local/share/siworld-dashboard/app/scripts/uninstall.sh`。
 
@@ -90,13 +101,13 @@ curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dash
 
 然後開 <http://127.0.0.1:8787/>。安裝程式會建立 `systemd --user` 服務 `siworld-dashboard.service`（需要 systemd；若要不開終端機也常駐：`sudo loginctl enable-linger $USER`）。
 
-**Windows 桌面捷徑**（WSL 使用者）：安裝完成時終端機會印出路徑，或在 PowerShell 執行：
+**Windows 桌面 / 開始功能表捷徑「SIWORLD 礦機」**（WSL 使用者）：一鍵安裝會自動建立；若只要補捷徑，在 PowerShell 執行：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File \\wsl$\Ubuntu\home\<你的使用者>\.local\share\siworld-dashboard\app\windows\install-shortcut.ps1
 ```
 
-會在桌面新增「SIWORLD Miner Dashboard」，點兩下即喚醒 WSL、啟動儀表板並開瀏覽器。
+會在桌面與開始功能表新增「SIWORLD 礦機」（重複執行會覆蓋）。點兩下會喚醒 WSL、確認儀表板服務已啟動，並用 Edge（沒有則用 Chrome）以獨立應用視窗開啟（沒有網址列，約 1100×760）；兩者都沒有時才退回預設瀏覽器。
 
 **移除**：`bash ~/.local/share/siworld-dashboard/app/scripts/uninstall.sh`（加 `--purge` 一併刪除設定與歷史）；Windows 端執行 `windows/uninstall-shortcut.ps1`。
 
@@ -154,10 +165,23 @@ python3 -m siwdash --demo --port 8799
 
 1. Download [`SIWORLD-Setup.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Setup.bat) and [`SHA256SUMS`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS); compare with `certutil -hashfile SIWORLD-Setup.bat SHA256`.
 2. Double-click it. To rehearse first (checks only, changes nothing): `SIWORLD-Setup.bat -Check`.
-3. It: checks your PC → enables WSL2 (**the only step needing administrator rights**; a restart may be required and setup resumes after you sign in) → installs Ubuntu → inside Ubuntu downloads the miner from the **official siworld.io site** and verifies the published **SHA-256 (aborts on mismatch)** → installs the dashboard + services → desktop shortcut + a logon keep-alive for WSL → opens <http://127.0.0.1:8787/>.
+3. It: checks your PC → enables WSL2 (**the only step needing administrator rights**; a restart may be required and setup resumes after you sign in; the installer **never reboots by itself**) → installs Ubuntu (does not use ubuntu.exe, and you do not need to click through Welcome to WSL) → inside Ubuntu downloads the miner from the **official siworld.io site** and verifies the published **SHA-256 (aborts on mismatch)** → installs the dashboard + services → Desktop and Start Menu shortcuts named SIWORLD 礦機 (standalone app window, no address bar) + a logon keep-alive for WSL → opens that window at <http://127.0.0.1:8787/>.
 4. The first run shows a **setup wizard**: paste **your own** `sivf1…` receiving address (or press “Create wallet” to make one offline on your machine) → pick a profile (default **ECO**) → Start.
 
 > ⚠️ **SmartScreen “Windows protected your PC / unknown publisher”**: the installer is **unsigned** (open-source project, no paid certificate). Verify the SHA-256 above, then choose “More info → Run anyway”. You can also open `SIWORLD-Setup.bat` in Notepad: it is plain, readable PowerShell (source: [`windows/SIWORLD-Setup.ps1`](windows/SIWORLD-Setup.ps1)).
+
+
+**Prefer to skip SmartScreen?** Install from PowerShell with a one-liner (downloads into memory from GitHub, verifies SHA256SUMS first; the script is never saved as a from-the-Internet file, so SmartScreen usually does not appear). Paste this in a normal (non-admin) PowerShell window:
+
+```powershell
+irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1 | iex
+```
+
+Dry run (checks only): `& ([scriptblock]::Create((irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1))) -Check`
+
+A log is written to `%USERPROFILE%\SIWORLD-install.log`. On failure the window stays open.
+
+If Microsoft Defender flags the official miner as a PUA / coin miner, re-run with `-AddDefenderExclusion` (one extra UAC prompt; adds an exclusion for the siworld-miner executable inside WSL only). Off by default; Defender is otherwise left alone.
 
 **Linux** (one line, no root, pinned release build):
 
@@ -166,7 +190,9 @@ curl -fsSL https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/
 ```
 To verify first: `curl -fsSLO https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/install.sh -O https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS && bash install.sh`.
 
-**What the installer changes** — Windows: enables the WSL2 feature (admin, once), files under `%LOCALAPPDATA%\SiworldDashboard`, a desktop shortcut, a Startup-folder shortcut “SIWORLD WSL keepalive”, and (only if you have **no** `.wslconfig`) a `.wslconfig` that sets WSL's memory limit. Linux/WSL: `~/.local/bin/siworld-miner`, `~/.local/share/siworld-dashboard/`, `~/.config/siworld-dashboard/`, two `systemd --user` services. It does **not**: touch the firewall / Defender / UAC, add antivirus exclusions, open inbound ports, upload anything, or read/create your wallet (the dashboard listens on `127.0.0.1` only).
+**macOS:** the official command-line miner is Linux-only (x86_64 / aarch64). On Apple Silicon, official mining is via [SIVault](https://siworld.io/sivault.html). A one-click macOS installer for this dashboard will follow in a later release.
+
+**What the installer changes** — Windows: enables the WSL2 feature (admin, once), files under `%LOCALAPPDATA%\SiworldDashboard`, Desktop and Start Menu shortcuts named SIWORLD 礦機, a Startup-folder / sign-in keepalive for WSL, and `.wslconfig` entries that disable WSL idle shutdown (a memory limit is written only if you have **no** `.wslconfig`). A Defender exclusion is added only if you pass `-AddDefenderExclusion`, and only for the miner executable. Linux/WSL: `~/.local/bin/siworld-miner`, `~/.local/share/siworld-dashboard/`, `~/.config/siworld-dashboard/`, two `systemd --user` services. It does **not**: touch the firewall / UAC, open inbound ports, upload anything, or read/create your wallet (the dashboard listens on `127.0.0.1` only). Defender is left alone unless you pass `-AddDefenderExclusion` (miner executable only).
 
 **Uninstall** — Windows: `SIWORLD-Setup.bat -Uninstall` (add `-RemoveMiner` to also remove the miner program; miner data and wallet files are never deleted). Linux: `bash ~/.local/share/siworld-dashboard/app/scripts/uninstall.sh`.
 
@@ -201,7 +227,7 @@ A local **dashboard + control panel + smart auto-throttle** for the SIWORLD (SIP
 curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/scripts/install.sh | bash
 ```
 
-Open <http://127.0.0.1:8787/>. A `systemd --user` service `siworld-dashboard.service` is created (enable lingering to keep it running without a terminal). On Windows run `windows/install-shortcut.ps1` (path printed by the installer) for a desktop shortcut. Uninstall with `scripts/uninstall.sh [--purge]` and `windows/uninstall-shortcut.ps1`. Try it without a miner: `python3 -m siwdash --demo --port 8799`.
+Open <http://127.0.0.1:8787/>. A `systemd --user` service `siworld-dashboard.service` is created (enable lingering to keep it running without a terminal). On Windows run `windows/install-shortcut.ps1` (path printed by the installer) for Desktop and Start Menu shortcuts named SIWORLD 礦機 that open a standalone Edge/Chrome app window. Uninstall with `scripts/uninstall.sh [--purge]` and `windows/uninstall-shortcut.ps1`. Try it without a miner: `python3 -m siwdash --demo --port 8799`.
 
 **Configuration** lives in `~/.config/siworld-dashboard/config.json` (mode 600; see [`config.example.json`](config.example.json)). Every path, the service name and the port are configurable. Throttle defaults to **ECO** (miner capped so the whole machine stays ≤ ~55%, pause when other apps use ≥ 40% CPU, GPU ≥ 50%, free RAM < 2 GiB or temperatures exceed limits). Changes are applied with `systemctl --user set-property --runtime … CPUQuota=` (no miner restart), with hysteresis (down within 15 s, up at most every 90 s, 60 s stable before resuming). It never starts a miner you stopped yourself. Note: inside WSL2 `nice` only affects Linux processes; the CPU quota is what actually yields to Windows apps.
 
