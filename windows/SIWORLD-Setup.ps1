@@ -71,6 +71,7 @@ $script:TranscriptStarted = $false
 $script:BoundParams = @{} + $PSBoundParameters
 $script:SetupMutex = $null
 $script:BrokenDistros = @()
+$script:WslConfigAdded = @()
 
 function Get-SiworldAppShortcutName {
   # "SIWORLD 礦機" from code points so Windows PowerShell 5.1 can parse this file without a UTF-8 BOM.
@@ -367,6 +368,9 @@ function Merge-WslConfigIdleTimeout([string]$path, [string]$memoryLine) {
   }
   $t = $t.TrimEnd() + "`r`n"
   if ($t -ne $orig) {
+    foreach ($k in @('memory', 'instanceIdleTimeout', 'vmIdleTimeout')) {
+      if (($orig -notmatch "(?im)^\s*$k\s*=") -and ($t -match "(?im)^\s*($k\s*=.*)$")) { $script:WslConfigAdded += $Matches[1].Trim() }
+    }
     [IO.File]::WriteAllText($path, $t, [Text.UTF8Encoding]::new($false))
     return $true
   }
@@ -645,8 +649,17 @@ function Install-WslUbuntu([string]$name) {
   }
   Warn "wsl --install --web-download did not finish (exit $($r.Code)); using the direct ubuntu.com image instead. 改用備用下載方式。"
   Stop-StuckWslInstall
-  $n = Install-UbuntuFromImage $target
-  if (Test-WslRoot $n) { return $n }
+  try {
+    $n = Install-UbuntuFromImage $target
+    if (Test-WslRoot $n) { return $n }
+  } catch { Warn "direct image install failed: $($_.Exception.Message)" }
+  if ($target -eq $online) {
+    Warn '最後嘗試 Microsoft Store 的安裝方式（最多 20 分鐘）。Last resort: the Microsoft Store install.'
+    Stop-StuckWslInstall
+    [void](Invoke-WslLive @('--install', '-d', $online, '--no-launch') -TimeoutSec 1200 -Label 'Microsoft Store')
+    $found = Wait-WslDistro $target 30
+    if ($found -and (Test-WslRoot $found)) { return $found }
+  }
   return $null
 }
 
@@ -696,7 +709,14 @@ function Get-DefenderMinerStatus {
     $threats = @()
     try { $threats += @(Get-MpThreat -ErrorAction SilentlyContinue) } catch {}
     try { $threats += @(Get-MpThreatDetection -ErrorAction SilentlyContinue) } catch {}
-    $hit = @($threats | Where-Object { $_ -and ( ($_.ThreatName -match 'Miner|CoinMiner|PUA') -or ($_.Resources -match 'siworld-miner') -or ("$($_.Resources)") -match 'siworld-miner' ) })
+    # Get-MpThreat and Get-MpThreatDetection return different shapes: read properties defensively (StrictMode).
+    $hit = @($threats | Where-Object {
+      $o = $_; if (-not $o) { return $false }
+      $name = ''; $res = ''
+      if ($o.PSObject.Properties['ThreatName']) { $name = [string]$o.ThreatName }
+      if ($o.PSObject.Properties['Resources']) { $res = [string]($o.Resources -join ' ') }
+      ($name -match 'Miner|CoinMiner') -or ($res -match 'siworld-miner')
+    })
     $info.Threats = $hit
   } catch { $info.Note = $_.Exception.Message }
   return $info
@@ -898,7 +918,14 @@ Also turn on Windows features "Virtual Machine Platform" and "Windows Subsystem 
       Say "will give WSL a memory limit of ${gib} GiB in $($f.WslConfig)"
     } else { Warn "WSL is running; not setting a new memory= line in $($f.WslConfig). The default (50% of RAM) may be too small for the miner." }
   }
-  if (Merge-WslConfigIdleTimeout $f.WslConfig $memLine) { Say "updated $($f.WslConfig) (idle shutdown disabled; existing settings kept)" }
+  if (Merge-WslConfigIdleTimeout $f.WslConfig $memLine) {
+    Say "updated $($f.WslConfig) (idle shutdown disabled; existing settings kept)"
+    # remembered so SIWORLD-Uninstall removes exactly the lines this installer added
+    try {
+      New-Item -ItemType Directory -Force -Path $script:AppDir | Out-Null
+      Add-Content -LiteralPath (Join-Path $script:AppDir 'wslconfig-added.txt') -Value $script:WslConfigAdded -Encoding UTF8
+    } catch {}
+  }
 
   # ---- distro ----
   if ($w.DistroPresent -and -not $w.RootOk) {
@@ -960,12 +987,15 @@ if [ -n "$need" ]; then
 fi
 command -v git >/dev/null || { wait_apt; export DEBIAN_FRONTEND=noninteractive; apt-get install -y -qq git >/dev/null 2>&1 || true; }
 touch /etc/wsl.conf
+before=$(md5sum /etc/wsl.conf | cut -d' ' -f1)
 grep -q '^\[boot\]' /etc/wsl.conf || printf '\n[boot]\nsystemd=true\n' >> /etc/wsl.conf
 if grep -q '^systemd *=' /etc/wsl.conf; then sed -i 's/^systemd *=.*/systemd=true/' /etc/wsl.conf; else sed -i '/^\[boot\]/a systemd=true' /etc/wsl.conf; fi
 if ! grep -q '^default *=' /etc/wsl.conf; then
   grep -q '^\[user\]' /etc/wsl.conf || printf '\n[user]\n' >> /etc/wsl.conf
   sed -i "/^\[user\]/a default=$U" /etc/wsl.conf
 fi
+after=$(md5sum /etc/wsl.conf | cut -d' ' -f1)
+[ "$before" = "$after" ] || echo "WSLCONF_CHANGED"
 echo "$U"
 '@
   $rsPath = Join-Path $env:TEMP 'siworld-rootsetup.sh'
@@ -973,12 +1003,16 @@ echo "$U"
   Unblock-SiworldFile $rsPath
   $lin = (Invoke-WslUtf8 $Distro 'root' @('wslpath', '-a', $rsPath) -TimeoutSec 60).Text
   if (-not $lin -or -not $lin.StartsWith('/')) { Fail "could not translate $rsPath for WSL: $lin" }
-  $rr = Invoke-WslUtf8 $Distro 'root' @('bash', $lin, $user) -TimeoutSec 600
+  Say '在 Ubuntu 裡建立使用者、開啟 systemd、安裝必要套件（第一次可能要幾分鐘）。Preparing Ubuntu (user, systemd, packages).'
+  $rr = Invoke-WslUtf8 $Distro 'root' @('bash', $lin, $user) -TimeoutSec 900
   if ($rr.Code -ne 0) { Fail "preparing $Distro failed: $($rr.Text)" }
   $user = ($rr.Text -split "`n" | Select-Object -Last 1).Trim()
-  # Apply /etc/wsl.conf (systemd + default user) with a full shutdown, not only --terminate.
-  Say 'restarting WSL so systemd and the default user take effect (other Linux distros will also restart)'
-  Invoke-WslShutdown
+  # Apply /etc/wsl.conf (systemd + default user) with a full shutdown, only when it changed or systemd is off
+  # (a re-run must not stop a running miner / other distros for nothing).
+  if (($rr.Text -match 'WSLCONF_CHANGED') -or ($w.SystemdOn -ne $true)) {
+    Say '重新啟動 WSL 讓設定生效（其他 Linux 發行版也會一起重啟）。Restarting WSL so systemd and the default user take effect.'
+    Invoke-WslShutdown
+  } else { Say 'WSL settings unchanged; no WSL restart needed.' }
   # restart (starts systemd), enable linger, wait for the user manager
   [void](Invoke-WslUtf8 $Distro 'root' @('bash', '-c', "loginctl enable-linger $user || true") -TimeoutSec 60)
   $ready = $false

@@ -34,6 +34,12 @@ CSP = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'sel
        "font-src 'self'; connect-src 'self'; worker-src blob:; object-src 'none'; base-uri 'none'; "
        "form-action 'none'; frame-ancestors 'none'")
 ASSET_RE = re.compile(r"^assets/[A-Za-z0-9._-]+$")
+# siworld.io now serves content-hashed names (assets/wallet-bundle.<sha256>.js); compare on the base name.
+HASH_RE = re.compile(r"\.[0-9a-f]{16,64}(?=\.[A-Za-z0-9]+$)")
+
+
+def base_name(p):
+    return HASH_RE.sub("", p)
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".png": "image/png", ".ico": "image/x-icon",
          ".json": "application/json", ".wasm": "application/wasm"}
@@ -56,7 +62,7 @@ def discover(html, bundle):
     """Local asset paths referenced by the page and by its bundle (no wallet logic is read, only file names)."""
     refs = set(re.findall(r'(?:href|src)="(assets/[A-Za-z0-9._-]+)"', html))
     refs |= set(re.findall(r"['\"](assets/[A-Za-z0-9._-]+\.js)['\"]", bundle or ""))
-    return sorted(r for r in refs if ASSET_RE.match(r) and r not in SKIP)
+    return sorted(r for r in refs if ASSET_RE.match(r) and base_name(r) not in SKIP)
 
 
 def fetch_official(dest, fetch=_get, log=lambda m: None):
@@ -69,7 +75,7 @@ def fetch_official(dest, fetch=_get, log=lambda m: None):
         m_int = re.search(r'integrity="([^"]+)"', tag)
         if m_src and m_int:
             want[m_src.group(1)] = m_int.group(1)
-    bundle_path = next((p for p in want if p.endswith("wallet-bundle.js")), None)
+    bundle_path = next((p for p in want if base_name(p) == "assets/wallet-bundle.js"), None)
     if not bundle_path:
         raise ValueError("unexpected wallet page layout (no wallet-bundle.js)")
     files = {}
@@ -85,7 +91,7 @@ def fetch_official(dest, fetch=_get, log=lambda m: None):
             raise ValueError("SRI mismatch: " + p)
     # the bundle pins its own engine hash and re-checks it at runtime; verify here too
     m = re.search(r'ENGINE_INTEGRITY\s*=\s*"(sha384-[A-Za-z0-9+/=]+)"', bundle.decode("utf-8", "replace"))
-    eng = files.get("assets/wallet-engine.js")
+    eng = next((d for p, d in files.items() if base_name(p) == "assets/wallet-engine.js"), None)
     if m and eng is not None and sri(eng) != m.group(1):
         raise ValueError("SRI mismatch: assets/wallet-engine.js")
     # stylesheets may pull fonts/images via url(...)
@@ -119,7 +125,9 @@ def fetch_official(dest, fetch=_get, log=lambda m: None):
 
 
 def available(dest):
-    return os.path.isfile(os.path.join(dest, PAGE)) and os.path.isfile(os.path.join(dest, "assets", "wallet-bundle.js"))
+    adir = os.path.join(dest, "assets")
+    return os.path.isfile(os.path.join(dest, PAGE)) and os.path.isdir(adir) and any(
+        base_name("assets/" + n) == "assets/wallet-bundle.js" for n in os.listdir(adir))
 
 
 def make_handler(root, port):

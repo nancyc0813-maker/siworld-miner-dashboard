@@ -4,6 +4,7 @@
 #   SIWORLD-Setup.ps1   the same installer as plain PowerShell
 #   SIWORLD-Online.ps1  in-memory one-liner helper (SHA-256 verified)
 #   install.sh          Linux one-liner script
+#   SIWORLD-Uninstall.bat/.ps1  public uninstaller
 #   SHA256SUMS          checksums of the files
 # The dashboard source is PINNED to an exact commit (--ref, default HEAD; it must already be pushed).
 # Optional preset build: --preset-file FILE (a file containing ONLY a public sivf1 address) --autostart --profile eco
@@ -63,11 +64,16 @@ bat = ("@echo off\r\nchcp 65001 >nul\r\nsetlocal\r\ntitle SIWORLD Miner Setup\r\
 # NO BOM in the .bat: on an English (CP437) console a BOM turns line 1 into "'\ufeff@echo' is not recognized"
 # and leaves echo on. ReadAllText() still reads the UTF-8 payload correctly without a BOM.
 open(out + "/SIWORLD-Setup.bat", "w", newline="", encoding="utf-8").write(bat + ps.replace("\r\n", "\n").replace("\n", "\r\n"))
+# public uninstaller: same self-extracting .bat wrapper around windows/SIWORLD-Uninstall.ps1
+un = open("windows/SIWORLD-Uninstall.ps1", encoding="utf-8").read()
+open(out + "/SIWORLD-Uninstall.ps1", "w", newline="\r\n", encoding="utf-8-sig").write(un)
+ubat = bat.replace("SIWORLD Miner Setup", "SIWORLD Uninstall").replace("SIWORLD-Setup.ps1", "SIWORLD-Uninstall.ps1")
+open(out + "/SIWORLD-Uninstall.bat", "w", newline="", encoding="utf-8").write(ubat + un.replace("\r\n", "\n").replace("\n", "\r\n"))
 PY
 if [ -f windows/online-install.ps1 ]; then
   # ASCII, NO BOM: PS 5.1 'irm' decodes release assets as Latin-1, so a BOM breaks '| iex' (parse errors).
   python3 -c "import pathlib; t=pathlib.Path('windows/online-install.ps1').read_text(encoding='utf-8'); t.encode('ascii'); pathlib.Path('$OUT/SIWORLD-Online.ps1').write_text(t, encoding='ascii', newline='\r\n')"
 fi
-(cd "$OUT" && sha256sum SIWORLD-Setup.bat SIWORLD-Setup.ps1 install.sh SIWORLD-Online.ps1 > SHA256SUMS 2>/dev/null || sha256sum SIWORLD-Setup.bat SIWORLD-Setup.ps1 install.sh > SHA256SUMS)
+(cd "$OUT" && sha256sum SIWORLD-Setup.bat SIWORLD-Setup.ps1 install.sh SIWORLD-Online.ps1 SIWORLD-Uninstall.bat SIWORLD-Uninstall.ps1 > SHA256SUMS 2>/dev/null || sha256sum SIWORLD-Setup.bat SIWORLD-Setup.ps1 install.sh > SHA256SUMS)
 
 echo "built into $OUT (pinned ref $REF$( [ -n "$ADDR" ] && echo ', PRESET build' ))"
