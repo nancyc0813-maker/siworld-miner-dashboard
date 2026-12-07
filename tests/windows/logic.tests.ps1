@@ -15,16 +15,16 @@ Assert (-not (Test-FullAddress '')) 'empty rejected'
 Assert ((Get-LauncherName 'Ubuntu') -eq 'ubuntu.exe') 'launcher Ubuntu'
 Assert ((Get-LauncherName 'Ubuntu-24.04') -eq 'ubuntu2404.exe') 'launcher Ubuntu-24.04'
 $u16 = "U`0b`0u`0n`0t`0u`0`r`0`n`0D`0e`0b`0i`0a`0n`0"
-$list = Get-WslDistroList $u16
+$list = Get-WslDistroName $u16
 Assert ($list.Count -eq 2 -and $list[0] -eq 'Ubuntu' -and $list[1] -eq 'Debian') 'decode UTF-16 wsl -l output'
-Assert ((Get-WslDistroList "* Ubuntu`r`n") -contains 'Ubuntu') 'default-distro star stripped'
+Assert ((Get-WslDistroName "* Ubuntu`r`n") -contains 'Ubuntu') 'default-distro star stripped'
 Assert ((Get-MemoryPlan 16 8) -match 'only') 'warn <10 GiB'
 Assert ((Get-MemoryPlan 16 11) -match 'Light') 'warn <12 GiB (Light)'
 Assert ((Get-MemoryPlan 32 16) -eq '') 'no warning >=12 GiB'
 $utf16 = [Text.Encoding]::Unicode.GetBytes("Ubuntu`r`nDebian`r`n")
 $utf8 = [Text.Encoding]::UTF8.GetBytes("Ubuntu`r`nDebian`r`n")
-Assert ((Get-WslDistroList (ConvertFrom-NativeBytes $utf16)).Count -eq 2) 'decode UTF-16 bytes'
-Assert ((Get-WslDistroList (ConvertFrom-NativeBytes $utf8)).Count -eq 2) 'decode UTF-8 bytes (WSL_UTF8=1)'
+Assert ((Get-WslDistroName (ConvertFrom-NativeByteArray $utf16)).Count -eq 2) 'decode UTF-16 bytes'
+Assert ((Get-WslDistroName (ConvertFrom-NativeByteArray $utf8)).Count -eq 2) 'decode UTF-8 bytes (WSL_UTF8=1)'
 Assert ((ConvertTo-NativeArgument 'a b') -eq '"a b"') 'arg quoting'
 Assert ((ConvertTo-NativeArgument '') -eq '""') 'empty arg quoting'
 if ($IsLinux) { $r = Invoke-Native -File '/bin/echo' -ArgList @('hello world'); Assert ($r.Code -eq 0 -and $r.Text -eq 'hello world') 'Invoke-Native runs a program' ; $r = Invoke-Native -File '/bin/sh' -ArgList @('-c','echo err >&2; exit 3'); Assert ($r.Code -eq 3 -and $r.Text -match 'err') 'Invoke-Native exit code + stderr' }

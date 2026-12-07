@@ -21,6 +21,7 @@
 #   SIWDASH_CHECK=1                 dry run: run checks + show the plan, change nothing
 #   SIWDASH_NO_MINER=1              dashboard only (you already have the miner)
 #   SIWDASH_FORCE=1                 continue past the CPU/RAM warnings
+#   SIWDASH_MINER_SHA256=<hex>      optional: pin the exact miner archive hash you trust (refuse anything else)
 #   SIWDASH_PRESET_ADDRESS=sivf1... preset PUBLIC payout address (skips the wizard; never a seed/key)
 #   SIWDASH_PRESET_ADDRESS_FILE=f   same, read from a file containing only the address
 #   SIWDASH_PROFILE=eco|balanced|max   smart-throttle profile for a preset install (default eco)
@@ -103,7 +104,7 @@ if [ "${SIWDASH_NO_MINER:-0}" = "1" ]; then
   say "skipping miner download (SIWDASH_NO_MINER=1)"
 else
   say "looking up the official miner on $SITE/sivault.html"
-  PAGE="$(curl -fsSL --proto '=https' --max-time 30 "$SITE/sivault.html")" || die "cannot reach $SITE/sivault.html"
+  PAGE="$(curl -fsSL --proto '=https' --proto-redir '=https' --max-time 30 "$SITE/sivault.html")" || die "cannot reach $SITE/sivault.html"
   REL="$(printf '%s' "$PAGE" | grep -oE "downloads/siworld-miner-[A-Za-z0-9._-]*-linux-$ARCH\.tar\.gz" | sort -u | tail -1)"
   [ -n "$REL" ] || die "could not find a Linux $ARCH miner archive on the official page"
   URL="$SITE/$REL"; NAME="$(basename "$REL")"
@@ -112,10 +113,11 @@ else
     say "(check mode) would download $URL and $URL.sha256, verify, install to $MINER"
   else
     TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-    curl -fsSL --proto '=https' --max-time 600 -o "$TMP/$NAME" "$URL" || die "download failed: $URL"
-    curl -fsSL --proto '=https' --max-time 60 -o "$TMP/$NAME.sha256" "$URL.sha256" || die "cannot fetch the published checksum"
+    curl -fsSL --proto '=https' --proto-redir '=https' --max-time 600 -o "$TMP/$NAME" "$URL" || die "download failed: $URL"
+    curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 -o "$TMP/$NAME.sha256" "$URL.sha256" || die "cannot fetch the published checksum"
     WANT="$(awk '{print tolower($1)}' "$TMP/$NAME.sha256" | head -1)"
     GOT="$(sha256sum "$TMP/$NAME" | awk '{print $1}')"
+    if [ -n "${SIWDASH_MINER_SHA256:-}" ] && [ "$(printf '%s' "$SIWDASH_MINER_SHA256" | tr 'A-F' 'a-f')" != "$GOT" ]; then die "archive hash does not match the SHA-256 you pinned in SIWDASH_MINER_SHA256 (got $GOT). Refusing to install."; fi
     [ -n "$WANT" ] && [ "$WANT" = "$GOT" ] || die "SHA-256 MISMATCH for $NAME (published $WANT, got $GOT). Refusing to install."
     say "archive SHA-256 verified: $GOT"
     mkdir -p "$TMP/x" && tar xzf "$TMP/$NAME" -C "$TMP/x" --strip-components=1
@@ -155,7 +157,7 @@ else
     git -C "$APP" -c advice.detachedHead=false checkout -q FETCH_HEAD
   else
     rm -rf "$APP"; mkdir -p "$APP"; say "downloading $REPO @ $REF (HTTPS)"
-    curl -fsSL --proto '=https' "$REPO/archive/$REF.tar.gz" | tar xz --strip-components=1 -C "$APP" || die "could not download the dashboard source"
+    curl -fsSL --proto '=https' --proto-redir '=https' "$REPO/archive/$REF.tar.gz" | tar xz --strip-components=1 -C "$APP" || die "could not download the dashboard source"
   fi
   if [ ! -f "$CONF" ]; then
     (cd "$APP" && python3 -m siwdash --init-config >/dev/null)
@@ -226,6 +228,7 @@ UNIT
     if command -v loginctl >/dev/null; then loginctl enable-linger "$USER" 2>/dev/null || warn "could not enable linger; services stop when you log out (run: sudo loginctl enable-linger $USER)"; fi
   else
     say "no systemd: start the dashboard manually: cd $APP && python3 -m siwdash"
+    if [ -n "$PRESET" ] && [ "${SIWDASH_AUTOSTART:-0}" = "1" ]; then warn "autostart needs systemd --user; the miner was NOT started. Start it yourself: $MINER start --background"; fi
   fi
 
   OKH=0

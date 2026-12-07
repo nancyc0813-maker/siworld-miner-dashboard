@@ -29,7 +29,6 @@ param(
   [switch]$Force,
   [switch]$NoOpen,
   [switch]$Resume,
-  [string]$Stage = '',
   [string]$PresetAddress = '',
   [Alias('Profile')][ValidateSet('eco', 'balanced', 'max')][string]$ThrottleProfile = 'eco',
   [switch]$AutoStart,
@@ -74,7 +73,7 @@ function ConvertFrom-WslText([string]$s) {
   return ($s -replace "`0", '' -replace "`r", '').Trim()
 }
 
-function Get-WslDistroList([string]$raw) {
+function Get-WslDistroName([string]$raw) {
   $t = ConvertFrom-WslText $raw
   if (-not $t) { return @() }
   return @($t -split "`n" | ForEach-Object { $_.Trim().TrimStart('*').Trim() } | Where-Object { $_ })
@@ -98,7 +97,7 @@ function ConvertTo-NativeArgument([string]$a) {
   return '"' + ($a -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
 }
 
-function ConvertFrom-NativeBytes([byte[]]$b) {
+function ConvertFrom-NativeByteArray([byte[]]$b) {
   # wsl.exe prints UTF-16LE (older builds) or UTF-8 (WSL_UTF8=1 / newer builds): detect by NUL bytes.
   if ($null -eq $b -or $b.Length -eq 0) { return '' }
   if ([Array]::IndexOf($b, [byte]0) -ge 0) { return ConvertFrom-WslText ([Text.Encoding]::Unicode.GetString($b)) }
@@ -106,7 +105,7 @@ function ConvertFrom-NativeBytes([byte[]]$b) {
 }
 
 function Invoke-Native {
-  # Runs a program, returns @{Code; Text} (stdout+stderr as text; bytes decoded by ConvertFrom-NativeBytes).
+  # Runs a program, returns @{Code; Text} (stdout+stderr as text; bytes decoded by ConvertFrom-NativeByteArray).
   param([string]$File, [string[]]$ArgList)
   $psi = New-Object Diagnostics.ProcessStartInfo
   $psi.FileName = $File
@@ -122,8 +121,8 @@ function Invoke-Native {
   $p.StandardOutput.BaseStream.CopyTo($outMs)
   $errTask.Wait()
   $p.WaitForExit()
-  $text = (ConvertFrom-NativeBytes $outMs.ToArray())
-  $err = (ConvertFrom-NativeBytes $errMs.ToArray())
+  $text = (ConvertFrom-NativeByteArray $outMs.ToArray())
+  $err = (ConvertFrom-NativeByteArray $errMs.ToArray())
   if ($err) { $text = ($text + "`n" + $err).Trim() }
   return @{ Code = $p.ExitCode; Text = $text }
 }
@@ -180,7 +179,7 @@ function Get-WslState([string]$distroName) {
   $st = Invoke-Wsl @('--status')
   $l = Invoke-Wsl @('-l', '-q')
   if ($st.Code -eq 0 -or $l.Code -eq 0) { $s.WslWorks = $true }
-  if ($l.Code -eq 0) { $s.Distros = @(Get-WslDistroList $l.Text); $s.DistroPresent = $s.Distros -contains $distroName }
+  if ($l.Code -eq 0) { $s.Distros = @(Get-WslDistroName $l.Text); $s.DistroPresent = $s.Distros -contains $distroName }
   if ($s.DistroPresent) {
     $u = Invoke-WslUtf8 $distroName '' @('id', '-un')
     if ($u.Code -eq 0) { $s.User = $u.Text }
@@ -226,23 +225,17 @@ function Register-Resume {
   Say 'registered a one-time RunOnce entry: setup will continue after you sign in again'
 }
 
-function Enable-WslFeature {
-  # Stage run as administrator: ONLY enables WSL2, installs no distro.
-  $r = Invoke-Wsl @('--install', '--no-distribution')
-  Write-Host $r.Text
-  $needReboot = ($r.Text -match 'restart|reboot') -or ($r.Code -eq 3010)
-  $marker = Join-Path $env:TEMP 'siworld-wsl-stage.txt'
-  Set-Content -Path $marker -Value $(if ($needReboot) { 'reboot' } else { 'ok' })
-  if ($r.Code -ne 0 -and $r.Code -ne 3010 -and -not $needReboot) { Set-Content -Path $marker -Value "fail:$($r.Code)" }
-}
-
 function Invoke-AdminStage {
-  if (Test-Admin) { Enable-WslFeature; return }
-  Say 'a Windows administrator prompt (UAC) will appear: it is only used to enable the WSL2 feature'
-  $marker = Join-Path $env:TEMP 'siworld-wsl-stage.txt'
-  Remove-Item -Force -ErrorAction SilentlyContinue $marker
-  $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Stage', 'EnableWsl')
-  Start-Process -FilePath 'powershell.exe' -ArgumentList $a -Verb RunAs -Wait
+  # The ONLY elevated action: enable the WSL2 feature. The elevated process runs a fixed inline command
+  # (never a user-writable script file), so nothing can be swapped between the UAC prompt and execution.
+  $cmd = 'wsl.exe --install --no-distribution; exit $LASTEXITCODE'
+  if (Test-Admin) {
+    & wsl.exe --install --no-distribution | Out-Host
+    return $LASTEXITCODE
+  }
+  Say 'a Windows administrator prompt (UAC) will appear: it is only used to run "wsl --install --no-distribution"'
+  $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList @('-NoProfile', '-Command', $cmd) -Verb RunAs -Wait -PassThru
+  return $p.ExitCode
 }
 
 function Show-Plan($f, $w, [string]$preset) {
@@ -290,7 +283,6 @@ function Invoke-Uninstall {
 }
 
 function Main {
-  if ($Stage -eq 'EnableWsl') { Enable-WslFeature; return }
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   if ($Uninstall) { Invoke-Uninstall; return }
 
@@ -326,24 +318,22 @@ function Main {
 
   # ---- WSL2 feature (admin only here) ----
   if (-not $w.WslWorks) {
-    Invoke-AdminStage
-    $marker = Join-Path $env:TEMP 'siworld-wsl-stage.txt'
-    $res = if (Test-Path $marker) { (Get-Content $marker -Raw).Trim() } else { 'unknown' }
-    if ($res -like 'fail:*') { Fail "enabling WSL failed ($res). Try running 'wsl --install --no-distribution' in an administrator PowerShell." }
-    if ($res -eq 'reboot' -or $res -eq 'unknown') {
+    $code = Invoke-AdminStage
+    $w = Get-WslState $Distro
+    if (-not $w.WslWorks) {
+      if ($code -ne 0 -and $code -ne 3010 -and $null -ne $code) { Warn "'wsl --install --no-distribution' returned $code." }
+      # WSL2 is not usable yet: on a fresh machine Windows needs a restart to finish enabling the feature
       Register-Resume
       Say 'Windows must restart to finish enabling WSL2.'
       if (Confirm-Step 'Restart now? (save your work first)') { Restart-Computer -Force } else { Say 'please restart Windows yourself; setup resumes when you sign in.' }
       return
     }
-    $w = Get-WslState $Distro
-    if (-not $w.WslWorks) { Register-Resume; Fail 'WSL is not ready yet; restart Windows, setup will resume.' }
   }
 
   # optional .wslconfig (only if none exists and nothing is running)
   if (-not $f.WslConfigExists -and $f.RamGiB -ge 13) {
     $running = Invoke-Wsl @('-l', '--running', '-q')
-    if (-not (Get-WslDistroList $running.Text) -or $running.Code -ne 0) {
+    if (-not (Get-WslDistroName $running.Text) -or $running.Code -ne 0) {
       $gib = [math]::Min([math]::Floor($f.RamGiB - 3), 14)
       Set-Content -Path $f.WslConfig -Value "[wsl2]`r`nmemory=${gib}GB`r`n" -Encoding ASCII
       Say "created $($f.WslConfig): WSL memory limit ${gib} GiB"
