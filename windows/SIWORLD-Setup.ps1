@@ -248,9 +248,18 @@ function Test-TcpPortFree([int]$portNum) {
   } catch { return $false }
 }
 
+function Test-SiworldDashboardUp([int]$portNum) {
+  try {
+    $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 ("http://127.0.0.1:{0}/healthz" -f $portNum)
+    return ($r.StatusCode -eq 200 -and $r.Content -match '"ok"\s*:\s*true')
+  } catch { return $false }
+}
+
 function Resolve-DashboardPort([int]$preferred) {
   if ($preferred -lt 1) { $preferred = 8787 }
   if (Test-TcpPortFree $preferred) { return $preferred }
+  # Re-run: the port is busy because OUR dashboard is already serving it. Keep it.
+  if (Test-SiworldDashboardUp $preferred) { Say "the SIWORLD dashboard is already running on port $preferred; keeping it"; return $preferred }
   for ($p = 8788; $p -le 8799; $p++) {
     if ($p -ne $preferred -and (Test-TcpPortFree $p)) {
       Warn "port $preferred is already in use; the dashboard will use http://127.0.0.1:$p/ instead"
@@ -849,6 +858,9 @@ echo "$U"
   $ErrorActionPreference = 'Stop'
   if ($linuxCode -ne 0) { Fail 'the Linux installer reported an error (see above). If you saw a SHA-256 mismatch, the download is not the official miner — nothing was installed. Network errors can be fixed by re-running this installer. Log: ' + $script:LogPath }
   Remove-Item -Force -ErrorAction SilentlyContinue $inst, $rsPath
+  # install.sh keeps an existing config (and its port) on re-runs: use the port it really listens on.
+  $pc = Invoke-WslUtf8 $Distro $user @('python3', '-c', 'import json,os;print(json.load(open(os.path.expanduser("~/.config/siworld-dashboard/config.json"))).get("port",8787))') -TimeoutSec 60
+  if ($pc.Code -eq 0 -and $pc.Text -match '^\d+$' -and [int]$pc.Text -ne $Port) { Say "the dashboard is configured for port $($pc.Text); shortcuts will use it"; $Port = [int]$pc.Text }
 
   # ---- Windows side: keepalive + app shortcuts ----
   Register-Keepalive $Distro $user
