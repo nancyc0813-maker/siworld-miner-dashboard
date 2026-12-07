@@ -4,12 +4,56 @@
 
 ![dashboard](docs/screenshots/desktop.png)
 
-| 智慧讓位 Smart throttle | 手機 Mobile | English |
+| 挖到區塊特效 Block found | 即時區塊鏈 + 智慧讓位 Live chain + throttle | 網路地圖 Network map |
 |---|---|---|
-| ![throttle](docs/screenshots/throttle.png) | ![mobile](docs/screenshots/mobile.png) | ![english](docs/screenshots/english.png) |
-| ![charts](docs/screenshots/charts.png) | ![alerts](docs/screenshots/alerts.png) | ![logs](docs/screenshots/logs.png) |
+| ![block found](docs/screenshots/block-found.png) | ![chain](docs/screenshots/chain-throttle.png) | ![network](docs/screenshots/network.png) |
+
+| 手機 Mobile | English | 設定精靈 Setup wizard | 終端機風格日誌 Terminal log |
+|---|---|---|---|
+| ![mobile](docs/screenshots/mobile.png) | ![english](docs/screenshots/english.png) | ![wizard](docs/screenshots/wizard.png) | ![logs](docs/screenshots/logs.png) |
 
 <sub>截圖為內建示範模式（模擬資料）。Screenshots use the built-in demo mode (simulated data).</sub>
+
+## 🚀 快速開始（一鍵安裝）
+
+**Windows 10 / 11**（需要 AVX2 CPU、建議 ≥ 16 GB 記憶體）：
+
+1. 下載 [`SIWORLD-Setup.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Setup.bat)（與 [`SHA256SUMS`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS)），對照雜湊：`certutil -hashfile SIWORLD-Setup.bat SHA256`。
+2. 雙擊執行。可先試跑（只檢查、不更動任何東西）：`SIWORLD-Setup.bat -Check`。
+3. 它會：檢查電腦 → 啟用 WSL2（**只有這一步需要系統管理員權限**，可能需要重新開機，開機登入後會自動繼續）→ 安裝 Ubuntu → 在 Ubuntu 內從 **siworld.io 官方網站** 下載礦工並驗證官方公布的 **SHA-256（不符就中止）** → 安裝儀表板與服務 → 桌面捷徑 + 登入時保持 WSL 運作 → 開啟 <http://127.0.0.1:8787/>。
+4. 第一次開啟會出現**設定精靈**：貼上**你自己的** `sivf1…` 收款地址（或按「建立錢包」在本機離線建立）→ 選擇方案（預設 **ECO**）→ 按「開始挖礦」。
+
+> ⚠️ **SmartScreen「Windows 已保護您的電腦 / 不明的發行者」**：安裝程式**沒有程式碼簽章**（開源專案，沒有付費憑證）。請先核對上面的 SHA-256，再按「其他資訊 → 仍要執行」。你也可以先打開 `SIWORLD-Setup.bat` 用記事本閱讀，內容就是公開的 PowerShell 指令稿（原始碼在 [`windows/SIWORLD-Setup.ps1`](windows/SIWORLD-Setup.ps1)）。
+
+**Linux**（一行指令，不需要 root；固定版本的發行檔）：
+
+```bash
+curl -fsSL https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/install.sh | bash
+```
+想先驗證：`curl -fsSLO https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/install.sh -O https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS && bash install.sh`。
+
+**安裝程式會變更什麼**：Windows 端——啟用 WSL2 功能（需管理員，一次）、在 `%LOCALAPPDATA%\SiworldDashboard` 放置捷徑檔、桌面捷徑、啟動資料夾的「SIWORLD WSL keepalive」捷徑，（若你**沒有** `.wslconfig`）建立一個設定記憶體上限的 `.wslconfig`。Linux/WSL 端——`~/.local/bin/siworld-miner`、`~/.local/share/siworld-dashboard/`、`~/.config/siworld-dashboard/`、兩個 `systemd --user` 服務。**不會**：關閉或修改防火牆 / Defender / UAC、加入防毒排除、開放對外連接埠、上傳任何資料、讀取或建立你的錢包（儀表板只聽 `127.0.0.1`）。
+
+**移除**：Windows：`SIWORLD-Setup.bat -Uninstall`（再加 `-RemoveMiner` 一併移除礦工程式；礦工資料與錢包檔永遠不會被刪）。Linux：`bash ~/.local/share/siworld-dashboard/app/scripts/uninstall.sh`。
+
+### 🤖 讓你的 AI 幫你安裝
+
+把下面整段貼給你的 AI 助理（Claude / ChatGPT / Cursor / Codex…），它會照 [`AGENTS.md`](AGENTS.md) 的固定步驟安裝：
+
+```text
+請幫我安裝 SIWORLD 礦工儀表板：https://github.com/nancyc0813-maker/siworld-miner-dashboard
+先完整閱讀 repo 根目錄的 AGENTS.md 並逐字照做。重點：只能用官方來源並驗證 SHA-256（不符就中止）；
+需要系統管理員權限、重新開機或安裝系統套件前一定要先問我；不要關閉防火牆 / Defender / UAC；
+絕對不要讀取、顯示或處理我的錢包檔、助記詞、私鑰或密碼；只向我要「公開的 sivf1 收款地址」，
+如果我還沒有錢包，請我自己在儀表板的設定精靈按「建立錢包」並自行完成，你不要查看。預設使用 ECO 方案。
+完成後告訴我儀表板網址與健康檢查結果。
+```
+
+### 🔐 本機建立錢包（選用）
+
+設定精靈提供「建立錢包」：它在你自己的電腦上，以另一個**只聽 127.0.0.1:8788** 的獨立來源，離線執行 **SIWORLD 官方網頁錢包（GPL-3.0，未修改；檔案在安裝時從 siworld.io 下載並以 SRI 雜湊驗證，不放在本 repo）**，CSP 禁止任何對外連線。助記詞只顯示一次、要你抄下並重新輸入 3 個單字確認；官方錢包會要求設定密碼並可匯出加密的 `.siwallet` 備份檔。儀表板與礦工**只拿到公開地址**。助記詞與密碼絕不會出現在終端機、日誌或 repo；**AI 代理被明確禁止讀取或輸出助記詞與錢包檔**（見 `AGENTS.md`）。離線時官方錢包會顯示「Balance setup did not finish」，這是正常的（餘額需要連線）。
+
+---
 
 一個在你自己電腦上執行的 **SIWORLD（SIP）CPU 礦工儀表板 + 控制台 + 智慧讓位**。
 只用 Python 標準函式庫，沒有任何第三方套件、沒有 CDN、資料不離開你的電腦（唯一的對外連線是可關閉的官方公開網路統計 `siworld.io/chain/testnet/v1/*`，以及你自己設定的 Telegram）。
@@ -79,7 +123,8 @@ powershell -ExecutionPolicy Bypass -File \\wsl$\Ubuntu\home\<你的使用者>\.l
 
 ## 隱私與安全
 
-- **不連接任何錢包**：沒有錢包連線、沒有私鑰 / 助記詞 / 密碼處理、沒有轉帳或簽名功能。
+- **儀表板本身不連接任何錢包**：沒有錢包連線、沒有私鑰 / 助記詞 / 密碼處理、沒有轉帳或簽名功能。（選用的「建立錢包」是**未修改的官方網頁錢包**，跑在獨立的 `127.0.0.1:8788` 來源、CSP 禁止對外連線；儀表板只收到公開地址。）
+- **AI 代理禁止讀取或輸出助記詞、密碼與錢包檔**（`AGENTS.md`）。安裝程式不啟用任何遙測、不關防火牆 / Defender / UAC、不加防毒排除、不開對外連接埠，下載一律 HTTPS + SHA-256 / SRI 驗證，沒有會執行未驗證程式碼的自動更新。
 - 只顯示礦工自己回報的**公開收款地址**（`status` 的短地址；或你明確設定的 `address_file`，且內容必須只是一個公開地址）。
 - 從礦工資料夾只讀取 `miner.log`、`session.json`、`node/service-status.json`、`node/native-block-events-*.jsonl`，**絕不開啟** `*.secret`、錢包或任何其他檔案。
 - 只執行白名單指令（`siworld-miner status/--version/config verify-network/config threads/config randomx-mode`、`systemctl --user start/stop/restart/reset-failed/show/set-property`、`journalctl --user`），參數經驗證，不經 shell。
@@ -99,6 +144,47 @@ python3 -m siwdash --demo --port 8799
 <a id="english"></a>
 # English
 
+## 🚀 Quick start (one click)
+
+**Windows 10 / 11** (AVX2 CPU; ≥ 16 GB RAM recommended):
+
+1. Download [`SIWORLD-Setup.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Setup.bat) and [`SHA256SUMS`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS); compare with `certutil -hashfile SIWORLD-Setup.bat SHA256`.
+2. Double-click it. To rehearse first (checks only, changes nothing): `SIWORLD-Setup.bat -Check`.
+3. It: checks your PC → enables WSL2 (**the only step needing administrator rights**; a restart may be required and setup resumes after you sign in) → installs Ubuntu → inside Ubuntu downloads the miner from the **official siworld.io site** and verifies the published **SHA-256 (aborts on mismatch)** → installs the dashboard + services → desktop shortcut + a logon keep-alive for WSL → opens <http://127.0.0.1:8787/>.
+4. The first run shows a **setup wizard**: paste **your own** `sivf1…` receiving address (or press “Create wallet” to make one offline on your machine) → pick a profile (default **ECO**) → Start.
+
+> ⚠️ **SmartScreen “Windows protected your PC / unknown publisher”**: the installer is **unsigned** (open-source project, no paid certificate). Verify the SHA-256 above, then choose “More info → Run anyway”. You can also open `SIWORLD-Setup.bat` in Notepad: it is plain, readable PowerShell (source: [`windows/SIWORLD-Setup.ps1`](windows/SIWORLD-Setup.ps1)).
+
+**Linux** (one line, no root, pinned release build):
+
+```bash
+curl -fsSL https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/install.sh | bash
+```
+To verify first: `curl -fsSLO https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/install.sh -O https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS && bash install.sh`.
+
+**What the installer changes** — Windows: enables the WSL2 feature (admin, once), files under `%LOCALAPPDATA%\SiworldDashboard`, a desktop shortcut, a Startup-folder shortcut “SIWORLD WSL keepalive”, and (only if you have **no** `.wslconfig`) a `.wslconfig` that sets WSL's memory limit. Linux/WSL: `~/.local/bin/siworld-miner`, `~/.local/share/siworld-dashboard/`, `~/.config/siworld-dashboard/`, two `systemd --user` services. It does **not**: touch the firewall / Defender / UAC, add antivirus exclusions, open inbound ports, upload anything, or read/create your wallet (the dashboard listens on `127.0.0.1` only).
+
+**Uninstall** — Windows: `SIWORLD-Setup.bat -Uninstall` (add `-RemoveMiner` to also remove the miner program; miner data and wallet files are never deleted). Linux: `bash ~/.local/share/siworld-dashboard/app/scripts/uninstall.sh`.
+
+### 🤖 Let your AI install it
+
+Paste this to your AI assistant (Claude / ChatGPT / Cursor / Codex …); it follows the fixed steps in [`AGENTS.md`](AGENTS.md):
+
+```text
+Please install the SIWORLD miner dashboard: https://github.com/nancyc0813-maker/siworld-miner-dashboard
+First read AGENTS.md at the repo root completely and follow it literally. Key points: official sources only and verify
+every SHA-256 (abort on mismatch); ask me before anything that needs admin/root, a reboot or system packages; never disable
+the firewall / Defender / UAC; NEVER read, show or handle my wallet files, recovery words, private keys or passwords; only ask
+me for my PUBLIC sivf1 receiving address — if I have no wallet yet, have me press “Create wallet” in the dashboard setup wizard
+and complete it myself while you do not look. Use the ECO profile. When done, tell me the dashboard URL and the health-check result.
+```
+
+### 🔐 Create a wallet locally (optional)
+
+The setup wizard offers “Create wallet”. It runs the **official SIWORLD web wallet (GPL-3.0, unmodified; files are downloaded from siworld.io at install time and verified with SRI hashes — not vendored in this MIT repo)** fully offline on your machine, on a separate origin that listens on **127.0.0.1:8788 only**, under a CSP that blocks all outbound requests. The recovery words are shown once on screen (write them down, then re-enter 3 words to confirm); the official wallet asks for a password and can export an encrypted `.siwallet` backup. The dashboard and miner only ever receive the **public address**. Seed and password never reach a terminal, a log or this repo, and **AI agents are explicitly forbidden from reading or printing the seed or wallet files** (see `AGENTS.md`). Offline, the official wallet shows “Balance setup did not finish”; that is expected (balances need a network).
+
+---
+
 A local **dashboard + control panel + smart auto-throttle** for the SIWORLD (SIP) CPU miner. Python standard library only, no third-party packages, no CDNs; nothing leaves your machine except the optional official public stats (`siworld.io/chain/testnet/v1/*`) and Telegram if you enable it.
 
 > Community tool, not affiliated with SIWORLD. SIWORLD is a **public testnet**; numbers and rules may change.
@@ -115,6 +201,6 @@ Open <http://127.0.0.1:8787/>. A `systemd --user` service `siworld-dashboard.ser
 
 **Configuration** lives in `~/.config/siworld-dashboard/config.json` (mode 600; see [`config.example.json`](config.example.json)). Every path, the service name and the port are configurable. Throttle defaults to **ECO** (miner capped so the whole machine stays ≤ ~55%, pause when other apps use ≥ 40% CPU, GPU ≥ 50%, free RAM < 2 GiB or temperatures exceed limits). Changes are applied with `systemctl --user set-property --runtime … CPUQuota=` (no miner restart), with hysteresis (down within 15 s, up at most every 90 s, 60 s stable before resuming). It never starts a miner you stopped yourself. Note: inside WSL2 `nice` only affects Linux processes; the CPU quota is what actually yields to Windows apps.
 
-**Privacy & security** — never connects to a wallet; no key, seed-phrase or password handling; no transfer or signing features. Only the miner's public payout address is displayed. Only `miner.log`, `session.json`, `node/service-status.json` and `node/native-block-events-*.jsonl` are read from the miner home (never `*.secret` or wallet files). Only whitelisted, validated argv commands are executed (no shell). Binds to 127.0.0.1 by default with Host-header checks, CSRF tokens and a strict CSP; LAN access is opt-in with a random token. Telegram tokens stay in the local config file and are never sent back to the browser. This repository contains no personal addresses, IPs, usernames or machine paths; test fixtures are anonymised.
+**Privacy & security** — the dashboard itself never connects to a wallet; no key, seed-phrase or password handling; no transfer or signing features (the optional “Create wallet” is the unmodified official web wallet on its own `127.0.0.1:8788` origin under a no-network CSP; the dashboard only receives the public address). AI agents are forbidden from reading or printing seeds, passwords or wallet files (`AGENTS.md`). The installers use HTTPS + SHA-256/SRI verification only, enable no telemetry, never touch the firewall / Defender / UAC, add no antivirus exclusions, open no inbound ports, and have no auto-update that runs unverified code. Only the miner's public payout address is displayed. Only `miner.log`, `session.json`, `node/service-status.json` and `node/native-block-events-*.jsonl` are read from the miner home (never `*.secret` or wallet files). Only whitelisted, validated argv commands are executed (no shell). Binds to 127.0.0.1 by default with Host-header checks, CSRF tokens and a strict CSP; LAN access is opt-in with a random token. Telegram tokens stay in the local config file and are never sent back to the browser. This repository contains no personal addresses, IPs, usernames or machine paths; test fixtures are anonymised.
 
 License: MIT.

@@ -8,8 +8,13 @@
 <title>SIWORLD Miner Dashboard</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/fx.css">
 </head>
 <body>
+<div id="bootfx" class="bootfx" hidden aria-hidden="true">
+  <div class="bf-box"><img src="/icon.svg" alt="" class="bf-logo"><div class="bf-title">SIWORLD <span class="accent">MINER</span></div><div class="bl-list"></div><div class="bf-bar"><i></i></div></div>
+</div>
+<div id="burst" class="burst" hidden role="status"><div class="rays"></div><div class="b-box"><div class="b-t"></div><div class="b-h mono"></div><div class="b-s"></div></div></div>
 <canvas id="bg" aria-hidden="true"></canvas>
 <canvas id="confetti" aria-hidden="true"></canvas>
 
@@ -23,6 +28,7 @@
   </div>
   <nav class="nav" id="nav">
     <a href="#overview" data-i18n="nav_overview">總覽</a>
+    <a href="#chainCard" data-i18n="nav_chain">區塊鏈</a>
     <a href="#throttle" data-i18n="nav_throttle">讓位</a>
     <a href="#charts" data-i18n="nav_charts">圖表</a>
     <a href="#control" data-i18n="nav_control">控制</a>
@@ -34,6 +40,8 @@
     <span id="demoBadge" class="badge demo" hidden>DEMO</span>
     <span id="statePill" class="pill"><i class="dot"></i><b id="stateText">…</b></span>
     <span id="live" class="live" title="SSE"><i></i><span id="liveText">LIVE</span></span>
+    <button class="icon-btn" id="setupBtn" hidden data-i18n-title="setup_btn" aria-label="setup">⚙</button>
+    <button class="icon-btn fxbtn" id="fxBtn" aria-label="effects"><span>✦</span></button>
     <button class="icon-btn" id="soundBtn" title="Sound" aria-label="sound">🔈</button>
     <button class="icon-btn" id="alertsBtn" aria-label="alerts" data-i18n-title="alerts_title">🔔</button>
     <button class="lang" id="langBtn" aria-label="language">EN</button>
@@ -110,6 +118,14 @@
     </article>
   </section>
 
+  <!-- ===== Live chain ===== -->
+  <section id="chainSec" class="grid one">
+    <article class="card chain" id="chainCard">
+      <header><h2 data-i18n="chain_live">區塊鏈即時</h2><div class="row-between" style="gap:10px"><span class="hint" id="chainSrc"></span><span class="tag" id="chainTag">—</span></div></header>
+      <div class="chain-viz" id="chainViz"></div>
+      <div class="legend chain-legend"><span><i style="background:#22e5ff"></i><b data-i18n="lg_voyager">Voyager</b></span><span><i style="background:#ffd84d"></i><b data-i18n="lg_holder">Holder</b></span><span><i class="mine-sw"></i><b data-i18n="lg_mine">我挖到的</b></span><span><i style="background:#3dff9e"></i><b data-i18n="lg_local">本機節點高度</b></span></div>
+    </article>
+  </section>
 
   <!-- ===== Smart throttle ===== -->
   <section id="throttle" class="grid one">
@@ -132,6 +148,8 @@
         </div>
         <div class="th-metrics" id="thMetrics"></div>
         <div class="th-chart">
+          <div class="cc-head"><span data-i18n="core_grid">礦工環境核心（WSL）</span><b class="mono" id="ccAvg"></b></div>
+          <div class="cc-grid" id="thCores"></div>
           <div class="chart" id="thChart"></div>
           <div class="legend" id="thLegend"></div>
           <ol class="th-hist" id="thHist"></ol>
@@ -266,13 +284,18 @@
           <button class="btn small" id="followBtn" data-i18n="follow">跟隨</button>
           <button class="btn small ghost" id="dlBtn">⤓</button>
         </div></header>
-      <div class="logview mono" id="logview" tabindex="0"></div>
+      <div class="term-wrap"><div class="term-bar"><i></i><i></i><i></i><span class="mono">siworld@miner:~$ tail -f</span></div><div class="logview mono term" id="logview" tabindex="0"></div></div>
       <div class="row-between small"><span id="logCount"></span><span class="hint" data-i18n="log_hint">miner.log 沒有時間戳，顯示為觀察到的時間</span></div>
     </article>
   </section>
 
   <!-- ===== Network & integrity ===== -->
   <section id="network" class="grid three">
+    <article class="card wide-all" id="mapCard">
+      <header><h2 data-i18n="net_map">網路地圖</h2><span class="hint" id="mapHint"></span></header>
+      <div class="map-wrap"><canvas id="netMap"></canvas></div>
+      <div class="legend"><span><i style="background:#22e5ff"></i><b data-i18n="lg_peer">節點（已同步）</b></span><span><i style="background:#ffd84d"></i><b data-i18n="lg_boot">引導節點（僅負責介紹對等節點）</b></span><span><i style="background:#ff4d6a"></i><b data-i18n="lg_off">離線</b></span></div>
+    </article>
     <article class="card">
       <header><h2 data-i18n="peers_title">節點與網狀網路</h2></header>
       <div class="kv2">
@@ -349,6 +372,8 @@
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <script src="/i18n.js"></script>
 <script src="/charts.js"></script>
+<script src="/fx.js"></script>
 <script src="/app.js"></script>
+<script src="/wizard.js"></script>
 </body>
 </html>

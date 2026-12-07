@@ -23,6 +23,25 @@ SERVICE_PROPS = ("ActiveState,SubState,Result,MainPID,NRestarts,UnitFileState,Lo
 ALLOWED_SERVICE_ACTIONS = ("start", "stop", "restart", "reset-failed")
 ALLOWED_RX = ("auto", "fast", "light")
 ADDRESS_RE = re.compile(r"^(sivf1[0-9a-z]{20,4000}|si1p[0-9a-z]{20,200})$")
+# Full receiving address as issued by the official wallet: "sivf1" + 2037 lowercase base32 chars (2042 total).
+# The miner itself performs the final checksum/network validation when the address is saved.
+FULL_ADDRESS_RE = re.compile(r"^sivf1[a-z2-7]{2037}$")
+
+
+def validate_address(addr):
+    """Return (ok, reason_code). Pure format check; never touches the network or any file."""
+    a = (addr or "").strip()
+    if not a:
+        return False, "empty"
+    if a != a.lower() or re.search(r"\s", a):
+        return False, "chars"
+    if not a.startswith("sivf1"):
+        return False, "prefix"
+    if len(a) != 2042:
+        return False, "length"
+    if not FULL_ADDRESS_RE.match(a):
+        return False, "chars"
+    return True, "ok"
 
 
 def run(argv, timeout=15, env=None):
@@ -240,7 +259,7 @@ class RealMiner:
             return False, "unknown action"
         return self._start_job(action, value, steps)
 
-    def _config_steps(self, args):
+    def _config_steps(self, args, label=None):
         state = {"was_active": False}
 
         def stop():
@@ -262,7 +281,24 @@ class RealMiner:
             if state["was_active"]:
                 return self._systemctl("start")
             return 0, "service was not running; left stopped", ""
-        return [("stop miner", stop), ("siworld-miner " + " ".join(args), apply), ("start miner", start)]
+        return [("stop miner", stop), (label or "siworld-miner " + " ".join(args), apply), ("start miner", start)]
+
+    def setup_address(self, address, configured, start):
+        """First-run wizard: save the PUBLIC payout address (config init / config address). Never starts unless asked."""
+        ok, why = validate_address(address)
+        if not ok:
+            return False, "invalid address (%s)" % why
+        if not os.path.exists(self.cfg.miner_bin):
+            return False, "miner not installed"
+        svc = self.service() or {}
+        if svc.get("load_state") not in ("loaded",):
+            return False, "miner service is not installed (re-run the installer)"
+        args = ["config", "address", address] if configured else ["config", "init", address, "--reward-mode", "voyager"]
+        steps = self._config_steps(args, label="siworld-miner config %s <your address>" % ("address" if configured else "init"))
+        steps = steps[:2]
+        if start:
+            steps.append(("start miner", lambda: self._systemctl("start")))
+        return self._start_job("setup", "address", steps)
 
     def _start_job(self, action, value, steps):
         with self.job_lock:

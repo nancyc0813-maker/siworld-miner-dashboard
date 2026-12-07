@@ -10,6 +10,8 @@ from . import __version__, economics, parsers
 from .alerts import Alerts, is_wsl
 from .throttle import Throttle
 from .winmetrics import MachineMetrics
+from . import wallet as wallet_mod
+from .miner import validate_address
 
 UA = "siworld-miner-dashboard/%s (+https://github.com/nancyc0813-maker/siworld-miner-dashboard)" % __version__
 
@@ -49,6 +51,8 @@ class Collector:
         self.throttle.pid_fn = lambda: self._pid
         self.throttle.dry = miner.demo
         self._pid = None
+        self.wallet = wallet_mod.WalletServer(cfg, os.path.join(cfg.data_dir, "official-wallet"))
+        self.wallet_lock = threading.Lock()
         self.stop_evt = threading.Event()
         self.started = time.time()
         self.first = True
@@ -121,6 +125,11 @@ class Collector:
                     self.public["error"] = "%s: %s" % (type(e).__name__, str(e)[:160])
                 self.broadcast("chain", self.public_view())
             self.stop_evt.wait(max(20, int(pc.get("interval_seconds", 60))))
+
+    def demo_refresh(self):
+        stats, blocks = self.miner.demo_public_stats()
+        self.public = {"stats": stats, "blocks": blocks, "error": None, "fetched": time.time()}
+        self.broadcast("chain", self.public_view())
 
     def public_view(self):
         p = dict(self.public)
@@ -250,8 +259,52 @@ class Collector:
             "network_tip": tip, "sip_per_block": round(vb["available"] / economics.ATOMS, 4),
             "static": self.static,
             "throttle": self.throttle.view(),
+            "setup": self.setup_view(st, svc),
         }
         return snap
+
+    # ---------- first-run setup (public payout address only) ----------
+    def setup_view(self, st, svc):
+        phase = (st or {}).get("phase")
+        installed = self.miner.demo or os.path.exists(self.cfg.miner_bin)
+        return {"miner_installed": installed, "configured": bool(st) and phase != "unconfigured",
+                "needs_setup": bool(installed and st and phase == "unconfigured"),
+                "service_installed": bool(self.miner.demo or (svc or {}).get("load_state") == "loaded"),
+                "wallet": self.wallet.state(), "done": bool(self.cfg.get("setup_done"))}
+
+    def setup_apply(self, address, profile, start):
+        ok, why = validate_address(address)
+        if not ok:
+            return False, "invalid address (%s)" % why
+        st = (self.snapshot.get("status") or {})
+        configured = bool(st) and st.get("phase") != "unconfigured"
+        ok, msg = self.miner.setup_address(address, configured, bool(start))
+        if not ok:
+            return False, msg
+        tc = self.cfg["throttle"]
+        if profile in ("max", "balanced", "eco"):
+            tc["profile"] = profile
+        tc["enabled"] = True
+        self.cfg.data["setup_done"] = True
+        self.cfg.save()
+        if start:
+            self.intentional_until = 0
+        self.broadcast("event", self.store.add_event("control", "info", {"action": "setup", "value": "address %s…%s" % (address[:8], address[-4:])}))
+        return True, msg
+
+    def wallet_open(self):
+        """Fetch (once) + serve the OFFICIAL web wallet on a separate loopback port. No keys are touched here."""
+        with self.wallet_lock:
+            if not wallet_mod.available(self.wallet.root):
+                if self.miner.demo:
+                    return False, "demo mode: the official wallet is not downloaded", self.wallet.state()
+                try:
+                    wallet_mod.fetch_official(self.wallet.root)
+                except Exception as e:  # noqa: BLE001
+                    return False, "download failed: %s" % e, self.wallet.state()
+            if not self.wallet.ensure():
+                return False, "could not start the local wallet server (port %s busy?)" % self.wallet.port, self.wallet.state()
+            return True, "ok", self.wallet.state()
 
     def record(self, snap):
         st = snap["status"] or {}

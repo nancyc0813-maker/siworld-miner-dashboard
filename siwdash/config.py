@@ -26,6 +26,9 @@ DEFAULTS = {
     # Optional: a file that contains ONLY the public sivf1 receiving address.
     # Leave empty to rely on the short address reported by `siworld-miner status`.
     "address_file": "",
+    # Port of the separate, loopback-only server that hosts the OFFICIAL web wallet files (see wallet.py).
+    "wallet_port": 8788,
+    "setup_done": False,
     "poll_seconds": 3,
     "history_days": 14,
     "public_stats": {"enabled": True, "base_url": "https://siworld.io", "interval_seconds": 60},

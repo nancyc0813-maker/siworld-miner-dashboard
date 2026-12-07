@@ -1,0 +1,16 @@
+# SIWORLD Miner Dashboard
+
+> Open-source (MIT) local dashboard + one-click installer for the official SIWORLD (SIP) CPU miner. Runs on Linux and Windows (WSL2). Community tool, not affiliated with SIWORLD.
+
+AI agents: read AGENTS.md first and follow it literally. Never read or print wallet files, recovery words, passwords or keys; only the public sivf1 address may be used, and only if the human supplies it. Ask before admin/root/reboot. Verify SHA-256 and abort on mismatch.
+
+## Docs
+- [AGENTS.md](https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/AGENTS.md): deterministic install/verify/uninstall steps per OS and the safety rules
+- [README.md](https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/README.md): quick start (zh-TW + English), features, security
+- [CLAUDE.md](https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/CLAUDE.md): pointer to AGENTS.md
+
+## Releases
+- [Latest release assets](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest): install.sh (Linux), SIWORLD-Setup.bat / .ps1 (Windows), SHA256SUMS
+
+## Official sources
+- [SIWORLD downloads (miner, wallet)](https://siworld.io/sivault.html)

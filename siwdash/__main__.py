@@ -17,6 +17,8 @@ def main(argv=None):
     ap.add_argument("--demo", action="store_true", help="run with a simulated miner")
     ap.add_argument("--port", type=int)
     ap.add_argument("--init-config", action="store_true", help="write a default config file and exit")
+    ap.add_argument("--fetch-wallet", action="store_true",
+                    help="download + verify the official web wallet files (no keys are created) and exit")
     ap.add_argument("--version", action="version", version="siwdash " + __version__)
     a = ap.parse_args(argv)
     cfg = Config(a.config)
@@ -24,6 +26,15 @@ def main(argv=None):
         if not os.path.exists(cfg.path):
             cfg.save()
         print(cfg.path)
+        return 0
+    if a.fetch_wallet:
+        from . import wallet
+        try:
+            meta = wallet.fetch_official(os.path.join(cfg.data_dir, "official-wallet"))
+        except Exception as e:  # noqa: BLE001
+            print("official wallet download failed: %s" % e, file=sys.stderr)
+            return 1
+        print("official wallet files verified: %d" % len(meta["files"]))
         return 0
     if a.port:
         cfg.data["port"] = a.port

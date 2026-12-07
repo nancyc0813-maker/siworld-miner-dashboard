@@ -36,7 +36,7 @@ class DemoMiner:
         self.found_heights = [self.height0 + 31, self.height0 + 86]
 
     def height(self):
-        return self.height0 + int((time.time() - self.t0) / 238)
+        return self.height0 + int((time.time() - self.t0) / 238) + getattr(self, 'bonus', 0)
 
     def hashrate(self, t=None):
         t = t or time.time()
@@ -153,9 +153,12 @@ class DemoMiner:
                                             "window_seconds": 86400, "as_of_unix_seconds": int(time.time()),
                                             "voyager_blocks": 352, "holder_blocks": 9, "average_block_seconds": 238.4,
                                             "holder_pool_atoms": "260991373065"})
-        blocks = [{"height": x, "hash": _hex(), "ts": int(self.t0 + (x - self.height0) * 238 + random.uniform(-90, 90)),
-                   "mode": "holder" if x % 37 == 0 else "voyager", "work": random.randint(4_600_000, 5_400_000), "slots": 16}
-                  for x in range(h - 99, h + 1)]
+        blocks = []
+        for x in range(h - 99, h + 1):
+            rr = random.Random(x)
+            ts = int(self.t0 + (x - self.height0) * 238 + rr.uniform(-60, 60)) if x < h - getattr(self, "bonus", 0) else int(time.time() - 3)
+            blocks.append({"height": x, "hash": "%064x" % rr.getrandbits(256), "ts": min(ts, int(time.time())),
+                           "mode": "holder" if x % 37 == 0 else "voyager", "work": rr.randint(4_600_000, 5_400_000), "slots": 16 * rr.randint(1, 4)})
         return stats, blocks
 
     def control(self, action, value=None, max_threads=None):
@@ -192,9 +195,25 @@ class DemoMiner:
     def demo_metrics(self):
         return DemoMetrics(self)
 
+    def setup_address(self, address, configured, start):
+        names = ["stop miner", "siworld-miner config %s <your address>" % ("address" if configured else "init")] + (["start miner"] if start else [])
+        job = {"id": int(time.time() * 1000), "action": "setup", "value": "address", "state": "running",
+               "steps": [{"name": n, "state": "pending", "output": ""} for n in names], "started": time.time()}
+        self.job = job
+
+        def run():
+            for st in job["steps"]:
+                st["state"] = "running"
+                time.sleep(0.6)
+                st["state"] = "ok"
+                st["output"] = "(demo) nothing was changed"
+            job["state"] = "ok"
+        threading.Thread(target=run, daemon=True).start()
+        return True, "started"
+
     def demo_find_block(self):
-        h = self.height()
-        self.found_heights.append(h + 1)
+        self.bonus = getattr(self, "bonus", 0) + 1
+        self.found_heights.append(self.height())
         self.mined += 1
 
 

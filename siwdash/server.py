@@ -184,8 +184,25 @@ def make_handler(cfg, col):
                 return self.send_json({"ok": True, "results": res})
             if p == "/api/throttle/config":
                 return self.save_throttle(body)
+            if p == "/api/setup/validate":
+                from .miner import validate_address
+                ok, why = validate_address(str(body.get("address", "")))
+                return self.send_json({"ok": ok, "reason": why})
+            if p == "/api/setup/apply":
+                if not cfg["controls_enabled"]:
+                    return self.send_json({"ok": False, "error": "controls disabled in config"}, 403)
+                ok, msg = col.setup_apply(str(body.get("address", "")).strip(), str(body.get("profile", "eco")), bool(body.get("start")))
+                return self.send_json({"ok": ok, "message": msg, "job": col.miner.job}, 200 if ok else 400)
+            if p == "/api/wallet/open":
+                ok, msg, st = col.wallet_open()
+                return self.send_json({"ok": ok, "message": msg, "wallet": st}, 200 if ok else 502)
+            if p == "/api/setup/dismiss":
+                cfg.data["setup_done"] = True
+                cfg.save()
+                return self.send_json({"ok": True})
             if p == "/api/demo/block" and col.miner.demo:
                 col.miner.demo_find_block()
+                col.demo_refresh()
                 return self.send_json({"ok": True})
             return self.send_json({"error": "not found"}, 404)
 

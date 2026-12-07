@@ -1,62 +1,206 @@
 #!/usr/bin/env bash
-# SIWORLD Miner Dashboard installer for Linux / WSL2 (runs as your normal user, no sudo).
+# SIWORLD Miner + Dashboard installer for Linux / WSL2. Runs as your normal user (no sudo).
+#
 #   curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/scripts/install.sh | bash
-# Environment overrides: SIWDASH_REPO, SIWDASH_REF (branch/tag), SIWDASH_PORT, SIWDASH_NO_SERVICE=1
+#
+# What it does (nothing else):
+#   1. checks CPU (x86-64-v3 / AVX2 on x86_64) and RAM (warns: <12 GiB Fast, <10 GiB Light)
+#   2. downloads the OFFICIAL miner from https://siworld.io/sivault.html and verifies its published
+#      SHA-256 (archive .sha256, SHA256SUMS inside, BUILD.json binary hash). Refuses on any mismatch.
+#   3. installs ~/.local/bin/siworld-miner and the official systemd --user unit (NOT started yet)
+#   4. installs this dashboard under ~/.local/share/siworld-dashboard + its systemd --user unit
+#   5. opens the first-run wizard URL: you paste YOUR OWN public sivf1 address and press Start.
+#
+# It never creates, reads or touches wallets/seeds/keys. It does not start the miner unless you
+# preset an address AND ask for autostart (see below).
+#
+# Environment (all optional):
+#   SIWDASH_REPO / SIWDASH_REF      dashboard source repo / branch or tag
+#   SIWDASH_PORT                    dashboard port (default 8787)
+#   SIWDASH_NO_SERVICE=1            do not create systemd units
+#   SIWDASH_CHECK=1                 dry run: run checks + show the plan, change nothing
+#   SIWDASH_NO_MINER=1              dashboard only (you already have the miner)
+#   SIWDASH_FORCE=1                 continue past the CPU/RAM warnings
+#   SIWDASH_PRESET_ADDRESS=sivf1... preset PUBLIC payout address (skips the wizard; never a seed/key)
+#   SIWDASH_PRESET_ADDRESS_FILE=f   same, read from a file containing only the address
+#   SIWDASH_PROFILE=eco|balanced|max   smart-throttle profile for a preset install (default eco)
+#   SIWDASH_AUTOSTART=1             with a preset address: enable + start the miner (also at boot)
 set -euo pipefail
 
 REPO="${SIWDASH_REPO:-https://github.com/nancyc0813-maker/siworld-miner-dashboard}"
-REF="${SIWDASH_REF:-main}"
+REF="${SIWDASH_REF:-main}" # @PIN_REF (release builds pin this to an exact commit)
+SITE="${SIWDASH_SITE:-https://siworld.io}"
+CHECK="${SIWDASH_CHECK:-0}"
+case "$SITE" in https://*) ;; *) echo "[siworld] ERROR: SIWDASH_SITE must be https://" >&2; exit 1 ;; esac
+case "$REPO" in https://*) ;; *) echo "[siworld] ERROR: SIWDASH_REPO must be https://" >&2; exit 1 ;; esac
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/siworld-dashboard"
 APP="$DATA/app"
-CONF="${XDG_CONFIG_HOME:-$HOME/.config}/siworld-dashboard/config.json"
-UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+CONFDIR="${XDG_CONFIG_HOME:-$HOME/.config}"
+CONF="$CONFDIR/siworld-dashboard/config.json"
+UNIT_DIR="$CONFDIR/systemd/user"
 UNIT="$UNIT_DIR/siworld-dashboard.service"
+MINER_UNIT="$UNIT_DIR/siworld-miner.service"
+BIN_DIR="$HOME/.local/bin"
+PROFILE="${SIWDASH_PROFILE:-eco}"
 
-say() { printf '\033[36m[siwdash]\033[0m %s\n' "$*"; }
-die() { printf '\033[31m[siwdash] %s\033[0m\n' "$*" >&2; exit 1; }
+say()  { printf '\033[36m[siworld]\033[0m %s\n' "$*"; }
+warn() { printf '\033[33m[siworld] WARNING: %s\033[0m\n' "$*" >&2; }
+die()  { printf '\033[31m[siworld] ERROR: %s\033[0m\n' "$*" >&2; exit 1; }
+doit() { if [ "$CHECK" = "1" ]; then say "(check mode) would run: $*"; else "$@"; fi; }
 
-command -v python3 >/dev/null || die "python3 is required (sudo apt install python3)"
-python3 - <<'PY' || die "Python 3.8+ is required"
-import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)
-PY
+[ "$(id -u)" != "0" ] || die "do not run as root; run as your normal user"
 
-mkdir -p "$DATA" && chmod 700 "$DATA"
-if [ -d "$APP/.git" ] && command -v git >/dev/null; then
-  say "updating $APP"
-  git -C "$APP" fetch --depth 1 origin "$REF" && git -C "$APP" checkout -q FETCH_HEAD
-elif command -v git >/dev/null; then
-  rm -rf "$APP"
-  say "cloning $REPO ($REF)"
-  git clone -q --depth 1 --branch "$REF" "$REPO" "$APP"
-else
-  rm -rf "$APP"; mkdir -p "$APP"
-  say "downloading $REPO ($REF)"
-  curl -fsSL "$REPO/archive/$REF.tar.gz" | tar xz --strip-components=1 -C "$APP"
+# ---------- 0. prerequisites ----------
+for c in python3 curl tar sha256sum; do command -v "$c" >/dev/null || die "$c is required (sudo apt install $c)"; done
+python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' || die "Python 3.8+ is required"
+
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64|amd64) ARCH=x86_64 ;;
+  aarch64|arm64) ARCH=aarch64 ;;
+  *) die "unsupported CPU architecture: $ARCH (the official miner supports x86_64 and aarch64)" ;;
+esac
+
+# ---------- 1. hardware checks ----------
+if [ "$ARCH" = "x86_64" ]; then
+  ok=0
+  if [ -x /lib64/ld-linux-x86-64.so.2 ] && /lib64/ld-linux-x86-64.so.2 --help 2>/dev/null | grep -q 'x86-64-v3 (supported'; then ok=1
+  elif grep -qw avx2 /proc/cpuinfo 2>/dev/null && grep -qw bmi2 /proc/cpuinfo && grep -qw fma /proc/cpuinfo; then ok=1; fi
+  if [ "$ok" != 1 ]; then
+    [ "${SIWDASH_FORCE:-0}" = "1" ] || die "this CPU lacks AVX2/x86-64-v3, which the official miner requires. (Set SIWDASH_FORCE=1 to ignore.)"
+    warn "CPU lacks AVX2/x86-64-v3; continuing because SIWDASH_FORCE=1"
+  else say "CPU check: x86-64-v3 / AVX2 OK"; fi
+fi
+MEM_KB=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+MEM_GIB=$(python3 -c "print(round($MEM_KB/1048576,1))")
+say "RAM visible to Linux: ${MEM_GIB} GiB (miner needs ~12 GiB for Fast, ~10 GiB for Light)"
+if python3 -c "import sys; sys.exit(0 if $MEM_KB < 10*1048576*0.97 else 1)"; then
+  warn "under 10 GiB: the miner will likely refuse to start. $(grep -qi microsoft /proc/version 2>/dev/null && echo 'On WSL raise the limit in %UserProfile%\.wslconfig (memory=...).')"
+elif python3 -c "import sys; sys.exit(0 if $MEM_KB < 12*1048576*0.97 else 1)"; then
+  warn "under 12 GiB: Fast mode will not fit; the miner will use Light mode (slower)."
 fi
 
-if [ ! -f "$CONF" ]; then
-  (cd "$APP" && python3 -m siwdash --init-config >/dev/null)
-  if [ -n "${SIWDASH_PORT:-}" ]; then
-    python3 - "$CONF" "$SIWDASH_PORT" <<'PY'
+HAS_SYSTEMD=0
+if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then HAS_SYSTEMD=1; fi
+[ "${SIWDASH_NO_SERVICE:-0}" != "1" ] || HAS_SYSTEMD=0
+if [ "$HAS_SYSTEMD" = 0 ] && [ "${SIWDASH_NO_SERVICE:-0}" != "1" ]; then
+  warn "systemd --user is not available (on WSL add 'systemd=true' under [boot] in /etc/wsl.conf, then 'wsl --shutdown'). Services will be skipped."
+fi
+
+# ---------- preset address (public payout address only) ----------
+PRESET=""
+if [ -n "${SIWDASH_PRESET_ADDRESS_FILE:-}" ]; then PRESET="$(tr -d ' \t\r\n' < "$SIWDASH_PRESET_ADDRESS_FILE")"; fi
+[ -z "${SIWDASH_PRESET_ADDRESS:-}" ] || PRESET="$(printf '%s' "$SIWDASH_PRESET_ADDRESS" | tr -d ' \t\r\n')"
+if [ -n "$PRESET" ]; then
+  printf '%s' "$PRESET" | grep -Eq '^sivf1[a-z2-7]{2037}$' || die "the preset address is not a full public sivf1 address (it looks wrong). Never pass recovery words or keys here."
+  case "$PROFILE" in eco|balanced|max) ;; *) die "SIWDASH_PROFILE must be eco, balanced or max" ;; esac
+  say "preset payout address accepted (${PRESET:0:10}…${PRESET: -6}), profile=$PROFILE"
+fi
+
+# ---------- 2. official miner ----------
+MINER="$BIN_DIR/siworld-miner"
+if [ "${SIWDASH_NO_MINER:-0}" = "1" ]; then
+  say "skipping miner download (SIWDASH_NO_MINER=1)"
+else
+  say "looking up the official miner on $SITE/sivault.html"
+  PAGE="$(curl -fsSL --proto '=https' --max-time 30 "$SITE/sivault.html")" || die "cannot reach $SITE/sivault.html"
+  REL="$(printf '%s' "$PAGE" | grep -oE "downloads/siworld-miner-[A-Za-z0-9._-]*-linux-$ARCH\.tar\.gz" | sort -u | tail -1)"
+  [ -n "$REL" ] || die "could not find a Linux $ARCH miner archive on the official page"
+  URL="$SITE/$REL"; NAME="$(basename "$REL")"
+  say "official archive: $NAME"
+  if [ "$CHECK" = "1" ]; then
+    say "(check mode) would download $URL and $URL.sha256, verify, install to $MINER"
+  else
+    TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+    curl -fsSL --proto '=https' --max-time 600 -o "$TMP/$NAME" "$URL" || die "download failed: $URL"
+    curl -fsSL --proto '=https' --max-time 60 -o "$TMP/$NAME.sha256" "$URL.sha256" || die "cannot fetch the published checksum"
+    WANT="$(awk '{print tolower($1)}' "$TMP/$NAME.sha256" | head -1)"
+    GOT="$(sha256sum "$TMP/$NAME" | awk '{print $1}')"
+    [ -n "$WANT" ] && [ "$WANT" = "$GOT" ] || die "SHA-256 MISMATCH for $NAME (published $WANT, got $GOT). Refusing to install."
+    say "archive SHA-256 verified: $GOT"
+    mkdir -p "$TMP/x" && tar xzf "$TMP/$NAME" -C "$TMP/x" --strip-components=1
+    (cd "$TMP/x" && sha256sum --quiet -c SHA256SUMS) || die "SHA256SUMS inside the archive do not match. Refusing to install."
+    BHASH="$(python3 -c "import json;print(json.load(open('$TMP/x/BUILD.json'))['binary_sha256'])")"
+    [ "$BHASH" = "$(sha256sum "$TMP/x/bin/siworld-miner" | awk '{print $1}')" ] || die "binary hash differs from BUILD.json. Refusing to install."
+    say "miner binary SHA-256 verified against SHA256SUMS + BUILD.json: $BHASH"
+    mkdir -p "$BIN_DIR"
+    if [ -x "$MINER" ] && [ "$(sha256sum "$MINER" | awk '{print $1}')" = "$BHASH" ]; then
+      say "miner already installed and identical: $MINER"
+    else
+      install -m 755 "$TMP/x/bin/siworld-miner" "$MINER.new" && mv -f "$MINER.new" "$MINER"
+      say "installed $MINER"
+    fi
+    if "$MINER" config verify-network >/dev/null 2>&1; then say "config verify-network: OK"; else warn "config verify-network failed (run it manually: $MINER config verify-network)"; fi
+    if [ "$HAS_SYSTEMD" = 1 ]; then
+      mkdir -p "$UNIT_DIR"
+      [ -f "$MINER_UNIT" ] || { install -m 644 "$TMP/x/systemd/siworld-miner.service" "$MINER_UNIT"; say "installed $MINER_UNIT (not started)"; }
+      systemctl --user daemon-reload
+    fi
+  fi
+fi
+
+# ---------- 3. dashboard ----------
+if [ "$CHECK" = "1" ]; then
+  say "(check mode) would install the dashboard from $REPO ($REF) into $APP"
+else
+  mkdir -p "$DATA" && chmod 700 "$DATA"
+  if [ -n "${SIWDASH_LOCAL_SRC:-}" ]; then
+    rm -rf "$APP"; mkdir -p "$APP"; cp -a "$SIWDASH_LOCAL_SRC"/. "$APP"/; say "dashboard copied from $SIWDASH_LOCAL_SRC"
+  elif command -v git >/dev/null; then
+    say "fetching $REPO @ $REF (HTTPS)"
+    rm -rf "$APP"; mkdir -p "$APP"
+    git -C "$APP" init -q
+    git -C "$APP" remote add origin "$REPO"
+    if ! git -C "$APP" fetch -q --depth 1 origin "$REF"; then die "could not fetch the dashboard source ($REPO @ $REF)"; fi
+    git -C "$APP" -c advice.detachedHead=false checkout -q FETCH_HEAD
+  else
+    rm -rf "$APP"; mkdir -p "$APP"; say "downloading $REPO @ $REF (HTTPS)"
+    curl -fsSL --proto '=https' "$REPO/archive/$REF.tar.gz" | tar xz --strip-components=1 -C "$APP" || die "could not download the dashboard source"
+  fi
+  if [ ! -f "$CONF" ]; then
+    (cd "$APP" && python3 -m siwdash --init-config >/dev/null)
+    if [ -n "${SIWDASH_PORT:-}" ]; then
+      python3 - "$CONF" "$SIWDASH_PORT" <<'PY'
 import json, sys
 p, port = sys.argv[1], int(sys.argv[2])
 d = json.load(open(p)); d["port"] = port
 json.dump(d, open(p, "w"), indent=2)
 PY
+    fi
+    chmod 600 "$CONF"; say "created config $CONF"
+  else
+    say "keeping existing config $CONF"
   fi
-  chmod 600 "$CONF"
-  say "created config $CONF"
-else
-  say "keeping existing config $CONF"
-fi
-PORT=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('port',8787))" "$CONF")
+  PORT=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('port',8787))" "$CONF")
 
-MINER_BIN=$(python3 -c "import json,os,sys;print(os.path.expanduser(json.load(open(sys.argv[1])).get('miner_bin','~/.local/bin/siworld-miner')))" "$CONF")
-[ -x "$MINER_BIN" ] || say "note: miner not found at $MINER_BIN (edit miner_bin in $CONF)"
+  # ---------- 3b. preset address (public address only) ----------
+  if [ -n "$PRESET" ] && [ "${SIWDASH_NO_MINER:-0}" != "1" ]; then
+    CONFIGURED=$("$MINER" status --json 2>/dev/null | python3 -c "import json,sys
+try: print('no' if json.load(sys.stdin).get('phase')=='unconfigured' else 'yes')
+except Exception: print('unknown')")
+    if [ "$CONFIGURED" = "no" ]; then
+      if [ "$HAS_SYSTEMD" = 1 ] && systemctl --user is-active --quiet siworld-miner.service; then systemctl --user stop siworld-miner.service; fi
+      if "$MINER" config init "$PRESET" --reward-mode voyager >/dev/null; then say "miner configured with the preset payout address (Voyager reward mode)"; else die "miner rejected the preset address"; fi
+    else
+      warn "the miner is already configured; leaving its mining config untouched"
+    fi
+    python3 - "$CONF" "$PROFILE" <<'PY'
+import json, sys
+p, prof = sys.argv[1], sys.argv[2]
+d = json.load(open(p)); d.setdefault("throttle", {})["profile"] = prof; d["throttle"]["enabled"] = True; d["setup_done"] = True
+json.dump(d, open(p, "w"), indent=2)
+PY
+    say "smart throttle: enabled, profile=$PROFILE"
+  fi
 
-if [ "${SIWDASH_NO_SERVICE:-0}" != "1" ] && command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
-  mkdir -p "$UNIT_DIR"
-  cat > "$UNIT" <<UNIT
+  # official web wallet files for the wizard's "create wallet" (hash-verified, optional)
+  if [ -z "$PRESET" ]; then
+    if (cd "$APP" && python3 -m siwdash --fetch-wallet) >/dev/null 2>&1; then say "official wallet files fetched + hash-verified"; else warn "could not pre-fetch the official wallet (the wizard will retry)"; fi
+  fi
+
+  if [ "$HAS_SYSTEMD" = 1 ]; then
+    mkdir -p "$UNIT_DIR"
+    cat > "$UNIT" <<UNIT
 [Unit]
 Description=SIWORLD Miner Dashboard (local web UI)
 After=default.target
@@ -73,23 +217,23 @@ NoNewPrivileges=yes
 [Install]
 WantedBy=default.target
 UNIT
-  systemctl --user daemon-reload
-  systemctl --user enable --now siworld-dashboard.service >/dev/null 2>&1 || true
-  systemctl --user restart siworld-dashboard.service
-  sleep 2
-  systemctl --user is-active --quiet siworld-dashboard.service && say "service siworld-dashboard.service is running" \
-    || say "service did not start; see: journalctl --user -u siworld-dashboard -n 50"
-  if command -v loginctl >/dev/null && [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != "yes" ]; then
-    say "tip: run 'sudo loginctl enable-linger $USER' so the dashboard runs without an open terminal"
+    systemctl --user daemon-reload
+    systemctl --user enable siworld-dashboard.service >/dev/null 2>&1 || true
+    systemctl --user restart siworld-dashboard.service
+    if [ -n "$PRESET" ] && [ "${SIWDASH_AUTOSTART:-0}" = "1" ] && [ "${SIWDASH_NO_MINER:-0}" != "1" ]; then
+      if systemctl --user enable --now siworld-miner.service >/dev/null 2>&1; then say "miner enabled (starts at boot) and started"; else warn "could not start the miner service: journalctl --user -u siworld-miner -n 50"; fi
+    fi
+    if command -v loginctl >/dev/null; then loginctl enable-linger "$USER" 2>/dev/null || warn "could not enable linger; services stop when you log out (run: sudo loginctl enable-linger $USER)"; fi
+  else
+    say "no systemd: start the dashboard manually: cd $APP && python3 -m siwdash"
   fi
-else
-  say "systemd --user not available; start manually: cd $APP && python3 -m siwdash"
-fi
 
-say "open http://127.0.0.1:$PORT/"
-if grep -qi microsoft /proc/version 2>/dev/null; then
-  say "Windows desktop shortcut: in PowerShell run"
-  say "  powershell -ExecutionPolicy Bypass -File \"\$(wslpath -w "$APP/windows/install-shortcut.ps1")\" -Port $PORT"
-  WIN_PS=$(wslpath -w "$APP/windows/install-shortcut.ps1" 2>/dev/null || true)
-  [ -n "$WIN_PS" ] && say "  (path: $WIN_PS)"
+  OKH=0
+  for _ in $(seq 1 30); do curl -fsS --max-time 2 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && { OKH=1; break; }; sleep 1; done
+  if [ "$OKH" = 1 ]; then say "dashboard healthy: http://127.0.0.1:$PORT/healthz -> 200"; else warn "dashboard did not answer on port $PORT (journalctl --user -u siworld-dashboard -n 50)"; fi
+  say "open http://127.0.0.1:$PORT/   $( [ -z "$PRESET" ] && echo '(first-run wizard: paste your own sivf1 address, pick ECO, Start)')"
+  if grep -qi microsoft /proc/version 2>/dev/null; then
+    say "Windows desktop shortcut: $APP/windows/install-shortcut.ps1 (the Windows installer does this for you)"
+  fi
 fi
+[ "$CHECK" != "1" ] || say "check mode finished: nothing was changed"

@@ -16,6 +16,7 @@
     $$('[data-i18n-title]').forEach(e => e.title = t(e.dataset.i18nTitle));
     $('#langBtn').textContent = S.lang === 'zh' ? 'EN' : '中文';
     renderRules(); fillThrottleForm(); if (S.snap) render(S.snap); renderTimeline(); renderLogs(true); if (S.chain) renderChain();
+    updFx(); (window.SIW ? SIW.onLang : []).forEach(f => f());
   }
 
   // ---------- formatting ----------
@@ -28,7 +29,14 @@
     return d ? `${d}${t('d')} ${h}${t('hr')}` : h ? `${h}${t('hr')} ${m}${t('min')}` : m ? `${m}${t('min')} ${x}${t('sec')}` : `${x}${t('sec')}`; };
   const fmtTime = (ms, full) => { if (!ms) return '—'; const d = new Date(ms); return full ? d.toLocaleString(S.lang === 'zh' ? 'zh-TW' : 'en-US', { hour12: false }) : d.toLocaleTimeString(S.lang === 'zh' ? 'zh-TW' : 'en-US', { hour12: false }); };
   const fmtTs = ms => { const d = new Date(ms), p = n => String(n).padStart(2, '0'); return `${d.getMonth() + 1}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
-  function setText(id, v) { const e = typeof id === 'string' ? $(id) : id; if (!e) return; const s = String(v); if (e.textContent !== s) { e.textContent = s; e.classList.remove('flash-num'); void e.offsetWidth; e.classList.add('flash-num'); } }
+  let firstPaint = true;
+  function setText(id, v) {
+    const e = typeof id === 'string' ? $(id) : id; if (!e) return; const s = String(v);
+    const rolling = FX.high() && e.classList.contains('mono') && /\d/.test(s) && s.length <= 24;
+    if (rolling) { FX.odo(e, s, firstPaint); return; }
+    if (e._parts) FX.plain(e, s);
+    if (e.textContent !== s) { e.textContent = s; if (FX.high()) { e.classList.remove('flash-num'); void e.offsetWidth; e.classList.add('flash-num'); } }
+  }
 
   // ---------- API ----------
   async function api(path, body) {
@@ -49,6 +57,9 @@
 
   // ---------- charts ----------
   const C = Charts;
+  const gauge = new FX.Gauge($('#gauge'));
+  const chainViz = new FX.Chain($('#chainViz'));
+  const netMap = new FX.NetMap($('#netMap'));
   const hrChart = new C.LineChart($('#hrChart'), {
     yFmt: (v, full) => full ? hps(v) : (v >= 1000 ? (v / 1000).toFixed(1) + 'k' : Math.round(v)), yMin: 0,
     xFmt: (ms, full) => full ? fmtTime(ms, true) : (S.range > 86400 ? new Date(ms).toLocaleDateString() : fmtTime(ms).slice(0, 5)),
@@ -99,7 +110,7 @@
     // gauge
     const cur = hr.current ?? hr.m1;
     const maxHr = Math.max(100, (hw.maximum_threads || st.threads || 8) * 140, (s.hr_avg_24h || 0) * 1.25, (cur || 0) * 1.1);
-    C.ring($('#gauge'), cur ? cur / maxHr : 0, { start: Math.PI * .75, sweep: Math.PI * 1.5, width: 14, ticks: 30, pad: 30, marker: s.hr_avg_1h ? s.hr_avg_1h / maxHr : null });
+    gauge.set(cur || null, maxHr, s.hr_avg_1h || null);
     setText('#hrNow', cur == null ? '—' : num(cur));
     setText('#hr1', hps(hr.m1)); setText('#hr10', hps(hr.m10)); setText('#hr24', hps(s.hr_avg_24h));
     const dl = $('#hrDelta');
@@ -123,13 +134,13 @@
     const est = eco.estimate;
     const blocks = eco.blocks || [];
     const lastMs = st.last_mined_unix_ms || (blocks[0] && blocks[0].ts) || null;
-    const since = lastMs ? (Date.now() - lastMs) / 1000 : (s.uptime_ms ? s.uptime_ms / 1000 : null);
+    const since = lastMs ? Math.max(0, (Date.now() - lastMs) / 1000) : (s.uptime_ms ? s.uptime_ms / 1000 : null);
     setText('#eta', est ? dur(est.seconds_per_block) : NA()); setText('#perDay', est ? num(est.blocks_per_day, 2) : NA());
     setText('#sinceLast', since != null ? dur(since) + (lastMs ? '' : '*') : NA());
     setText('#foundTotal', num(blocks.length) + (st.session_mined_blocks != null ? ` (${S.lang === 'zh' ? '本次' : 'run'} ${st.session_mined_blocks})` : ''));
     const prob = est && since != null ? 1 - Math.exp(-since / est.seconds_per_block) : null;
-    C.ring($('#luck'), prob || 0, { width: 10, pad: 10, colors: ['#3dff9e', '#ffd84d', '#ff4fd8'] });
-    $('#luckPct').textContent = prob == null ? '—' : (prob * 100).toFixed(0) + '%';
+    FX.ring($('#luck'), prob || 0, { width: 10, pad: 10, colors: ['#3dff9e', '#ffd84d', '#ff4fd8'] }, C.ring);
+    setText('#luckPct', prob == null ? '—' : Math.max(0, Math.min(100, Math.round(prob * 100))) + '%');
     $('#shareLine').textContent = est && est.network_share != null ? t('share', { p: (est.network_share * 100).toFixed(2) }) : (s.public_enabled ? (s.public_error ? t('public_err') : '') : t('public_off'));
 
     // earnings
@@ -200,6 +211,34 @@
     $('#peerTbl tbody').innerHTML = (node.peers || []).map(p => `<tr><td>${esc(p.ordinal)}</td><td>${p.head_height == null ? NA() : num(p.head_height)}</td><td>${p.caught_up ? '✓' : '…'}</td><td>${p.initiator ? 'out' : 'in'}</td></tr>`).join('') || `<tr><td colspan="4">${NA()}</td></tr>`;
     renderStatic(stc, st);
     renderThrottle(s.throttle);
+    updateMap(s, stc, st, node);
+    renderChainViz();
+    firstPaint = false;
+    if (window.SIW) SIW.onSnap.forEach(f => f(s));
+  }
+
+  function updateMap(s, stc, st, node) {
+    const boots = (((stc.package || {}).network || {}).bootstrap || []).length || 3;
+    const conns = st.connections == null ? 0 : st.connections;
+    let peers = (node.peers || []).map(p => ({ ordinal: p.ordinal, caught_up: p.caught_up, initiator: p.initiator }));
+    if (!peers.length && conns > 0) peers = Array.from({ length: Math.min(conns, 12) }, (_, i) => ({ ordinal: i + 1, caught_up: true, initiator: true }));
+    const running = !!st.running && conns > 0;
+    netMap.set({ peers: running ? peers : [], boots, running, label: { you: t('map_you'), offline: st.running ? t('map_nopeers') : t('map_offline') } });
+    $('#mapHint').textContent = st.running ? t('map_hint', { p: conns, b: boots }) : t('map_hint_off', { b: boots });
+  }
+
+  function renderChainViz() {
+    const c = S.chain || {}, s = S.snap || {}, st = s.status || {}, eco = s.economics || {};
+    let list = [], src = '';
+    if (c.blocks && c.blocks.length) { src = t('public_src'); list = c.blocks.filter(b => b.height != null).map(b => ({ height: b.height, ts: b.ts, mode: b.mode, slots: b.slots })); }
+    else if (c.local_blocks && c.local_blocks.length) { src = t('local_src'); list = c.local_blocks.filter(b => b.height != null).map(b => ({ height: b.height, ts: b.ts ? b.ts / 1000 : null })); }
+    const mine = new Set((eco.blocks || []).map(b => b.height));
+    const sp = S.lang === 'en' ? ' ' : '';
+    const ago = ts => { const d = Math.max(0, Date.now() / 1000 - ts); return d < 60 ? Math.round(d) + t('sec') + sp + t('ago') : d < 3600 ? Math.round(d / 60) + t('min') + sp + t('ago') : dur(d) + sp + t('ago'); };
+    chainViz.set(list, mine, st.local_height, { clock: ts => fmtTime(ts * 1000), age: ago, mine: t('lg_mine_short'), local: t('lg_local_short') });
+    $('#chainSrc').textContent = src;
+    const tag = $('#chainTag'); tag.textContent = list.length ? '#' + list[list.length - 1].height.toLocaleString() : NA(); tag.className = 'tag ' + (list.length ? 'good' : '');
+    $('#chainViz').dataset.empty = list.length ? '' : t('chain_empty');
   }
 
   function renderStatic(stc, st) {
@@ -228,7 +267,7 @@
       ctx.fillStyle = '#b14dff'; ctx.beginPath(); ctx.arc(x, y, 3.5, 0, 7); ctx.fill(); }
     ctx.fillStyle = n ? '#22e5ff' : '#ff4d6a'; ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 10; ctx.beginPath(); ctx.arc(cx, cy, 5, 0, 7); ctx.fill(); ctx.shadowBlur = 0;
   }
-  setInterval(() => { if (S.snap) drawPeers((S.snap.status || {}).connections || 0); }, 120);
+  FX.task(() => { if (S.snap) drawPeers((S.snap.status || {}).connections || 0); }, 10, $('#peerViz')); FX.watch($('#peerViz'));
 
   function renderChain() {
     const c = S.chain || {};
@@ -242,6 +281,7 @@
       for (let i = 1; i < lb.length; i++) if (lb[i].height === lb[i - 1].height + 1) list.push({ label: lb[i].height, v: Math.max(0, (lb[i].ts - lb[i - 1].ts) / 1000) });
     }
     list = list.slice(-60);
+    renderChainViz();
     btChart.set(list, c.error ? t('public_err') : t('na'));
     $('#btSource').textContent = src;
     $('#btLegend').innerHTML = src === t('public_src') ? `<span><i style="background:#22e5ff"></i>Voyager</span><span><i style="background:#ffd84d"></i>Holder</span><span><i style="background:#ff4fd8"></i>${S.lang === 'zh' ? '目標間隔' : 'target interval'}</span>` : '';
@@ -280,7 +320,7 @@
   $('#demoBlock').onclick = () => api('/api/demo/block', {}).catch(() => {});
 
   function celebrate(bk) {
-    C.confetti($('#confetti')); beep();
+    FX.celebrate({ title: t('block_found_title'), height: bk ? bk.height : null, sub: bk && bk.available_sip != null ? t('block_found_sub', { sip: num(bk.available_sip, 4) }) : '' }); beep();
     toast('⛏️ ' + t('ev_block_found', { height: bk ? bk.height : '' }), 'success', 8000);
   }
 
@@ -397,8 +437,11 @@
     st.className = 'tag ' + ({ full: 'good', throttled: 'warn', paused: 'bad' }[th.status] || '');
     const lvl = th.status === 'paused' ? 0 : (th.level == null ? 100 : th.level);
     const active = th.status === 'full' || th.status === 'throttled' || th.status === 'paused';
-    C.ring($('#thRing'), active ? lvl / 100 : 0, { width: 12, pad: 12, colors: th.status === 'paused' ? ['#ff4d6a', '#ff9b3d'] : ['#3dff9e', '#22e5ff', '#b14dff'] });
-    $('#thLevel').textContent = !active ? '—' : (th.level == null && !th.paused ? '100%' : lvl + '%');
+    FX.ring($('#thRing'), active ? lvl / 100 : 0, { width: 12, pad: 12, colors: th.status === 'paused' ? ['#ff4d6a', '#ff9b3d'] : ['#3dff9e', '#22e5ff', '#b14dff'] }, C.ring);
+    setText('#thLevel', !active ? '—' : (th.level == null && !th.paused ? '100%' : lvl + '%'));
+    const cores = (S.snap && S.snap.system && S.snap.system.cores) || [];
+    FX.cores($('#thCores'), cores, t('core_grid'));
+    const known = cores.filter(v => v != null); $('#ccAvg').textContent = known.length ? Math.round(known.reduce((a, b) => a + b, 0) / known.length) + '%' : '';
     $('#thReasons').innerHTML = (th.reasons || []).map(r => `<span class="chip ${RS_BAD.has(r) ? 'bad' : RS_GOOD.has(r) ? 'good' : 'warn'}">${esc(t('rs_' + r))}</span>`).join('');
     $$('#thProfile button').forEach(b => b.classList.toggle('on', b.dataset.p === th.configured_profile));
     const src = m.source === 'windows' ? t('src_windows') : m.source === 'demo' ? t('src_demo') : t('src_linux');
@@ -448,8 +491,8 @@
   // ---------- live stream ----------
   function connect() {
     const es = new EventSource('/api/stream');
-    es.onopen = () => { S.connected = true; $('#live').classList.add('on'); $('#liveText').textContent = 'LIVE'; };
-    es.onerror = () => { S.connected = false; $('#live').classList.remove('on'); $('#liveText').textContent = 'OFFLINE'; };
+    es.onopen = () => { S.connected = true; $('#live').classList.add('on'); $('#liveText').textContent = 'LIVE'; FX.boot.line('sse', 'open event stream /api/stream', true); FX.boot.finish(); };
+    es.onerror = () => { S.connected = false; $('#live').classList.remove('on'); $('#liveText').textContent = 'OFFLINE'; FX.boot.line('sse', 'open event stream /api/stream', false); FX.boot.finish(); };
     es.addEventListener('snapshot', m => render(JSON.parse(m.data)));
     es.addEventListener('log', m => addLog(JSON.parse(m.data)));
     es.addEventListener('chain', m => { S.chain = JSON.parse(m.data); renderChain(); });
@@ -458,18 +501,33 @@
   }
 
   async function boot() {
-    C.background($('#bg'));
+    FX.init(); FX.seg(); updFx();
     updSound(); setFollow(true);
     try {
       const b = await api('/api/bootstrap');
       S.csrf = b.csrf; S.cfg = b.config; S.logs = b.logs || []; S.events = b.events || []; S.chain = b.chain;
+      FX.boot.line('api', 'GET /api/bootstrap', true);
       applyLang(); fillThrottleForm();
       if (b.snapshot && b.snapshot.ts) render(b.snapshot);
       renderChain(); renderTimeline(); renderLogs(true);
-    } catch (e) { $('#banner').hidden = false; $('#banner').textContent = 'API: ' + e.message; applyLang(); }
+      const vn = (b.snapshot && b.snapshot.static || {}).verify_network;
+      if (vn) FX.boot.line('pins', 'verify genesis + bootstrap pins', !!vn.ok);
+    } catch (e) { $('#banner').hidden = false; $('#banner').textContent = 'API: ' + e.message; applyLang(); FX.boot.line('api', 'GET /api/bootstrap', false); }
     setRange(S.range);
     setInterval(loadHistory, 30000);
     connect();
   }
+  // FX toggle
+  function updFx() {
+    const b = $('#fxBtn'); if (!b) return; const m = FX.mode();
+    b.classList.toggle('off', m === 'low'); b.title = FX.locked ? t('fx_locked') : m === 'high' ? t('fx_high') : t('fx_low'); b.setAttribute('aria-pressed', m === 'high');
+    b.disabled = FX.locked;
+  }
+  $('#fxBtn').onclick = () => { FX.toggle(); updFx(); toast(FX.mode() === 'high' ? t('fx_high') : t('fx_low'), 'info', 2200); if (S.snap) render(S.snap); loadHistory(); };
+  FX.onMode(updFx);
+  FX.govern(fps => toast(t('fx_auto', { f: Math.round(fps) }), 'info', 6000));
+
+  window.SIW = { api, t, toast, S, $, $$, esc, num, dur, fmtTs, onLang: [], onSnap: [] };
+  setTimeout(() => FX.boot.finish(), 3500);
   boot();
 })();
