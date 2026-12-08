@@ -81,7 +81,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: app-*
           merge-multiple: true
+      - name: Never publish the personal build
+        run: if ls dist | grep -qi nancy; then echo "personal build found in public release files" >&2; exit 1; fi
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Publish release
@@ -94,3 +97,44 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" dist/* --prerelease --title "SIWORLD 礦機 $GITHUB_REF_NAME（測試版）" --notes-file desktop/RELEASE_NOTES.md
           fi
+
+  # Nancy's personal Windows build: her PUBLIC payout address baked in (she provided it; it is not a
+  # secret), starts mining by itself on double-click. Uploaded only as a workflow artifact, never
+  # attached to the public release, and it only ever updates to another personal installer.
+  personal:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v2.')
+    runs-on: windows-latest
+    env:
+      BASH: 'C:\Program Files\Git\bin\bash.exe'
+      SIWORLD_PRESET_ADDRESS: sivf1ahjyuzs6i5i4ps3bkowvnx4gijrqgeqvetw4uukyxdlawt6fhnry6sjfrih4cdcme3ouc2yenueauy2qnfjh3o6vj5khxxrlanpsaylfbo7i6j7qycotdd2qbucil6c6k5zcvd3dhqttdzthidiv2wirx6ihq7izqwj3peb727ufiv53r5epu4lkzjvriqnwodr3rovjcp7yxpadg6xw4fn2zhibiovlyugtjmmraol4hzcknqnlw4v2s74ynizs6mgbw4slmwbkqx4tbxvjxbzru2if6hgb2kfd265ibiorq6f3prq4gy5egzsck3grhga6chtnmogfirlutdiyrzl4dtvhe5euekn5bj56sc23jioez5gmmaa63e4rkf5uncrbejaiokj5oshuifgk2jefhlddrxnrexjqanab4robfrtfisz4gjj4vcmocygky57g32gitr6jf5tbjkowjl7kjmwgnvmync2srx43hkaiua4pbqg5u2a3qnom3w3inh6artskg6bry4qq7e2fhmgepwxaydnydi7cn45qollqzw4kkenaxf4mmwd2dgtosfrmdqpqhnspa6e4cwa2anokjbud7hcesfoiaksyxkfo6pdw3yyibicbz52tzlb5ezk3zkysgqywwixalwawecgwsuhg4gop5yzkszqrar6mgyhizmmy4fbjv3ebxczrrpfxcjd3prfnxmgjkcjxx2djf4kjwn3joad77gqri7v3fulkdsjvnnkodtc5oaed7aktcbndkjhiao3xw4pokkn7rbgcggw4z3huwth6ahfbssmw74udyzulbihklik3xbsqu6b7y2bi7cqggqgldiaocjjomi2tlobrnzaeuxegcfd24fcwgxfa2pvi2v4lftcxgrp645twfomtzvzjj6zrg72eycjmtbcmgkkeq3dc472bdf4zzqaiwy6xhbto2elzv6tiodamajxwwmqwaimnsiymqnthxyb7dbvrbfztmuys6qni4bw2a6d7se6eyitgbsszqprsxveudhlwmlssofhcc4oiud3rdbsykermuvsrbs3kskqevcysgsnsr6dzgumbalgiue3myh3gg3i3pnlmqlbew4p5gmgal2krjfywzfdgblm22m5lurbjmjnvn4qau2zfas4giknfr4noduqe2olig2ktbsl5vf3bywtoujbzcmgkzxerubi24ubo5frdwcm3v5tivrd2jilp3krp5kuppudjb53few3gnmp5vsqvpirrxuvycf62ezx6zey6w6rsvw4ju7zzbxzmiaaolnltyquiy4s3sontxf6bbqfnw5wujfzhkafgm4eu6dnjqx24sehmxse3oqk4cfe46k7szknsuue2w2ws6f2lg4gbby4hurcvubhq7cu2t6u4ssy4mg3wm6rboqldgittxoehnljxyisafycvibwbrgwu2f5ekkak2c7sm7afnp4y5mkh7iyri3y2jmabb5ckdnsptcook5rfvqmr5lqxcvdho4qifribnydjh4rwq4elui2sfghbgjebofgmezyyknk4m5tbxkgrqa3k2er3k4k4sxuqr7jjcmr52m5rtvt4dbglez4vd4f2bezj5b247buminkjdodcnvdlaq5dy6vacai5prda534yahr6sd3sszjhuqvt6zqfziqgn4m4tkaaig4u6bipjqbdfxbyansrq7zvxmo53dcyua5wvma2ch7yjot33nkorza2zhaiqczzqi7lnczf2b25hw3rjeklckx3zfd5oqdzsyxvfu2nmme35njfxkxndrzcigq4d6fkzjrvc2scmyyyiygnwrhbsywd5n6hou7kwdzmyevclix4amruktsja3xqso6tmmub4fsfkf3zmiytu5ydxkn2ppqh4felwrt4dave2ivdr2oqdem7tssjejcpyvriorysujkfwwdoyrpuof442gttyyss3l432ydqymkcbgui2al2kifvyjqsetyfm743b3rn7bcfjwxe2j4rvrdmjezpw
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+          key: personal
+      - name: Pack the dashboard payload
+        shell: bash
+        run: bash desktop/build-payload.sh
+      - name: Rust unit tests (personal build)
+        shell: bash
+        run: cd desktop/src-tauri && cargo test --lib
+      - name: Build
+        shell: bash
+        run: cd desktop && npm ci && npx tauri build --bundles nsis
+      - name: Collect
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")
+          mkdir -p out
+          cp desktop/src-tauri/target/release/bundle/nsis/*-setup.exe "out/SIWORLD-Nancy_${v}_x64-setup.exe"
+          cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: personal-Nancy
+          path: out/*

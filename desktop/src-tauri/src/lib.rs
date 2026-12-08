@@ -536,6 +536,12 @@ fn ver_tuple(v: &str) -> (u32, u32, u32) {
     (n.first().copied().unwrap_or(0), n.get(1).copied().unwrap_or(0), n.get(2).copied().unwrap_or(0))
 }
 
+/// The personal build (address baked in) only ever updates to a personal installer ("Nancy" in the
+/// name), and the public build never picks one up, so an update can't swap one for the other.
+fn installer_fits(name: &str) -> bool {
+    name.ends_with("-setup.exe") && (name.contains("Nancy") == common::preset_address().is_some())
+}
+
 fn latest_release() -> Result<serde_json::Value, String> {
     let b = common::get_bytes(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 2)?;
     serde_json::from_slice(&b).map_err(|e| e.to_string())
@@ -553,8 +559,9 @@ async fn check_update() -> UpdateInfo {
         };
         let tag = r["tag_name"].as_str().unwrap_or("").to_string();
         let notes = r["body"].as_str().unwrap_or("").to_string();
+        let has_installer = r["assets"].as_array().map_or(false, |a| a.iter().any(|x| installer_fits(x["name"].as_str().unwrap_or(""))));
         UpdateInfo {
-            available: ver_tuple(&tag) > ver_tuple(env!("CARGO_PKG_VERSION")),
+            available: has_installer && ver_tuple(&tag) > ver_tuple(env!("CARGO_PKG_VERSION")),
             critical: notes.contains("[critical]"),
             notes: notes.lines().take(8).collect::<Vec<_>>().join("\n"),
             page: r["html_url"].as_str().unwrap_or("").to_string(),
@@ -579,7 +586,9 @@ async fn do_update(app: AppHandle) -> Result<(), String> {
                     (a["name"].as_str().unwrap_or("").to_string(), a["browser_download_url"].as_str().unwrap_or("").to_string())
                 })
             };
-            let (name, url) = find(&|n: &str| n.ends_with("-setup.exe") && n.contains("x64")).or_else(|| find(&|n: &str| n.ends_with("-setup.exe"))).ok_or("新版沒有 Windows 安裝檔")?;
+            let (name, url) = find(&|n: &str| installer_fits(n) && n.contains("x64"))
+                .or_else(|| find(&|n: &str| installer_fits(n)))
+                .ok_or(if common::preset_address().is_some() { "新版沒有個人版安裝檔（個人版不會換成公開版）" } else { "新版沒有 Windows 安裝檔" })?;
             let (_, sums_url) = find(&|n: &str| n == "SHA256SUMS").ok_or("新版沒有 SHA256SUMS")?;
             let sums = common::get_text(&sums_url, 3)?;
             let want = common::sum_for(&sums, &name).ok_or("SHA256SUMS 裡沒有安裝檔")?;
@@ -779,6 +788,18 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn update_never_swaps_public_and_personal() {
+        let public = "SIWORLD-Miner_2.2.0_x64-setup.exe";
+        let personal = "SIWORLD-Nancy_2.2.0_x64-setup.exe";
+        if crate::common::preset_address().is_some() {
+            assert!(super::installer_fits(personal) && !super::installer_fits(public));
+        } else {
+            assert!(super::installer_fits(public) && !super::installer_fits(personal));
+        }
+        assert!(!super::installer_fits("SHA256SUMS"));
+    }
+
     #[test]
     fn versions() {
         assert!(super::ver_tuple("v2.0.1") > super::ver_tuple("2.0.0"));
