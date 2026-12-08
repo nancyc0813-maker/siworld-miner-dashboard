@@ -801,13 +801,20 @@ pub fn run() {
                     win::register_autostart();
                     if st.version != env!("CARGO_PKG_VERSION") {
                         // the app was updated: bring the dashboard inside WSL to the same version (miner untouched)
-                        std::thread::spawn(|| {
+                        let hr = app.handle().clone();
+                        std::thread::spawn(move || {
                             let mut s = common::load_state();
                             match win::refresh_dashboard(&s) {
                                 Ok(()) => {
                                     s = common::load_state();
                                     s.version = env!("CARGO_PKG_VERSION").into();
                                     common::save_state(&s);
+                                    // a window opened before the refresh still shows the old page
+                                    if let Some(w) = hr.get_webview_window("main") {
+                                        if w.url().map(|u| u.host_str() == Some("127.0.0.1")).unwrap_or(false) {
+                                            let _ = w.eval("location.reload()");
+                                        }
+                                    }
                                 }
                                 Err(e) => common::log(&format!("dashboard refresh failed (retried next start): {e}")),
                             }
