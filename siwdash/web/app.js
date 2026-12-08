@@ -109,6 +109,9 @@
     if (!st.running) return ['bad', 'st_stopped'];
     if (st.sync_status && st.sync_status !== 'caught_up') return ['sync', 'st_syncing'];
     if (st.phase === 'mining') return ['ok', 'st_mining'];
+    // caught up and running, but briefly between blocks (e.g. awaiting_validated_parent_state right after a new block):
+    // still mining from the user's point of view, so no yellow "syncing" pill and no raw internal phase name.
+    if (st.sync_status === 'caught_up' && st.phase && st.phase !== 'unconfigured') return ['ok', 'st_mining_wait'];
     return ['sync', st.phase ? null : 'st_unknown', st.phase];
   }
 
@@ -140,7 +143,7 @@
     $('#syncBar').style.width = (prog * 100).toFixed(2) + '%';
     $('#syncPct').textContent = net.progress != null ? (net.progress * 100).toFixed(2) + '%' : NA();
     $('#behind').textContent = net.behind != null ? (net.behind <= 0 ? t('synced') + ' ✓' : t('behind', { n: num(net.behind) })) : '';
-    const tag = $('#syncTag'); tag.textContent = st.sync_status || NA(); tag.className = 'tag ' + (st.sync_status === 'caught_up' ? 'good' : st.sync_status ? 'warn' : '');
+    const tag = $('#syncTag'); tag.textContent = st.sync_status === 'caught_up' ? t('sync_caught_up') : (st.sync_status || NA()); tag.className = 'tag ' + (st.sync_status === 'caught_up' ? 'good' : st.sync_status ? 'warn' : '');
     setText('#peers', st.connections == null ? NA() : st.connections); drawPeers(st.connections || 0);
     setText('#ckpt', st.checkpoint_height == null ? NA() : num(st.checkpoint_height));
     setText('#avgBlock', pub.average_block_seconds ? num(pub.average_block_seconds, 0) + ' s' : NA());
