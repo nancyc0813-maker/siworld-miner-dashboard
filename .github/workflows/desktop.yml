@@ -55,6 +55,12 @@ jobs:
       - name: Build
         shell: bash
         run: cd desktop && npm ci && npx tauri build --bundles ${{ matrix.bundles }}
+      - name: Release gate - payload scripts must be LF (WSL runs them)
+        shell: bash
+        run: |
+          [ "${{ runner.os }}" = "Windows" ] || exit 0
+          exe=$(ls -S desktop/src-tauri/target/release/*.exe | head -1); echo "checking $exe"
+          python desktop/check-payload.py "$exe"
       - name: Collect (ASCII file names)
         shell: bash
         run: |
@@ -126,6 +132,11 @@ jobs:
       - name: Build
         shell: bash
         run: cd desktop && npm ci && npx tauri build --bundles nsis
+      - name: Release gate - payload scripts must be LF (WSL runs them)
+        shell: bash
+        run: |
+          exe=$(ls -S desktop/src-tauri/target/release/*.exe | head -1); echo "checking $exe"
+          python desktop/check-payload.py "$exe"
       - name: Collect
         shell: bash
         run: |
