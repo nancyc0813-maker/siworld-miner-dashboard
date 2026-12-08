@@ -31,7 +31,7 @@
     $$('[data-i18n-title]').forEach(e => e.title = t(e.dataset.i18nTitle));
     $('#langBtn').textContent = LANG_BTN[S.lang] || 'EN'; $('#langBtn').setAttribute('aria-label', t('k_lang'));
     renderRules(); fillThrottleForm(); if (S.snap) render(S.snap); renderTimeline(); renderLogs(true); if (S.chain) renderChain();
-    updFx(); (window.SIW ? SIW.onLang : []).forEach(f => f());
+    updFx(); (window.SIW ? SIW.onLang : []).forEach(f => f()); moveInd();
   }
 
   // ---------- formatting ----------
@@ -455,11 +455,19 @@
   });
   document.addEventListener('pointermove', e => { const c = e.target.closest && e.target.closest('.card'); if (!c) return; const r = c.getBoundingClientRect(); c.style.setProperty('--mx', (e.clientX - r.left) + 'px'); c.style.setProperty('--my', (e.clientY - r.top) + 'px'); });
   // ---------- pages (top tabs): one screen per tab, remembered across visits ----------
+  function moveInd() {
+    const nav = $('#nav'), on = nav && nav.querySelector('button.on'), ind = nav && nav.querySelector('.nav-ind');
+    if (!on || !ind) return;
+    ind.style.left = on.offsetLeft + 'px'; ind.style.width = on.offsetWidth + 'px';
+  }
+  addEventListener('resize', moveInd);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(moveInd);
   const PAGES = ['overview', 'earn', 'mining', 'throttle', 'network', 'logs'];
   function showPage(p, save = true) {
     if (!PAGES.includes(p)) p = 'overview';
     $$('main section[data-page]').forEach(sec => { sec.hidden = sec.dataset.page !== p; });
     $$('#nav [data-page]').forEach(b => { const on = b.dataset.page === p; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); });
+    moveInd();
     if (save) { try { localStorage.setItem('siwdash.page', p); } catch (e) { /* storage may be unavailable */ } }
     if (location.hash !== '#/' + p) history.replaceState(null, '', '#/' + p);
     scrollTo(0, 0);
