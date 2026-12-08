@@ -257,9 +257,56 @@ class RealMiner:
             if value not in ALLOWED_RX:
                 return False, "invalid randomx mode"
             steps = self._config_steps(["config", "randomx-mode", value])
+        elif action == "resync":
+            steps = self._resync_steps()
+            if isinstance(steps, str):
+                return False, steps
         else:
             return False, "unknown action"
         return self._start_job(action, value, steps)
+
+    def _resync_steps(self):
+        """Official fix for a miner stuck at height 0 after an upgrade: stop it, keep the old data directory
+        (renamed, never deleted), configure a fresh directory with the SAME public address and reward mode,
+        set the recommended threads, start. Signed-checkpoint bootstrap then syncs the fresh directory."""
+        try:
+            with open(os.path.join(self.home, "miner.json")) as f:
+                old = json.load(f)
+        except (OSError, ValueError):
+            return "cannot read the miner configuration (miner.json)"
+        addr = str(old.get("address") or "")
+        if not validate_address(addr)[0]:
+            return "no full public address in the miner configuration"
+        mode = old.get("reward_mode") if old.get("reward_mode") in ("voyager", "holder") else "voyager"
+        state = {"backup": None}
+        stop = self._config_steps(["--version"])[0][1]
+
+        def move():
+            dst = "%s.stuck-%s" % (self.home.rstrip("/"), time.strftime("%Y%m%d-%H%M%S"))
+            try:
+                os.rename(self.home, dst)
+            except OSError as e:
+                return 1, "", str(e)
+            state["backup"] = dst
+            return 0, "old data kept at " + dst, ""
+
+        def init():
+            args = ["config", "init", addr, "--reward-mode", mode] + (["--confirm-holder"] if mode == "holder" else [])
+            r = run([self.cfg.miner_bin] + args, timeout=60, env=self.env)
+            if r[0] != 0 and state["backup"] and not os.path.exists(os.path.join(self.home, "miner.json")):
+                import shutil
+                shutil.rmtree(self.home, ignore_errors=True)
+                os.rename(state["backup"], self.home)   # put the old directory back
+            return r
+
+        def threads():
+            st, _ = self.status()
+            n = ((st or {}).get("hardware") or {}).get("recommended_threads") or old.get("threads") or 1
+            return run([self.cfg.miner_bin, "config", "threads", str(int(n))], timeout=30, env=self.env)
+
+        return [("stop miner", stop), ("keep old data (rename)", move),
+                ("siworld-miner config init <same address>", init), ("threads = official recommendation", threads),
+                ("start miner", lambda: self._systemctl("start"))]
 
     def _config_steps(self, args, label=None):
         state = {"was_active": False}
@@ -317,7 +364,7 @@ class RealMiner:
                 job["steps"][i]["output"] = (out + err).strip()[:400]
                 job["steps"][i]["state"] = "ok" if rc == 0 else "failed"
                 if rc != 0:
-                    if i == 1 and "start" in steps[-1][0]:  # config failed: bring the miner back
+                    if 1 <= i < len(steps) - 1 and steps[-1][0] == "start miner":  # a later step failed: bring the miner back
                         steps[-1][1]()
                     job["state"] = "failed"
                     return

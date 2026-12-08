@@ -276,8 +276,31 @@ class Collector:
             "static": self.static,
             "throttle": self.throttle.view(),
             "setup": self.setup_view(st, svc),
+            "health": self.health_view(st, local_h, tip),
         }
         return snap
+
+    # ---------- problems the user should fix (shown as banners with a one-click fix) ----------
+    def health_view(self, st, local_h, tip):
+        now = time.time()
+        out = {}
+        running = bool(st and st.get("running"))
+        # official known limitation: an old data directory can stay at height 0 after an upgrade
+        if running and not local_h and tip and tip > 50:
+            since = self.store.kv_get("h0_since")
+            if not since:
+                since = int(now)
+                self.store.kv_set("h0_since", since)
+            mins = int((now - int(since)) / 60)
+            out["stuck_h0"] = {"minutes": mins, "tip": tip, "alert": mins >= 30}
+        elif local_h:
+            if self.store.kv_get("h0_since"):
+                self.store.kv_set("h0_since", 0)
+        th = (st or {}).get("threads")
+        rec = ((st or {}).get("hardware") or {}).get("recommended_threads")
+        if running and th and rec and th < max(1, rec // 2):
+            out["threads_low"] = {"threads": th, "recommended": rec}
+        return out
 
     # ---------- first-run setup (public payout address only) ----------
     def setup_view(self, st, svc):

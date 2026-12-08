@@ -145,7 +145,17 @@
     $('#demoBadge').hidden = !stc.demo; $('#demoBlock').hidden = !stc.demo;
     $('#dashVer').textContent = stc.dashboard_version ? 'v' + stc.dashboard_version : '';
     const ban = $('#banner');
-    if (s.status_error) { ban.hidden = false; ban.className = 'banner'; ban.textContent = t('status_err') + s.status_error; } else ban.hidden = true;
+    const hl = s.health || {}, jobBusy = s.job && s.job.state === 'running';
+    if (s.status_error) { ban.hidden = false; ban.className = 'banner'; ban.textContent = t('status_err') + s.status_error; }
+    else if (hl.stuck_h0 && hl.stuck_h0.alert) {
+      ban.hidden = false; ban.className = 'banner';
+      ban.innerHTML = `${esc(t('h0_stuck', { m: hl.stuck_h0.minutes, tip: hl.stuck_h0.tip }))} <button class="btn small" id="fixResync" ${jobBusy ? 'disabled' : ''}>${esc(t('h0_fix'))}</button>`;
+      $('#fixResync').onclick = () => control('resync', null, t('h0_fix'), t('h0_fix_body'));
+    } else if (hl.threads_low) {
+      ban.hidden = false; ban.className = 'banner info';
+      ban.innerHTML = `${esc(t('thr_low', { n: hl.threads_low.threads, r: hl.threads_low.recommended }))} <button class="btn small" id="fixThreads" ${jobBusy ? 'disabled' : ''}>${esc(t('thr_fix', { r: hl.threads_low.recommended }))}</button>`;
+      $('#fixThreads').onclick = () => control('threads', String(hl.threads_low.recommended), t('thr_fix', { r: hl.threads_low.recommended }), t('thr_fix_body'));
+    } else { ban.hidden = true; ban.dataset.k = ''; }
 
     // gauge
     const cur = hr.current ?? hr.m1;
