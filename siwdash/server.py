@@ -1,4 +1,5 @@
 """HTTP server: static UI, JSON API, Server-Sent Events. Python stdlib only."""
+import math
 import hmac
 import http.cookies
 import json
@@ -15,6 +16,13 @@ from .alerts import windows_toast, telegram
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 CSRF = secrets.token_urlsafe(32)
 MAX_BODY = 16 * 1024
+
+
+def _qint(q, k, default):
+    try:
+        return int((q.get(k) or [default])[0])
+    except (TypeError, ValueError):
+        return default
 
 
 def make_handler(cfg, col):
@@ -95,11 +103,10 @@ def make_handler(cfg, col):
                     "logs": list(col.logs)[-1500:], "events": col.store.events(300),
                     "chain": col.public_view(), "server_time": int(time.time() * 1000)})
             if p == "/api/history":
-                rng = int((q.get("range") or ["3600"])[0])
-                rng = min(max(rng, 300), 30 * 86400)
-                return self.send_json(col.store.history(rng, int((q.get("points") or ["360"])[0])))
+                rng = min(max(_qint(q, "range", 3600), 300), 30 * 86400)
+                return self.send_json(col.store.history(rng, min(max(_qint(q, "points", 360), 10), 2000)))
             if p == "/api/events":
-                return self.send_json(col.store.events(int((q.get("limit") or ["300"])[0])))
+                return self.send_json(col.store.events(min(max(_qint(q, "limit", 300), 1), 2000)))
             if p == "/api/snapshot":
                 return self.send_json(col.snapshot)
             if p == "/healthz":
@@ -207,7 +214,8 @@ def make_handler(cfg, col):
             return self.send_json({"error": "not found"}, 404)
 
         def save_throttle(self, body):
-            tc = cfg["throttle"]
+            live = cfg["throttle"]
+            tc = json.loads(json.dumps(live))   # validate everything on a copy; apply only if all of it is valid
             ints = {"custom_cap": (5, 100), "heavy_app_percent": (0, 100), "pause_gpu_percent": (0, 100),
                     "max_temp_c": (0, 110), "max_gpu_temp_c": (0, 110), "idle_minutes": (1, 240),
                     "min_level": (1, 90), "pause_level": (1, 20), "down_interval_s": (5, 3600),
@@ -218,8 +226,11 @@ def make_handler(cfg, col):
                     if k in body and body[k] is not None:
                         tc[k] = max(lo, min(hi, int(body[k])))
                 if "min_free_ram_gib" in body:
-                    tc["min_free_ram_gib"] = max(0.0, min(64.0, float(body["min_free_ram_gib"])))
-                for k in ("enabled", "idle_only", "low_priority"):
+                    v = float(body["min_free_ram_gib"])
+                    if not math.isfinite(v):
+                        raise ValueError("min_free_ram_gib must be a number")
+                    tc["min_free_ram_gib"] = max(0.0, min(64.0, v))
+                for k in ("enabled", "idle_only", "low_priority", "verify_boost", "huge_pages"):
                     if k in body:
                         tc[k] = bool(body[k])
                 if body.get("profile") in ("smart", "max", "balanced", "eco", "custom", "pause"):
@@ -238,9 +249,14 @@ def make_handler(cfg, col):
                         days = sorted({int(d) for d in (w.get("days") or range(7)) if 0 <= int(d) <= 6})
                         sched.append({"enabled": bool(w.get("enabled")), "start": st_, "end": en_, "profile": prof, "days": days})
                     tc["schedule"] = sched
-            except (TypeError, ValueError, AttributeError) as e:
+            except (TypeError, ValueError, AttributeError, OverflowError) as e:
                 return self.send_json({"ok": False, "error": str(e)}, 400)
+            cfg.data["throttle"] = tc   # one assignment: readers see the old or the new settings, never a mix
             cfg.save()
+            try:
+                col.throttle.write_dropin()   # e.g. huge pages on/off: applies on the miner's next start
+            except OSError:
+                pass
             col.broadcast("event", col.store.add_event("throttle", "info", {"action": "config", "profile": tc["profile"], "enabled": tc["enabled"]}))
             return self.send_json({"ok": True, "config": cfg.public_view()})
 

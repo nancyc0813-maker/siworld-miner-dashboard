@@ -371,6 +371,9 @@ struct DoneMsg {
 
 #[tauri::command]
 fn start_setup(app: AppHandle, rt: tauri::State<Runtime>) -> Result<(), String> {
+    if BUSY.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("正在更新儀表板，約 1 分鐘，請稍後再按。".into());
+    }
     {
         let mut b = rt.busy.lock().unwrap();
         if *b {
@@ -642,7 +645,7 @@ async fn do_update(app: AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())??;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let script = format!(
-            "Start-Sleep -Seconds 2; $p = Start-Process -FilePath '{}' -ArgumentList '/S' -Wait -PassThru; Start-Process -FilePath '{}'",
+            "Start-Sleep -Seconds 2; $p = Start-Process -FilePath '{}' -ArgumentList '/S' -Wait -PassThru; Add-Content -LiteralPath ($env:LOCALAPPDATA + '\\SIWORLD Miner\\logs\\app.log') -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' update installer exit ' + $p.ExitCode); Start-Process -FilePath '{}'",
             path.display().to_string().replace('\'', "''"),
             exe.display().to_string().replace('\'', "''")
         );
@@ -701,9 +704,7 @@ fn page_url(q: &str) -> tauri::Url {
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     #[cfg(windows)]
-    if common::preset_address().is_some() && relaunch_from_app_dir(&args) {
-        return;
-    }
+    retire_legacy_copy();
     let background = args.iter().any(|a| a == "--background");
     let resume = args.iter().any(|a| a == "--resume");
     // the personal build (address baked in) runs by itself on double-click: nothing to choose
@@ -799,12 +800,24 @@ pub fn run() {
                 if st.installed && !st.distro.is_empty() {
                     // also repairs the sign-in entry after an update or a moved install
                     win::register_autostart();
-                    if st.version != env!("CARGO_PKG_VERSION") {
+                    if ver_tuple(env!("CARGO_PKG_VERSION")) > ver_tuple(&st.version) {
                         // the app was updated: bring the dashboard inside WSL to the same version (miner untouched)
                         let hr = app.handle().clone();
                         std::thread::spawn(move || {
+                            // claim BUSY only if nothing else holds it; released even if the refresh panics
+                            if BUSY.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_err() {
+                                return;
+                            }
+                            struct Release;
+                            impl Drop for Release {
+                                fn drop(&mut self) {
+                                    BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+                                }
+                            }
+                            let _release = Release;
                             let mut s = common::load_state();
-                            match win::refresh_dashboard(&s) {
+                            let r = win::refresh_dashboard(&s);
+                            match r {
                                 Ok(()) => {
                                     s = common::load_state();
                                     s.version = env!("CARGO_PKG_VERSION").into();
@@ -872,51 +885,61 @@ mod tests {
     }
 }
 
-/// Personal build: a single .exe the owner double-clicks from Downloads, a USB stick or LINE.
-/// Copy it once to %LOCALAPPDATA%\SIWORLD Miner\ and run that copy, so the sign-in autostart keeps
-/// working after the downloaded file is moved or deleted. Returns true when this process should exit.
+/// Until 2.1.5 the personal build copied itself to %LOCALAPPDATA%\SIWORLD Miner\SIWORLD-Nancy.exe and ran
+/// that copy; updates then kept running (and autostarting) the old copy. Now everything runs from the
+/// installed exe. Once: close a running old copy (only the window/tray app; mining runs in WSL) and delete it.
+/// register_autostart() later points the sign-in entry at this exe.
 #[cfg(windows)]
-fn relaunch_from_app_dir(args: &[String]) -> bool {
-    let Ok(me) = std::env::current_exe() else { return false };
-    let target = common::app_dir().join("SIWORLD-Nancy.exe");
-    let same = |a: &std::path::Path, b: &std::path::Path| {
-        match (a.canonicalize(), b.canonicalize()) { (Ok(x), Ok(y)) => x == y, _ => false }
-    };
-    if same(&me, &target) {
-        return false;
+fn retire_legacy_copy() {
+    let legacy = common::app_dir().join("SIWORLD-Nancy.exe");
+    if !legacy.exists() {
+        return;
     }
-    // replace an older copy. A running older copy locks the file: close it first (only the app window/tray
-    // process; mining runs in WSL and keeps going), otherwise an update would keep running the old version
-    // and the sign-in autostart would start the old version again.
-    let tmp = target.with_extension("exe.new");
-    let mut copied = std::fs::copy(&me, &tmp).is_ok() && std::fs::rename(&tmp, &target).is_ok();
-    if !copied {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/IM", "SIWORLD-Nancy.exe"])
+    let Ok(me) = std::env::current_exe() else { return };
+    use std::os::windows::process::CommandExt;
+    if me.canonicalize().ok() == legacy.canonicalize().ok() {
+        // started from the old copy (old sign-in entry): hand over to the installed app, which then
+        // deletes this copy and points the sign-in entry at itself. Wait 2 s so the single-instance
+        // check in the installed app does not find this process still running.
+        let Some(base) = std::env::var_os("LOCALAPPDATA") else { return };
+        let installed = std::path::Path::new(&base).join("SIWORLD 礦機").join("SIWORLD-Miner.exe");
+        if !installed.exists() {
+            return; // nothing installed to hand over to: keep running from this copy
+        }
+        let args: Vec<String> = std::env::args().skip(1).map(|a| format!("'{}'", a.replace('\'', "''"))).collect();
+        let script = format!(
+            "Start-Sleep -Seconds 2; Start-Process -FilePath '{}'{}",
+            installed.display().to_string().replace('\'', "''"),
+            if args.is_empty() { String::new() } else { format!(" -ArgumentList {}", args.join(",")) }
+        );
+        if std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", &script])
             .creation_flags(0x0800_0000)
-            .output();
-        for _ in 0..10 {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            if std::fs::copy(&me, &tmp).is_ok() && std::fs::rename(&tmp, &target).is_ok() {
-                copied = true;
-                break;
-            }
+            .spawn()
+            .is_ok()
+        {
+            common::log("old SIWORLD-Nancy.exe copy started: handing over to the installed app");
+            std::process::exit(0);
         }
-        common::log(&format!("older running copy closed for the update: copied={copied}"));
+        return;
     }
-    if !copied {
-        let _ = std::fs::remove_file(&tmp);
-        common::log("could not copy the app to its folder; running from the downloaded file");
-        return false;
-    }
-    let mut cmd = std::process::Command::new(&target);
-    cmd.args(&args[1..]);
-    match cmd.spawn() {
-        Ok(_) => true,
-        Err(e) => {
-            common::log(&format!("could not start the copied app: {e}"));
-            false
+    // the old copy is only the window/tray app (closing its window just hides it), so end it directly
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/IM", "SIWORLD-Nancy.exe"])
+        .creation_flags(0x0800_0000)
+        .output();
+    for i in 0..10 {
+        if std::fs::remove_file(&legacy).is_ok() {
+            common::log("retired the old SIWORLD-Nancy.exe copy; running from the installed app");
+            return;
         }
+        if i == 4 {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/F", "/IM", "SIWORLD-Nancy.exe"])
+                .creation_flags(0x0800_0000)
+                .output();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
     }
+    common::log("could not remove the old SIWORLD-Nancy.exe copy (will retry next start)");
 }

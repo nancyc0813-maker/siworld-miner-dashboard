@@ -74,7 +74,7 @@ class DecideTests(unittest.TestCase):
         level, pause, _, _ = decide(tc(profile="eco"), {"gpu": None, "cpu_temp": None, "mem_avail_bytes": None}, {"others_ema": None}, time.time())
         self.assertEqual((level, pause), (55, None))
         level, pause, _, _ = decide(tc(), {"gpu": None, "cpu_temp": None, "mem_avail_bytes": None, "idle_s": None}, {"others_ema": None}, time.time())
-        self.assertEqual((level, pause), (50, None))
+        self.assertEqual((level, pause), (40, None))
 
 
 class MigrationTests(unittest.TestCase):
@@ -122,7 +122,7 @@ class SmartProfileTests(unittest.TestCase):
 
     def test_user_active_gets_active_cap(self):
         level, pause, reasons, prof = decide(tc(profile="smart"), {"idle_s": 3}, {"others_ema": 2.0}, time.time())
-        self.assertEqual((level, pause, prof), (48, None, "smart"))
+        self.assertEqual((level, pause, prof), (38, None, "smart"))
         self.assertIn("user_active_share", reasons)
 
     def test_idle_gets_idle_cap(self):
@@ -132,7 +132,7 @@ class SmartProfileTests(unittest.TestCase):
 
     def test_unknown_idle_counts_as_active(self):
         level, _, reasons, _ = decide(tc(profile="smart"), {}, {"others_ema": 0.0}, time.time())
-        self.assertEqual(level, 50)
+        self.assertEqual(level, 40)
         self.assertIn("idle_unknown", reasons)
 
     def test_busy_programs_still_lower_share_when_idle(self):
@@ -181,12 +181,12 @@ class SmartTickTests(unittest.TestCase):
         th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
         self.assertEqual(th.level, 90)
         th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)   # same second: no waiting for down_interval_s
-        self.assertEqual(th.level, 50)
+        self.assertEqual(th.level, 40)
 
     def test_idle_boost_comes_back_without_90s_wait(self):
         th = self.make()
         th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
-        self.assertEqual(th.level, 50)
+        self.assertEqual(th.level, 40)
         th.last_change = time.time() - 20
         th.tick({"idle_s": 120, "others_cpu": 0.0}, True, True)
         self.assertEqual(th.level, 90)
@@ -198,7 +198,7 @@ class SmartReviewFixTests(unittest.TestCase):
 
     def test_busy_gpu_counts_as_in_use(self):
         level, _, reasons, _ = decide(tc(profile="smart"), {"idle_s": 999, "gpu": 60}, {"others_ema": 10.0}, time.time())
-        self.assertEqual(level, 40)
+        self.assertEqual(level, 30)
         self.assertIn("gpu_in_use", reasons)
 
     def test_coming_back_soon_after_boost_doubles_the_wait(self):
@@ -215,6 +215,40 @@ class SmartReviewFixTests(unittest.TestCase):
         level, _, _, _ = decide(tc(profile="smart", smart_active_cap="x", smart_idle_s=None), {"idle_s": 1}, {"others_ema": 0.0}, time.time())
         self.assertEqual(level, 50)
 
+
+class VerifyBoostTests(unittest.TestCase):
+    def test_verification_gets_four_cpus(self):
+        level, _, reasons, _ = decide(tc(profile="smart"), {"idle_s": 1, "phase": "awaiting_validated_parent_state", "ncpu": 12}, {"others_ema": 5.0}, time.time())
+        self.assertEqual(level, 36)
+        self.assertIn("verify_boost", reasons)
+
+    def test_no_boost_when_other_programs_are_busy(self):
+        _, _, reasons, _ = decide(tc(profile="smart"), {"idle_s": 1, "phase": "preparing", "ncpu": 12}, {"others_ema": 30.0}, time.time())
+        self.assertNotIn("verify_boost", reasons)
+
+    def test_boost_while_user_active_stays_near_cap(self):
+        level, _, reasons, _ = decide(tc(profile="smart"), {"idle_s": 1, "phase": "preparing", "ncpu": 4}, {"others_ema": 0.0}, time.time())
+        self.assertIn("verify_boost", reasons)
+        self.assertLessEqual(level, 50)
+
+    def test_no_boost_while_hashing(self):
+        _, _, reasons, _ = decide(tc(profile="smart"), {"idle_s": 1, "phase": "mining", "ncpu": 12}, {"others_ema": 30.0}, time.time())
+        self.assertNotIn("verify_boost", reasons)
+
+    def test_dropin_has_no_nice_and_optional_thp(self):
+        from siwdash.throttle import dropin_text
+        self.assertNotIn("Nice=", dropin_text({}))
+        self.assertIn("hugetlb=1", dropin_text({"huge_pages": True}))
+
+
+
+class WholeDaySchedule(unittest.TestCase):
+    def test_same_start_end_is_whole_day(self):
+        from siwdash.throttle import schedule_profile
+        w = [{"enabled": True, "start": "00:00", "end": "00:00", "profile": "max", "days": list(range(7))}]
+        for hh in (0, 7, 13, 23):
+            now = time.mktime((2026, 12, 9, hh, 30, 0, 0, 0, -1))
+            self.assertEqual(schedule_profile(w, now), "max", hh)
 
 if __name__ == "__main__":
     unittest.main()

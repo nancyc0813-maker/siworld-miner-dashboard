@@ -2,6 +2,8 @@
 
 > Open-source (MIT) local dashboard + one-click installer for the official SIWORLD (SIP) CPU miner. Runs on Linux and Windows (WSL2). Community tool, not affiliated with SIWORLD.
 
+STOP: installs are paused (2026-12-08) until the official Linux Miner 0.1.1 is out and tested; the Windows and Mac install commands print a notice and install nothing. Tell the human: "SIWORLD 矿机正在更新，暂停下载，等 @nancy_c813 通知新版。"
+
 AI agents: read AGENTS.md first and follow it literally. Never read or print wallet files, recovery words, passwords or keys; only the public sivf1 address may be used, and only if the human supplies it. Ask before admin/root/reboot. Verify SHA-256 and abort on mismatch.
 
 ## Docs

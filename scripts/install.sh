@@ -127,8 +127,8 @@ if [ "${SIWDASH_NO_MINER:-0}" = "1" ]; then
 else
   say "looking up the official miner on $SITE/sivault.html"
   PAGE="$(curl_get --max-time 30 "$SITE/sivault.html")" || die "cannot reach $SITE/sivault.html (network or TLS). Re-run when the network is back."
-  REL="$(printf '%s' "$PAGE" | grep -oE "downloads/siworld-miner-[A-Za-z0-9._-]*-linux-$ARCH\.tar\.gz" | sort -u | tail -1)"
-  [ -n "$REL" ] || die "could not find a Linux $ARCH miner archive on the official page"
+  REL="$(printf '%s' "$PAGE" | grep -oE "downloads/siworld-miner-[A-Za-z0-9._-]*-linux-$ARCH\.tar\.gz" | sort -uV | tail -1)"
+  [ -n "$REL" ] || die "could not find a Linux $ARCH miner archive on the official page (miner links found: $(printf '%s' "$PAGE" | grep -oE 'downloads/siworld-miner[^"'"'"' ]*' | sort -u | tr '\n' ' '))"
   URL="$SITE/$REL"; NAME="$(basename "$REL")"
   say "official archive: $NAME"
   if [ "$CHECK" = "1" ]; then
@@ -148,17 +148,35 @@ else
     [ "$BHASH" = "$(sha256sum "$TMP/x/bin/siworld-miner" | awk '{print $1}')" ] || die "binary hash differs from BUILD.json. Refusing to install."
     say "miner binary SHA-256 verified against SHA256SUMS + BUILD.json: $BHASH"
     mkdir -p "$BIN_DIR"
+    RESTART_MINER=0
     if [ -x "$MINER" ] && [ "$(sha256sum "$MINER" | awk '{print $1}')" = "$BHASH" ]; then
       say "miner already installed and identical: $MINER"
     else
-      install -m 755 "$TMP/x/bin/siworld-miner" "$MINER.new" && mv -f "$MINER.new" "$MINER"
-      say "installed $MINER"
+      # official upgrade steps: verify, stop the old miner, replace the executable, restart
+      if [ "$HAS_SYSTEMD" = 1 ] && systemctl --user is-active --quiet siworld-miner.service; then
+        say "stopping the running miner to replace it with the new official version"
+        systemctl --user stop siworld-miner.service && RESTART_MINER=1
+        # whatever happens next, a miner this script stopped is started again
+        trap 'if [ "$RESTART_MINER" = 1 ]; then systemctl --user start siworld-miner.service || true; fi; rm -rf "$TMP"' EXIT
+      fi
+      if install -m 755 "$TMP/x/bin/siworld-miner" "$MINER.new" && mv -f "$MINER.new" "$MINER"; then
+        say "installed $MINER"
+      else
+        rm -f "$MINER.new"; die "could not replace $MINER (the old version is kept)"
+      fi
     fi
     if "$MINER" config verify-network >/dev/null 2>&1; then say "config verify-network: OK"; else warn "config verify-network failed (run it manually: $MINER config verify-network)"; fi
     if [ "$HAS_SYSTEMD" = 1 ]; then
       mkdir -p "$UNIT_DIR"
-      [ -f "$MINER_UNIT" ] || { install -m 644 "$TMP/x/systemd/siworld-miner.service" "$MINER_UNIT"; say "installed $MINER_UNIT (not started)"; }
-      systemctl --user daemon-reload
+      if [ ! -f "$MINER_UNIT" ]; then
+        install -m 644 "$TMP/x/systemd/siworld-miner.service" "$MINER_UNIT"; say "installed $MINER_UNIT (not started)"
+      elif ! cmp -s "$TMP/x/systemd/siworld-miner.service" "$MINER_UNIT"; then
+        install -m 644 "$TMP/x/systemd/siworld-miner.service" "$MINER_UNIT"; say "updated $MINER_UNIT from the official package"
+      fi
+      systemctl --user daemon-reload || true
+      if [ "$RESTART_MINER" = 1 ]; then
+        if systemctl --user start siworld-miner.service; then say "miner restarted on the new version"; RESTART_MINER=0; else warn "could not restart the miner: systemctl --user start siworld-miner.service"; fi
+      fi
     fi
   fi
 fi
@@ -211,6 +229,9 @@ except Exception: print('unknown')")
     if [ "$CONFIGURED" = "no" ]; then
       if [ "$HAS_SYSTEMD" = 1 ] && systemctl --user is-active --quiet siworld-miner.service; then systemctl --user stop siworld-miner.service; fi
       if "$MINER" config init "$PRESET" --reward-mode voyager >/dev/null; then say "miner configured with the preset payout address (Voyager reward mode)"; else die "miner rejected the preset address"; fi
+      # explicit thread count (the official default CPUs - 2): "auto" would shrink under the smart throttle's CPU quota
+      NT=$(( $(nproc) > 2 ? $(nproc) - 2 : 1 ))
+      if "$MINER" config threads "$NT" >/dev/null 2>&1; then say "miner threads: $NT"; else warn "could not set miner threads to $NT (kept the miner's default)"; fi
     else
       warn "the miner is already configured; leaving its mining config untouched"
     fi

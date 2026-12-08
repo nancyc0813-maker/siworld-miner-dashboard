@@ -31,6 +31,7 @@
   }
 
   function open(step) { ensureHost(); W.open = true; W.step = step == null ? 0 : step; W.result = null; host.hidden = false; draw(); }
+  addEventListener('keydown', e => { if (e.key === 'Escape' && W.open) close(true); });
   function close(dismiss) { W.open = false; if (host) host.hidden = true; if (dismiss) { sessionStorage.setItem('siwdash.wzDismiss', '1'); } }
 
   function dots() { return '<div class="wz-dots">' + [0, 1, 2, 3].map(i => `<i class="${i === W.step ? 'on' : i < W.step ? 'done' : ''}"></i>`).join('') + '</div>'; }

@@ -5,7 +5,7 @@ import sys
 import threading
 
 from . import __version__
-from .config import Config
+from .config import Config, DEFAULT_CONFIG_PATH
 from .store import Store
 from .collector import Collector
 from .server import serve
@@ -21,6 +21,9 @@ def main(argv=None):
                     help="download + verify the official web wallet files (no keys are created) and exit")
     ap.add_argument("--version", action="version", version="siwdash " + __version__)
     a = ap.parse_args(argv)
+    if a.demo and not a.config and not os.environ.get("SIWDASH_CONFIG"):
+        # the demo never writes the real dashboard settings
+        a.config = os.path.join(os.path.dirname(DEFAULT_CONFIG_PATH), "config-demo.json")
     cfg = Config(a.config)
     if a.init_config:
         if not os.path.exists(cfg.path):

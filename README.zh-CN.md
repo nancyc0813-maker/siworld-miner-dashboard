@@ -60,7 +60,7 @@ Mac：在终端机执行：curl -fsSL https://raw.githubusercontent.com/nancyc08
 到 [发布页](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases) 下载 `SIWORLD-Miner_…_x64-setup.exe`（Windows）或 `SIWORLD-Miner_…_aarch64.dmg`（Mac），可用同一页的 `SHA256SUMS` 核对。
 用浏览器下载的安装档没有付费签章，Windows 会跳“Windows 已保护您的电脑”，按“其他资讯 → 仍要执行”。
 
-- **钱包**：Windows 版用官方钱包程式在你的电脑上自动建立钱包，24 个助记词、密码和加密备份存在“C:\Users\你的名字\SIWORLD 钱包备份”（不放在 OneDrive 会同步的“文件”）。只存在你的电脑，不会上传。请自己保管，不要给任何人。
+- **钱包**：Windows 版用官方钱包程式在你的电脑上自动建立钱包，24 个助记词、密码和加密备份存在“C:\Users\你的名字\SIWORLD 錢包備份”（文件夹名是繁体字）（不放在 OneDrive 会同步的“文件”）。只存在你的电脑，不会上传。请自己保管，不要给任何人。
 - 这是**测试网**，挖到的币目前没有确定的价值。
 - 需要：AVX2 CPU（约 2015 年以后）、记忆体 12 GB 以上（建议 16 GB）、硬碟 15 GB。
 - 用过旧版（一行指令安装）：直接装新版，会**自动沿用原本的地址和资料**，并清掉旧版捷径。
@@ -120,19 +120,22 @@ powershell -ExecutionPolicy Bypass -File \\wsl$\Ubuntu\home\<你的使用者>\.l
 配置文件：`~/.config/siworld-dashboard/config.json`（权限 600，首次启动自动建立；范例见 [`config.example.json`](config.example.json)）。
 所有路径都可改：`miner_bin`、`miner_home`（同 `SIWORLD_MINER_HOME`）、`service`、`package_dir`（含 BUILD.json / NETWORK.json 的安装包文件夹，留空自动寻找）、`address_file`（选填，只能包含公开 `sivf1`/`si1p` 地址）、`port`。
 
-### 智能让位（默认 ECO）
+### 智能让位（默认：智能）
 
 | 设置 | 默认 | 说明 |
 |---|---|---|
-| `profile` | `eco` | `max`（不限）/ `balanced`（整机 75%）/ `eco`（整机 55%）/ `custom` / `pause` |
-| `heavy_app_percent` | 40 | 其他程序用掉整机 CPU 超过此值 → 暂停挖矿 |
-| `pause_gpu_percent` | 50 | GPU 忙碌（游戏、算图）→ 暂停 |
-| `max_temp_c` / `max_gpu_temp_c` | 85 / 83 | 读得到温度时，超过即暂停（Windows CPU 温度需 LibreHardwareMonitor 或系统允许的 ACPI 感测器，否则显示 n/a） |
-| `min_free_ram_gib` | 2 | 可用内存不足 → 暂停 |
+| `profile` | `smart` | `smart`（智能，见下）/ `max`（不限）/ `balanced`（75%）/ `eco`（55%）/ `custom` / `pause` |
+| `smart_active_cap` | 40 | 智能：你在用电脑（或读不到闲置时间、显卡在忙）时，矿工最多用整机 40% |
+| `smart_idle_cap` / `smart_idle_s` | 90 / 60 | 智能：鼠标键盘 60 秒没动就加到 90%；常被打断时等待时间会自动拉长（最多 300 秒） |
+| `verify_boost` | 开 | 矿工验证新区块那几秒暂时加速（你在用电脑时最多比上限多 10%；其他程序忙时不加速） |
+| `heavy_app_percent` | 0（关） | 其他程序用掉整机 CPU 超过此值 → 暂停挖矿 |
+| `pause_gpu_percent` | 0（关） | GPU 忙碌超过此值 → 暂停 |
+| `max_temp_c` / `max_gpu_temp_c` | 95 / 0（关） | 读得到温度时，超过即暂停（Windows CPU 温度需 LibreHardwareMonitor 或系统允许的 ACPI 感测器，否则显示 n/a） |
+| `min_free_ram_gib` | 0（关） | 可用内存低于此值 → 暂停 |
 | `idle_only` / `idle_minutes` | 关 / 5 | 只在电脑闲置 N 分钟后挖矿 |
-| `schedule` | 两组范例（停用） | 例如夜间 00:00–08:00 MAX、平日白天 ECO |
+| `schedule` | 两组范例（停用） | 例如夜间 00:00–08:00 MAX、平日白天 ECO；起止相同（00:00→00:00）＝整天 |
 | `pause_method` | `quota` | `quota`：限流到 1%，节点保持连接；`stop`：停止服务释放内存（只会重新启动自己停掉的矿工） |
-| `low_priority` | 开 | 所有矿工线程 nice 19、`CPUWeight=1`，并写入 drop-in 让之后每次启动都是最低优先权 |
+| `low_priority` | 开 | 挖矿线程（`eng2-pow-*`）nice 19、服务 `CPUWeight=1`；节点与验证线程维持一般优先级 |
 
 运作方式：每 3 秒取样，用 `systemctl --user set-property --runtime <service> CPUQuota=…` 即时调整（cgroup v2，不需重启矿工）；降速 15 秒内、升速至少间隔 90 秒、暂停后需稳定 60 秒才恢复，避免忽快忽慢。cgroup 不可用时退回 SIGSTOP/SIGCONT 工作周期。**它永远不会启动你手动停止的矿工。**
 
@@ -147,7 +150,7 @@ powershell -ExecutionPolicy Bypass -File \\wsl$\Ubuntu\home\<你的使用者>\.l
 - 只执行白名单指令（`siworld-miner status/--version/config verify-network/config threads/config randomx-mode`、`systemctl --user start/stop/restart/reset-failed/show/set-property`、`journalctl --user`），参数经验证，不经 shell。
 - 默认只听 `127.0.0.1`，检查 Host 标头（防 DNS rebinding）、POST 需要 CSRF token、严格 CSP。手机局域网存取需在设置打开 `lan.enabled`，并以随机 token 登录一次（`/?token=…`）。
 - Telegram token 只存在本机配置文件（600），介面不会回传显示；配置文件与历史数据库都在 `.gitignore`。
-- 这个 repo 不含任何人的地址、IP、使用者名称或机器路径；测试数据已匿名化。
+- 公开版不预设任何收款地址。repo 里唯一的地址是拥有者个人版构建设置（`.github/workflows/desktop.yml`）里她自己的公开收款地址；没有 IP、用户名或机器路径，测试数据已匿名化。
 
 ## 开发
 

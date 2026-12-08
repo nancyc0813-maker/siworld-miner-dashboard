@@ -17,7 +17,8 @@ The human gave you this repository link and wants SIWORLD mining set up. Do exac
 itself (30-second countdown); after you sign in, setup continues automatically. A wallet is created on your PC and its backup is saved in
 your user folder → SIWORLD 錢包備份. I will not open it."*
 
-**Windows 10/11** — one command (no admin needed). It downloads the newest release's installer, checks it against `SHA256SUMS`
+**Windows 10/11** — one command (no admin needed). `-Auto` can restart the PC once (30-second countdown), so send the message
+above and wait for the human's "yes" before running it. It downloads the newest release's installer, checks it against `SHA256SUMS`
 (stops on mismatch), installs it for the current user and opens it with `--auto`:
 Works the same from PowerShell, cmd or Git Bash:
 ```
@@ -25,7 +26,8 @@ powershell -NoP -c "[Net.ServicePointManager]::SecurityProtocol=3072; & ([script
 ```
 `--auto` starts the whole setup without any button: PC check → official wallet engine creates a wallet → WSL (one UAC prompt for the human)
 → at most ONE restart (it never loops; if WSL still fails after that restart it stops and shows the exact fix, e.g. enable VT-x/SVM in BIOS)
-→ Ubuntu 24.04 (SHA-256) → official miner from siworld.io (SHA-256 ×3) → mining starts and runs at every sign-in.
+→ Ubuntu 24.04 (SHA-256) → official miner from siworld.io (checked against the archive .sha256, SHA256SUMS and BUILD.json that siworld.io
+publishes; all three come from the same site) → mining starts and runs at every sign-in.
 Progress and errors: the app window, and `%LOCALAPPDATA%\SIWORLD Miner\logs\app.log` (safe to read; it never contains words or passwords).
 A PC that already has the miner (older installer) is reused: its payout address and data are kept.
 
@@ -65,7 +67,8 @@ The manual steps below are only for Linux, or when the human explicitly asks for
 | `uname -s` = `Linux`, `uname -m` = `x86_64` or `aarch64` | **Linux** (section 2) |
 | Inside WSL (`grep -qi microsoft /proc/version`) | **Linux in WSL** (section 2; the Windows side is already handled by section 3) |
 | Windows 10 2004+/11, 64-bit | **Windows** (section 3) |
-| macOS or anything else | **Unsupported** by the official CPU miner build. Tell the human; do not improvise. |
+| macOS on Apple silicon | Use the macOS one-line command in "Fastest path" (desktop app + official SIVault). Not section 2. |
+| Intel Mac or anything else | **Unsupported**. Tell the human; do not improvise. |
 
 Requirements: x86-64-v3 (AVX2) CPU on x86_64, ≥ 12 GiB RAM for Fast mode (≥ 10 GiB Light), ~15 GiB disk. The installers check this and warn.
 
@@ -81,16 +84,17 @@ systemctl --user show-environment >/dev/null && echo systemd-user-ok   # recomme
 ```
 If something is missing, tell the human what and how (e.g. `sudo apt install python3 curl`) and **ask** before running it.
 
-Download the installer **and verify it** (pinned release build), then dry-run, then install:
+Get the installer from the repository's main branch (a plain `git clone`; there is no separate signature for this script,
+so read it before running if the human wants that), then dry-run, then install:
 
 ```bash
 cd "$(mktemp -d)"
 git clone --depth 1 https://github.com/nancyc0813-maker/siworld-miner-dashboard.git && cd siworld-miner-dashboard/scripts
-# (Linux: the dashboard installer comes from the repo's main branch; it verifies the official miner's SHA-256 three ways itself)
+# install.sh checks the official miner against the hashes siworld.io publishes (archive .sha256, SHA256SUMS, BUILD.json binary hash)
 SIWDASH_CHECK=1 bash install.sh                      # dry run: checks only, changes nothing
 bash install.sh                                      # real install (no sudo)
 ```
-The installer downloads the official miner for the CPU architecture from siworld.io, verifies the published SHA-256 three ways (archive `.sha256`,
+The installer downloads the official miner for the CPU architecture from siworld.io, checks it against the three hash files siworld.io publishes (archive `.sha256`,
 `SHA256SUMS` inside, `BUILD.json`), runs `siworld-miner config verify-network`, installs `~/.local/bin/siworld-miner`, the systemd `--user` units and the
 dashboard, and **does not start or configure the miner**. It prints `dashboard healthy: …/healthz -> 200` on success.
 
@@ -129,7 +133,7 @@ The old `SIWORLD-Setup.bat` / `SIWORLD-Online.ps1` installers are withdrawn: do 
 Do not click UAC prompts for the human. Do not restart the PC without asking.
 
 ## 4. What to report to the human
-The dashboard URL, whether `/healthz` is 200, miner phase/hashrate, which profile (ECO), the verified miner SHA-256, and what was changed on disk. Nothing else — never the address-file or wallet contents.
+The dashboard URL, whether `/healthz` is 200, miner phase/hashrate, which profile (smart by default), the verified miner SHA-256, and what was changed on disk. Nothing else — never the address-file or wallet contents.
 
 ## 5. If something fails
 Read the installer's last lines, then `journalctl --user -u siworld-dashboard -n 50` / `-u siworld-miner -n 50`. Do not “fix” by weakening security, running as root, or using

@@ -23,6 +23,8 @@
   const LV = { debug: 0, info: 1, warn: 2, error: 3 };
 
   // ---------- i18n ----------
+  const has = k => ((I18N[S.lang] || I18N.zh)[k] ?? I18N.zh[k]) != null;
+  const tf = (k, f) => has(k) ? t(k) : f;   // translated label, or the fallback when there is no key
   const t = (k, v) => { let s = (I18N[S.lang] || I18N.zh)[k] ?? I18N.zh[k] ?? k; if (v) for (const [a, b] of Object.entries(v)) s = s.split('{' + a + '}').join(b); return s; };
   function applyLang() {
     document.documentElement.lang = LANG_HTML[S.lang] || 'en';
@@ -48,7 +50,7 @@
   let firstPaint = true;
   function setText(id, v) {
     const e = typeof id === 'string' ? $(id) : id; if (!e) return; const s = String(v);
-    const rolling = FX.high() && e.classList.contains('mono') && /\d/.test(s) && s.length <= 24;
+    const rolling = FX.high() && e.classList.contains('mono') && /\d/.test(s) && s.length <= 14 && !/\s\S+\s/.test(s) && !e.dataset.noOdo;
     if (rolling) { FX.odo(e, s, firstPaint); return; }
     if (e._parts) FX.plain(e, s);
     if (e.textContent !== s) { e.textContent = s; if (FX.high()) { e.classList.remove('flash-num'); void e.offsetWidth; e.classList.add('flash-num'); } }
@@ -213,7 +215,9 @@
     setText('#load', sys.load ? sys.load.map(x => x.toFixed(2)).join(' ') : NA());
 
     // memory
-    const mem = sys.mem || {}, rss = st.miner_rss_bytes || (sys.proc || {}).rss;
+    const rss = st.miner_rss_bytes || (sys.proc || {}).rss;
+    const winMem = win && wm.mem_total_bytes != null && wm.mem_avail_bytes != null;
+    const mem = winMem ? { total: wm.mem_total_bytes, available: wm.mem_avail_bytes } : (sys.mem || {});
     const used = mem.total && mem.available ? mem.total - mem.available : null;
     C.donut($('#memDonut'), [{ v: rss || 0, c: '#22e5ff', glow: true }, { v: Math.max(0, (used || 0) - (rss || 0)), c: '#b14dff' }, { v: mem.available || 0, c: 'rgba(255,255,255,.14)' }]);
     setText('#rss', bytes(rss)); setText('#memOther', used != null ? bytes(Math.max(0, used - (rss || 0))) : NA()); setText('#memAvail', bytes(mem.available));
@@ -234,7 +238,7 @@
     if (hw.maximum_threads) sl.max = hw.maximum_threads;
     if (!S.thrDirty) { sl.value = st.threads || hw.recommended_threads || 1; }
     updSlider();
-    $('#thrHint').textContent = hw.recommended_threads ? t('recommended', { r: hw.recommended_threads, m: hw.maximum_threads }) : '';
+    $('#thrHint').textContent = hw.recommended_threads ? t('recommended', { r: hw.recommended_threads, p: hw.physical_cores ?? '?', m: hw.maximum_threads }) : '';
     if (S.rxSel == null) S.rxSel = st.randomx_preference || 'auto';
     $$('#rxSeg button').forEach(x => x.classList.toggle('on', x.dataset.v === S.rxSel));
     $('#thrApply').disabled = $('#thrAuto').disabled = $('#rxApply').disabled = busy;
@@ -252,7 +256,7 @@
 
     // network
     setText('#mesh', node.mesh_neighbors ?? NA()); setText('#verAddr', node.verified_addresses ?? NA());
-    setText('#inbound', node.inbound_reachable == null ? NA() : (node.inbound_reachable ? 'yes' : 'no (outbound-only)'));
+    setText('#inbound', node.inbound_reachable == null ? NA() : (node.inbound_reachable ? t('yes') : t('inbound_no')));
     setText('#reorg', node.reorganization_status || NA());
     $('#peerTbl tbody').innerHTML = (node.peers || []).map(p => `<tr><td>${esc(p.ordinal)}</td><td>${p.head_height == null ? NA() : num(p.head_height)}</td><td>${p.caught_up ? '✓' : '…'}</td><td>${p.initiator ? 'out' : 'in'}</td></tr>`).join('') || `<tr><td colspan="4">${NA()}</td></tr>`;
     renderStatic(stc, st);
@@ -341,7 +345,7 @@
     const icon = { pending: '○', running: '◌', ok: '✓', failed: '✗' };
     box.innerHTML = `<div class="row-between"><b>${esc(j.action)} ${esc(j.value ?? '')}</b><span class="tag ${j.state === 'ok' ? 'good' : j.state === 'failed' ? 'bad' : 'warn'}">${j.state === 'ok' ? t('job_ok') : j.state === 'failed' ? t('job_failed') : '…'}</span></div>` +
       j.steps.map(s => `<div class="st ${s.state}"><b>${icon[s.state] || '?'}</b><span>${esc(s.name)}</span></div>${s.output ? `<pre>${esc(s.output)}</pre>` : ''}`).join('');
-    if (S.jobId !== j.id + j.state && j.state !== 'running' && S.jobId) toast((j.state === 'ok' ? '✓ ' : '✗ ') + j.action + ' ' + (j.value || ''), j.state === 'ok' ? 'success' : 'error');
+    if (S.jobId !== j.id + j.state && j.state !== 'running' && S.jobId) toast((j.state === 'ok' ? '✓ ' : '✗ ') + (j.action === 'service' && j.value ? tf(j.value, j.value) : tf(j.action, j.action) + (j.value ? ' ' + j.value : '')) + (j.state === 'ok' ? '' : ' · ' + t('job_failed')), j.state === 'ok' ? 'success' : 'error');
     S.jobId = j.id + j.state;
   }
 
@@ -458,7 +462,7 @@
   function moveInd() {
     const nav = $('#nav'), on = nav && nav.querySelector('button.on'), ind = nav && nav.querySelector('.nav-ind');
     if (!on || !ind) return;
-    ind.style.left = on.offsetLeft + 'px'; ind.style.width = on.offsetWidth + 'px';
+    ind.style.left = on.offsetLeft + 'px'; ind.style.width = on.offsetWidth + 'px'; ind.style.top = on.offsetTop + 'px'; ind.style.height = on.offsetHeight + 'px'; ind.style.bottom = 'auto';
   }
   addEventListener('resize', moveInd);
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(moveInd);
@@ -490,10 +494,10 @@
   });
   $('#thLegend').innerHTML = '<span><i style="background:#22e5ff"></i><b data-i18n="th_cpu_series"></b></span><span><i style="background:#ff9b3d"></i><b data-i18n="th_others_series"></b></span><span><i style="background:#3dff9e"></i><b data-i18n="th_level_series"></b></span>';
   const RS_BAD = new Set(['cpu_hot', 'gpu_hot', 'ram_low']);
-  const RS_GOOD = new Set(['full_power', 'cap', 'idle_boost', 'user_active_share']);
+  const RS_GOOD = new Set(['full_power', 'cap', 'idle_boost', 'user_active_share', 'verify_boost']);
   function thEvText(d) {
-    const a = t('a_' + d.action) || d.action;
-    const r = (d.reason || '').split(',').filter(Boolean).map(x => t('rs_' + x)).join(' · ');
+    const a = tf('a_' + d.action, d.action);
+    const r = (d.reason || '').split(',').filter(Boolean).map(x => tf('rs_' + x, x)).join(' · ');
     const lvl = d.to === undefined ? '' : (d.to === null ? ' → ' + t('unlimited') : ' → ' + d.to + '%');
     return a + lvl + (r ? ' · ' + r : '') + (d.text ? ' · ' + d.text : '');
   }
@@ -510,10 +514,11 @@
     const cores = (S.snap && S.snap.system && S.snap.system.cores) || [];
     FX.cores($('#thCores'), cores, t('core_grid'));
     const known = cores.filter(v => v != null); $('#ccAvg').textContent = known.length ? Math.round(known.reduce((a, b) => a + b, 0) / known.length) + '%' : '';
-    $('#thReasons').innerHTML = (th.reasons || []).map(r => `<span class="chip ${RS_BAD.has(r) ? 'bad' : RS_GOOD.has(r) ? 'good' : 'warn'}">${esc(t('rs_' + r))}</span>`).join('');
+    $('#thReasons').innerHTML = (th.resume_in_s != null ? `<span class="chip warn">${esc(t('th_resume_in', { n: th.resume_in_s }))}</span>` : '') +
+      (th.reasons || []).map(r => `<span class="chip ${RS_BAD.has(r) ? 'bad' : RS_GOOD.has(r) ? 'good' : 'warn'}">${esc(tf('rs_' + r, r))}</span>`).join('');
     $$('#thProfile button').forEach(b => b.classList.toggle('on', b.dataset.p === th.configured_profile));
     const src = m.source === 'windows' ? t('src_windows') : m.source === 'demo' ? t('src_demo') : t('src_linux');
-    $('#thMeta').textContent = `${src} · ${t('mech')}: ${th.mechanism}${th.profile && th.profile !== th.configured_profile ? ' · ' + t('schedule') + ': ' + (t('p_' + th.profile) || th.profile.toUpperCase()) : ''}${th.last_change ? ' · ' + t('last_change') + ' ' + fmtTime(th.last_change) : ''}${th.last_error ? ' · ⚠ ' + th.last_error : ''}${m.windows_error ? ' · ⚠ ' + m.windows_error : ''}`;
+    $('#thMeta').textContent = `${src} · ${t('mech')}: ${th.mechanism}${th.profile && th.profile !== th.configured_profile ? ' · ' + t('schedule') + ': ' + tf('p_' + th.profile, th.profile.toUpperCase()) : ''}${th.last_change ? ' · ' + t('last_change') + ' ' + fmtTime(th.last_change) : ''}${th.last_error ? ' · ⚠ ' + th.last_error : ''}${m.windows_error ? ' · ⚠ ' + m.windows_error : ''}`;
     const cfg = (S.cfg && S.cfg.throttle) || {};
     const pct = v => v == null ? NA() : Math.round(v) + '%';
     const tiles = [
@@ -524,7 +529,7 @@
       ['m_ctemp', m.cpu_temp == null ? NA() : m.cpu_temp.toFixed(0) + ' °C', m.cpu_temp == null ? null : m.cpu_temp / 1.1, (th.reasons || []).includes('cpu_hot')],
       ['m_gtemp', m.gpu_temp == null ? NA() : m.gpu_temp.toFixed(0) + ' °C', m.gpu_temp == null ? null : m.gpu_temp / 1.1, (th.reasons || []).includes('gpu_hot')],
       ['m_ram', bytes(m.mem_avail_bytes), m.mem_avail_bytes && m.mem_total_bytes ? 100 * m.mem_avail_bytes / m.mem_total_bytes : null, (th.reasons || []).includes('ram_low')],
-      ['m_idle', m.idle_s == null ? NA() : dur(m.idle_s), m.idle_s == null ? null : Math.min(100, m.idle_s / ((th.profile === 'smart' ? (cfg.smart_idle_s || 60) / 60 : (cfg.idle_minutes || 5)) * 60) * 100), (th.reasons || []).includes('user_active')],
+      ['m_idle', m.idle_s == null ? NA() : dur(m.idle_s), m.idle_s == null ? null : Math.min(100, m.idle_s / (th.profile === 'smart' ? (th.smart_need_idle_s || cfg.smart_idle_s || 60) : (cfg.idle_minutes || 5) * 60) * 100), (th.reasons || []).includes('user_active')],
     ];
     $('#thMetrics').innerHTML = tiles.map(([k, v, p, al]) => `<div class="mt${al ? ' alert' : ''}"><span>${esc(t(k))}</span><b>${esc(v)}</b><div class="bar"><i style="width:${p == null ? 0 : Math.max(0, Math.min(100, p)).toFixed(0)}%"></i></div></div>`).join('');
     const hist = S.events.filter(e => e.kind === 'throttle').slice(0, 30);
@@ -538,7 +543,7 @@
     $('#thSched').innerHTML = (tc.schedule || []).map((w, n) => `<div class="sched" data-n="${n}">
       <label class="switch"><input type="checkbox" data-s="enabled" ${w.enabled ? 'checked' : ''}><i></i></label>
       <input type="time" data-s="start" value="${esc(w.start)}"> → <input type="time" data-s="end" value="${esc(w.end)}">
-      <select data-s="profile">${['smart', 'max', 'balanced', 'eco', 'custom', 'pause'].map(p => `<option value="${p}" ${w.profile === p ? 'selected' : ''}>${p === 'smart' ? t('p_smart') : p.toUpperCase()}</option>`).join('')}</select>
+      <select data-s="profile">${['smart', 'max', 'balanced', 'eco', 'custom', 'pause'].map(p => `<option value="${p}" ${w.profile === p ? 'selected' : ''}>${esc(tf('p_' + p, p.toUpperCase()))}</option>`).join('')}</select>
       <div class="days">${[0, 1, 2, 3, 4, 5, 6].map(d => `<button type="button" data-d="${d}" class="${(w.days || []).includes(d) ? 'on' : ''}">${esc(dayChar(d))}</button>`).join('')}</div></div>`).join('');
     $$('#thSched .days button').forEach(b => b.onclick = () => b.classList.toggle('on'));
   }
@@ -549,7 +554,7 @@
       body.schedule = $$('#thSched .sched').map(r => ({ enabled: r.querySelector('[data-s=enabled]').checked, start: r.querySelector('[data-s=start]').value,
         end: r.querySelector('[data-s=end]').value, profile: r.querySelector('[data-s=profile]').value, days: $$('#thSched .sched[data-n="' + r.dataset.n + '"] .days button.on').map(b => +b.dataset.d) }));
     }
-    try { const r = await api('/api/throttle/config', body); S.cfg = r.config; fillThrottleForm(); toast('✓ ' + t('saved'), 'success', 2000); }
+    try { const r = await api('/api/throttle/config', body); S.cfg = r.config; fillThrottleForm(); if (body.profile) $$('#thProfile button').forEach(b => b.classList.toggle('on', b.dataset.p === body.profile)); toast('✓ ' + t('saved'), 'success', 2000); }
     catch (e) { toast('✗ ' + e.message, 'error'); }
   }
   $('#thEnabled').onchange = e => saveThrottle({ enabled: e.target.checked });
@@ -564,7 +569,7 @@
     es.addEventListener('snapshot', m => render(JSON.parse(m.data)));
     es.addEventListener('log', m => addLog(JSON.parse(m.data)));
     es.addEventListener('chain', m => { S.chain = JSON.parse(m.data); renderChain(); });
-    es.addEventListener('event', m => { const e = JSON.parse(m.data); S.events.unshift(e); renderTimeline(); if (e.kind === 'alert') toast(evText(e), e.severity === 'success' ? 'success' : 'warning', 7000); });
+    es.addEventListener('event', m => { const e = JSON.parse(m.data); S.events.unshift(e); if (S.events.length > 500) S.events.length = 500; renderTimeline(); if (e.kind === 'alert') toast(evText(e), e.severity === 'success' ? 'success' : 'warning', 7000); });
     es.addEventListener('alert_delivery', m => { const d = JSON.parse(m.data); for (const [k, v] of Object.entries(d.results || {})) if (!v.ok) toast(`${k} ✗ ${v.detail}`, 'error'); });
   }
 

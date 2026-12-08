@@ -97,6 +97,7 @@ main{position:relative;z-index:1;max-width:1560px;margin:0 auto;padding:18px max
 .kv1>div b{margin-left:auto}
 .kv1 span,.kv2 span,.kv3 span{font-size:11px;color:var(--tx3);letter-spacing:.04em}
 .kv1 b,.kv2 b,.kv3 b{font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kv3 b{font-size:clamp(12px,1.05vw,15px);white-space:normal;overflow-wrap:anywhere}
 
 /* gauge */
 .gauge-wrap{position:relative;width:220px;max-width:100%;aspect-ratio:1;margin:0 auto}
@@ -283,7 +284,7 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 .mt .bar{height:5px;margin-top:6px}
 .mt.alert{border-color:rgba(255,77,106,.5);box-shadow:0 0 18px rgba(255,77,106,.15)}
 .th-chart .chart{height:190px}
-.th-hist{list-style:none;margin:8px 0 0;padding:0;max-height:110px;overflow:auto;font:12px var(--mono);color:var(--tx2)}
+.th-hist{list-style:none;margin:8px 0 0;padding:0 0 14px;max-height:132px;overflow:auto;-webkit-mask-image:linear-gradient(#000 80%,transparent);mask-image:linear-gradient(#000 80%,transparent);font:12px var(--mono);color:var(--tx2)}
 .th-hist li{padding:3px 0;border-bottom:1px solid rgba(255,255,255,.04)}
 .th-hist li b{color:var(--tx3);font-weight:400;margin-right:8px}
 .th-adv{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
@@ -300,7 +301,9 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 @media (max-width:1280px){.th-grid{grid-template-columns:240px 1fr}.th-chart{grid-column:1/-1}}
 @media (max-width:760px){.th-grid{grid-template-columns:1fr}}
 @media (max-width:1280px){.hero{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media (max-width:900px){.topbar{flex-wrap:wrap}.nav{order:3;flex-basis:100%;margin:6px 0 0}.mined-big{font-size:40px}}
+@media (max-width:1240px){.topbar{flex-wrap:wrap}.nav{order:3;flex-basis:100%;margin:6px 0 0;width:max-content;max-width:100%}}
+@media (max-width:900px){.mined-big{font-size:40px}}
+@media (max-width:640px){.nav{flex-wrap:wrap;border-radius:18px;width:auto}.nav button{padding:6px 10px;font-size:13px}}
 @media (max-width:980px){.three{grid-template-columns:1fr 1fr}.three .control{grid-column:1/-1}}
 @media (max-width:760px){
   .hero,.two,.three{grid-template-columns:1fr}

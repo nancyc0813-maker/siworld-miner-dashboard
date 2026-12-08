@@ -9,7 +9,7 @@ APP = os.path.join(ROOT, "siwdash", "web", "app.js")
 
 
 def _keys(block: str):
-    return re.findall(r'(?:(?<=\{)|(?<=,))\s*([A-Za-z_]\w*):"', block)
+    return re.findall(r'(?:^|(?<=\{)|(?<=,))\s*([A-Za-z_]\w*):"', block)
 
 
 def _block(src: str, name: str) -> str:
@@ -102,3 +102,25 @@ class I18nTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ThrottleLabels(unittest.TestCase):
+    """Every reason/action the throttle can emit has a label in all three languages (no raw keys on screen)."""
+
+    def test_all_reasons_translated(self):
+        src = open(I18N, encoding="utf-8").read()
+        th = open(os.path.join(ROOT, "siwdash", "throttle.py"), encoding="utf-8").read()
+        reasons = set(re.findall(r'(?:raw\.append|reason, = |release)\("([a-z_]+)"\)', th))
+        reasons |= set(re.findall(r'\["([a-z_]+)"\]', th)) & {"schedule_pause", "full_power", "cap", "others_busy",
+                                                             "verify_boost", "miner_stopped"}
+        reasons |= set(re.findall(r'mode, reason = "\w+", "([a-z_]+)"', th))
+        reasons |= {"others_busy", "verify_boost", "disabled"}
+        actions = set(re.findall(r'self\.log\("([a-z_]+)"', th)) | {"config"}
+        for lang in ("zh", "zh-CN", "en"):
+            keys = set(_keys(_block(src, lang)))
+            for r in sorted(reasons):
+                self.assertIn("rs_" + r, keys, (lang, r))
+            for a in sorted(actions):
+                self.assertIn("a_" + a, keys, (lang, a))
+            for p in ("smart", "max", "balanced", "eco", "custom", "pause"):
+                self.assertIn("p_" + p, keys, (lang, p))

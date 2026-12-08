@@ -60,13 +60,15 @@ def next_subsidy_change(height):
     return {"height": nxt, "blocks_left": nxt - h, "subsidy": subsidy(nxt)}
 
 
-def estimate(my_hps, expected_hashes_per_block, height, block_seconds=None):
+def estimate(my_hps, expected_hashes_per_block, height, block_seconds=None, mode="voyager"):
     """Expected blocks for a hashrate given the network target. Statistical estimate only."""
     if not my_hps or my_hps <= 0 or not expected_hashes_per_block:
         return None
     eta = expected_hashes_per_block / my_hps
     per_day = 86400.0 / eta
     v = voyager(max(height or 1, 1))
+    if str(mode or "").lower() == "holder":
+        v = dict(holder(max(height or 1, 1)), burn=0, voyager_to_pool=0)
     out = {
         "seconds_per_block": eta,
         "blocks_per_day": per_day,

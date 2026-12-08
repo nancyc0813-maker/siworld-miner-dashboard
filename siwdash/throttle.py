@@ -16,7 +16,18 @@ import time
 
 PROFILES = {"max": 95, "balanced": 75, "eco": 55}
 DROPIN_NAME = "50-siwdash-priority.conf"
-DROPIN = "# Written by SIWORLD Miner Dashboard: run the miner at the lowest CPU/IO priority.\n[Service]\nNice=19\nCPUWeight=1\nIOSchedulingClass=idle\n"
+# The miner's own block verification (ZK proofs, 4 rayon threads) must not be starved: only the hashing
+# threads (named eng2-pow-*) are niced at run time, so the unit itself no longer sets Nice=19.
+# Nice/CPUWeight only rank processes inside the WSL VM; Windows programs are protected by the CPU quota.
+DROPIN = "# Written by SIWORLD Miner Dashboard.\n[Service]\nCPUWeight=1\n"
+# Optional: let glibc back the RandomX dataset with transparent huge pages (no root, no reserved memory).
+DROPIN_THP = "Environment=GLIBC_TUNABLES=glibc.malloc.hugetlb=1\n"
+# Phases where the miner is not hashing but verifying/preparing: give it room so it gets back to hashing sooner.
+VERIFY_PHASES = ("awaiting_validated_parent_state", "preparing", "refilling")
+
+
+def dropin_text(tc):
+    return DROPIN + (DROPIN_THP if tc.get("huge_pages") else "")
 
 
 def _run(argv, timeout=20):
@@ -45,8 +56,11 @@ def schedule_profile(schedule, now=None):
         except (KeyError, ValueError):
             continue
         days = w.get("days") or list(range(7))
-        inside = (a <= minute < b) if a <= b else (minute >= a or minute < b)
-        day = wd if (a <= b or minute >= a) else (wd - 1) % 7
+        if a == b:                      # same start and end (e.g. 00:00 -> 00:00) = the whole day
+            inside, day = True, wd
+        else:
+            inside = (a <= minute < b) if a < b else (minute >= a or minute < b)
+            day = wd if (a < b or minute >= a) else (wd - 1) % 7
         if inside and day in days:
             return w.get("profile", "eco")
     return None
@@ -143,8 +157,20 @@ def decide(tc, m, state, now):
     tag = [smart_reason] if smart_reason else ["cap"]
     if budget < floor:
         # other programs are busy: keep mining at the floor instead of stopping
-        return floor, None, tag + ["others_busy"], profile
-    return round(min(100.0, budget)), None, tag, profile
+        level, tag = floor, tag + ["others_busy"]
+    else:
+        level = round(min(100.0, budget))
+    # verifying a new block uses 4 threads; under a low quota that step took longer and nothing was mined meanwhile
+    # Never when other programs are busy; while the user is at the PC at most 10 points over the smart cap.
+    if m.get("phase") in VERIFY_PHASES and tc.get("verify_boost", True) and "others_busy" not in tag:
+        ncpu = m.get("ncpu") or os.cpu_count() or 4
+        need = min(95, -(-400 // max(1, int(ncpu))) + 2)   # about 4 CPUs worth of the machine
+        if state.get("smart_mode") == "active":
+            need = min(need, cap + 10)
+        need = min(need, tc.get("smart_idle_cap", 90))
+        if level < need:
+            level, tag = need, tag + ["verify_boost"]
+    return level, None, tag, profile
 
 
 class Throttle:
@@ -241,6 +267,9 @@ class Throttle:
         try:
             for tid in os.listdir("/proc/%d/task" % pid):
                 try:
+                    with open("/proc/%d/task/%s/comm" % (pid, tid)) as f:
+                        if not f.read().startswith("eng2-pow"):
+                            continue   # leave verification/network threads at normal priority
                     if os.getpriority(os.PRIO_PROCESS, int(tid)) < 19:
                         os.setpriority(os.PRIO_PROCESS, int(tid), 19)
                         n += 1
@@ -254,20 +283,21 @@ class Throttle:
             self.log("low_priority", {"pid": pid, "reniced": n})
 
     def write_dropin(self):
-        """Persist Nice=19 / CPUWeight=1 for future starts. Does not start or restart anything."""
+        """Persist CPUWeight=1 (and optional huge pages) for future starts. Does not start or restart anything."""
         if not self.tc().get("low_priority", True):
             return False
         d = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "systemd", "user", self.unit + ".d")
         p = os.path.join(d, DROPIN_NAME)
+        want = dropin_text(self.tc())
         try:
             with open(p, encoding="utf-8") as f:
-                if f.read() == DROPIN:
+                if f.read() == want:
                     return False
         except OSError:
             pass
         os.makedirs(d, exist_ok=True)
         with open(p, "w", encoding="utf-8") as f:
-            f.write(DROPIN)
+            f.write(want)
         _run(["systemctl", "--user", "daemon-reload"])
         return True
 
@@ -325,12 +355,13 @@ class Throttle:
             else:
                 cur = 100 if self.level is None else self.level
                 tgt = 100 if target is None else target
-                # smart: the user just came back -> give the CPU back now; boost after idle without the long wait
                 # smart: only the switch itself is fast (user back -> give the CPU back now; idle -> boost
                 # without the 90 s wait); small ups and downs from other programs keep the normal pace
                 mode, since_sw = self.state.get("smart_mode"), now - self.state.get("smart_since", 0)
                 down_wait = 0 if mode == "active" and since_sw < 30 else tc.get("down_interval_s", 15)
                 up_wait = min(15, tc.get("up_interval_s", 90)) if mode == "idle" and since_sw < 120 else tc.get("up_interval_s", 90)
+                if "verify_boost" in reasons:
+                    up_wait = 0   # verification runs for seconds, not minutes
                 if tgt < cur - hyst and since >= down_wait:
                     self._apply(target, reasons)
                 elif tgt > cur + hyst and since >= up_wait:
@@ -370,7 +401,10 @@ class Throttle:
                 "reasons": self.reasons, "mechanism": self.mechanism, "last_error": self.last_error,
                 "last_change": int(self.last_change * 1000) if self.last_change else None,
                 "others_ema": self.state.get("others_ema"), "metrics": self.last_metrics,
-                "stopped_by_throttle": self.stopped_by_throttle, "cap": self._cap_view(tc)}
+                "stopped_by_throttle": self.stopped_by_throttle, "cap": self._cap_view(tc),
+                "smart_need_idle_s": self.state.get("smart_need"),
+                "resume_in_s": (max(0, int(tc.get("resume_after_s", 60) - (time.time() - self.clear_since)))
+                                if self.paused and self.clear_since else None)}
 
     def _cap_view(self, tc):
         prof = self.profile or tc.get("profile")

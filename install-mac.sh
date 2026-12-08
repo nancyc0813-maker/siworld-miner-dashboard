@@ -10,6 +10,12 @@ set -euo pipefail
 REPO=nancyc0813-maker/siworld-miner-dashboard
 APPS="${SIWORLD_APPS:-/Applications}"
 fail() { printf '\n安裝停止：%s\n' "$1" >&2; exit 1; }
+# 暫停下載中：等官方 Linux Miner 0.1.1 上線並驗證後才恢復（恢復時改成 0）。
+SIWORLD_PAUSED=1
+if [ "$SIWORLD_PAUSED" = 1 ] && [ "${SIWORLD_FORCE_PAUSED:-}" != 1 ]; then
+  printf '暫停下載中：正在等官方 Linux Miner 0.1.1，上線並測試後才開放。這次沒有下載或安裝任何東西。\nPaused: waiting for the official Linux Miner 0.1.1. Nothing was downloaded or installed.\n'
+  exit 0
+fi
 
 [ "$(uname -s)" = Darwin ] || fail '這個指令只給 Mac 用。'
 [ "$(uname -m)" = arm64 ] || fail '官方只支援 Apple 晶片（M1 以後）的 Mac。'
@@ -64,9 +70,18 @@ hdiutil attach -nobrowse -readonly -quiet -mountpoint "$MNT" "$WORK/$DMG_NAME"
 APP_SRC="$(find "$MNT" -maxdepth 1 -name '*.app' -print -quit)"
 [ -n "$APP_SRC" ] || fail 'dmg 裡找不到程式。'
 APP_DST="$APPS/$(basename "$APP_SRC")"
-rm -rf "$APP_DST"
-ditto "$APP_SRC" "$APP_DST"
-xattr -dr com.apple.quarantine "$APP_DST" 2>/dev/null || true
+# copy next to the old app first, then swap: a failed copy never leaves the user without an app
+NEW="$APPS/.siworld-new-$$.app"
+rm -rf "$NEW"
+ditto "$APP_SRC" "$NEW" || { rm -rf "$NEW"; fail '複製程式失敗，舊版沒有被動到。'; }
+xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true
+if [ -e "$APP_DST" ]; then
+  OLD="$APPS/.siworld-old-$$.app"
+  { mv "$APP_DST" "$OLD" && mv "$NEW" "$APP_DST"; } || { [ -e "$OLD" ] && [ ! -e "$APP_DST" ] && mv "$OLD" "$APP_DST"; rm -rf "$NEW"; fail '替換程式失敗，已還原舊版。'; }
+  rm -rf "$OLD" 2>/dev/null || true
+else
+  mv "$NEW" "$APP_DST"
+fi
 echo "    已安裝：$APP_DST"
 
 if [ "${SIWORLD_NO_LAUNCH:-}" = 1 ]; then echo '5/5 略過開啟（測試模式）。'; else echo '5/5 打開「SIWORLD 礦機」…'; open "$APP_DST"; fi

@@ -153,6 +153,10 @@ class Collector:
                     proc["rss"] = int(line.split()[1]) * 1024
                 elif line.startswith("Threads:"):
                     proc["threads"] = int(line.split()[1])
+            # how much of the miner's memory is on huge pages (RandomX is much faster on them)
+            for line in _read("/proc/%d/smaps_rollup" % pid).splitlines():
+                if line.startswith("AnonHugePages:"):
+                    proc["huge_pages_bytes"] = int(line.split()[1]) * 1024
             s = _read("/proc/%d/stat" % pid)
             if s:
                 f = s.rsplit(")", 1)[-1].split()
@@ -205,6 +209,7 @@ class Collector:
         self._pid = pid if (st and st.get("running")) else None
         system = self.system(pid)
         machine = self.metrics.snapshot(system)
+        machine["phase"] = (st or {}).get("phase")
         active = (svc or {}).get("active_state") in ("active", "activating") if svc else bool(st and st.get("running"))
         try:
             self.throttle.tick(machine, active, bool(st and st.get("running")), (st or {}).get("threads"))
@@ -224,13 +229,24 @@ class Collector:
         hr = ((st or {}).get("hashrate") or {})
         my_hr = hr.get("m10") or hr.get("m1") or hr.get("current")
         est = economics.estimate(my_hr, stats.get("expected_hashes_per_block"), local_h or stats.get("height") or 1,
-                                 stats.get("average_block_seconds")) if st and st.get("running") else None
+                                 stats.get("average_block_seconds"), (st or {}).get("reward_mode")) if st and st.get("running") else None
         height_now = local_h or stats.get("height") or 1
         vb = economics.voyager(height_now)
+        if str((st or {}).get("reward_mode") or "").lower() == "holder":
+            vb = dict(economics.holder(height_now), burn=0, voyager_to_pool=0)
         blocks = []
+        # maturity needs a chain height: the local node's, else the public tip, else the last one seen (a stopped
+        # miner must not make mined blocks disappear from the totals)
+        known_h = local_h or stats.get("height") or getattr(self, "_last_height", None)
+        if known_h:
+            self._last_height = known_h
         for b in self.store.blocks():
-            v = economics.voyager(b["height"])
-            left = v["available_at"] - (local_h or 0) if local_h else None
+            if str(b.get("mode") or "").lower() == "holder":   # 60% now (pool share not known here) + 4 locked parts
+                v = economics.holder(b["height"])
+                v = dict(v, burn=0, voyager_to_pool=0)
+            else:
+                v = economics.voyager(b["height"])
+            left = v["available_at"] - known_h if known_h else None
             blocks.append(dict(b, available_sip=v["available"] / economics.ATOMS, burn_sip=v["burn"] / economics.ATOMS,
                                pool_sip=v["voyager_to_pool"] / economics.ATOMS, matures_at=v["available_at"],
                                blocks_left=max(0, left) if left is not None else None))
@@ -250,7 +266,7 @@ class Collector:
             "economics": {"estimate": est, "block": {k: v / economics.ATOMS if isinstance(v, int) and k not in ("available_at",) else v for k, v in vb.items()},
                           "next_change": economics.next_subsidy_change(height_now), "blocks": blocks,
                           "matured_sip": sum(b["available_sip"] for b in blocks if b["blocks_left"] == 0),
-                          "pending_sip": sum(b["available_sip"] for b in blocks if b["blocks_left"]),
+                          "pending_sip": sum(b["available_sip"] for b in blocks if b["blocks_left"] != 0),
                           "maturity_blocks": economics.MATURITY_BLOCKS},
             "hr_avg_1h": hr_avg_1h, "hr_avg_1h_n": n1, "hr_avg_24h": hr_avg_24h,
             "uptime_ms": (int(time.time() * 1000) - started) if started else None,
@@ -346,7 +362,7 @@ class Collector:
         if not self.miner.demo:
             try:
                 if self.throttle.write_dropin():
-                    self.store.add_event("throttle", "info", {"action": "dropin", "text": "Nice=19 / CPUWeight=1 drop-in installed (applies on next miner start)"})
+                    self.store.add_event("throttle", "info", {"action": "dropin", "text": "miner unit drop-in updated (applies on next miner start)"})
             except OSError as e:
                 self.throttle.last_error = "drop-in: %s" % e
         threading.Thread(target=self.public_loop, daemon=True).start()
