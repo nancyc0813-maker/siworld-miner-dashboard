@@ -13,7 +13,7 @@ def tc(**kw):
 
 class DecideTests(unittest.TestCase):
     def test_eco_budget(self):
-        level, pause, reasons, prof = decide(tc(), {}, {"others_ema": 15.0}, time.time())
+        level, pause, reasons, prof = decide(tc(profile="eco"), {}, {"others_ema": 15.0}, time.time())
         self.assertEqual((level, pause, prof), (40, None, "eco"))
 
     def test_max_is_unlimited(self):
@@ -28,7 +28,7 @@ class DecideTests(unittest.TestCase):
         return out
 
     def test_busy_programs_lower_share_but_never_pause(self):
-        level, pause, reasons, _ = decide(tc(), {}, {"others_ema": 45.0}, time.time())
+        level, pause, reasons, _ = decide(tc(profile="eco"), {}, {"others_ema": 45.0}, time.time())
         self.assertIsNone(pause)
         self.assertEqual(level, 15)
         self.assertIn("others_busy", reasons)
@@ -36,9 +36,12 @@ class DecideTests(unittest.TestCase):
     def test_public_defaults_ignore_gpu_gpu_temp_and_ram(self):
         # the "GPU busy = gaming" false alarm: an idle PC with a busy-looking GPU keeps mining
         m = {"gpu": 99, "gpu_temp": 90, "mem_avail_bytes": 1 * 1024 ** 3, "cpu_temp": 70}
-        level, pause, reasons, _ = self.decide_n(tc(), m, {"others_ema": 5.0}, 10)
+        level, pause, reasons, _ = self.decide_n(tc(profile="eco"), m, {"others_ema": 5.0}, 10)
         self.assertIsNone(pause)
         self.assertEqual(level, 50)
+        # smart default: the same false alarm never pauses either
+        level, pause, _, _ = self.decide_n(tc(), m, {"others_ema": 5.0}, 10)
+        self.assertIsNone(pause)
 
     def test_cpu_overheat_needs_to_be_sustained(self):
         st = {"others_ema": 5.0}
@@ -68,8 +71,10 @@ class DecideTests(unittest.TestCase):
         self.assertIsNone(pause)   # unknown idle time never stops mining
 
     def test_unknown_metrics_do_not_pause(self):
-        level, pause, _, _ = decide(tc(), {"gpu": None, "cpu_temp": None, "mem_avail_bytes": None}, {"others_ema": None}, time.time())
+        level, pause, _, _ = decide(tc(profile="eco"), {"gpu": None, "cpu_temp": None, "mem_avail_bytes": None}, {"others_ema": None}, time.time())
         self.assertEqual((level, pause), (55, None))
+        level, pause, _, _ = decide(tc(), {"gpu": None, "cpu_temp": None, "mem_avail_bytes": None, "idle_s": None}, {"others_ema": None}, time.time())
+        self.assertEqual((level, pause), (50, None))
 
 
 class MigrationTests(unittest.TestCase):
@@ -112,3 +117,78 @@ class ScheduleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SmartProfileTests(unittest.TestCase):
+    """'smart': lower share while the user is at the PC, high share once the PC has been idle."""
+
+    def test_user_active_gets_active_cap(self):
+        level, pause, reasons, prof = decide(tc(profile="smart"), {"idle_s": 3}, {"others_ema": 2.0}, time.time())
+        self.assertEqual((level, pause, prof), (48, None, "smart"))
+        self.assertIn("user_active_share", reasons)
+
+    def test_idle_gets_idle_cap(self):
+        level, pause, reasons, _ = decide(tc(profile="smart"), {"idle_s": 120}, {"others_ema": 2.0}, time.time())
+        self.assertEqual((level, pause), (88, None))
+        self.assertIn("idle_boost", reasons)
+
+    def test_unknown_idle_counts_as_active(self):
+        level, _, reasons, _ = decide(tc(profile="smart"), {}, {"others_ema": 0.0}, time.time())
+        self.assertEqual(level, 50)
+        self.assertIn("user_active_share", reasons)
+
+    def test_busy_programs_still_lower_share_when_idle(self):
+        level, pause, reasons, _ = decide(tc(profile="smart"), {"idle_s": 600}, {"others_ema": 60.0}, time.time())
+        self.assertIsNone(pause)
+        self.assertEqual(level, 30)
+
+    def test_caps_are_configurable_and_bounded(self):
+        c = tc(profile="smart", smart_idle_cap=99, smart_active_cap=5)
+        self.assertEqual(decide(c, {"idle_s": 999}, {"others_ema": 0.0}, time.time())[0], 95)
+        self.assertEqual(decide(c, {"idle_s": 0}, {"others_ema": 0.0}, time.time())[0], c["min_level"])
+
+    def test_overheat_still_pauses(self):
+        c, st = tc(profile="smart", max_temp_c=90), {"others_ema": 0.0}
+        out = None
+        for _ in range(3):
+            out = decide(c, {"idle_s": 999, "cpu_temp": 97}, st, time.time())
+        self.assertEqual(out[1], "pause")
+
+    def test_smart_is_the_default_for_new_installs(self):
+        self.assertEqual(DEFAULTS["throttle"]["profile"], "smart")
+
+
+class SmartTickTests(unittest.TestCase):
+    """When the user comes back, the miner's share drops on the next tick (no 15 s wait)."""
+
+    def make(self, **kw):
+        from siwdash.throttle import Throttle
+        cfg = {"throttle": tc(profile="smart", **kw)}
+        th = Throttle.__new__(Throttle)
+        th.cfg, th.store, th.broadcast = cfg, None, lambda *a, **k: None
+        th.level, th.paused, th.stopped_by_throttle = None, False, False
+        th.last_change, th.clear_since, th.state = 0.0, None, {"others_ema": None}
+        th.duty, th.reasons, th.status, th.profile, th.last_metrics = None, [], "standby", None, {}
+        th.threads, th.applied = None, []
+        th.tc = lambda: cfg["throttle"]
+        th._set_quota = lambda level: (True, "test")
+        th.log = lambda *a, **k: None
+        def apply(level, reasons):
+            th.applied.append(level); th.level, th.last_change = level, time.time()
+        th._apply = apply
+        return th
+
+    def test_back_to_pc_drops_immediately(self):
+        th = self.make()
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 90)
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)   # same second: no waiting for down_interval_s
+        self.assertEqual(th.level, 50)
+
+    def test_idle_boost_comes_back_without_90s_wait(self):
+        th = self.make()
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 50)
+        th.last_change = time.time() - 20
+        th.tick({"idle_s": 120, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 90)

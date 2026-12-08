@@ -24,7 +24,7 @@
 #   SIWDASH_MINER_SHA256=<hex>      optional: pin the exact miner archive hash you trust (refuse anything else)
 #   SIWDASH_PRESET_ADDRESS=sivf1... preset PUBLIC payout address (skips the wizard; never a seed/key)
 #   SIWDASH_PRESET_ADDRESS_FILE=f   same, read from a file containing only the address
-#   SIWDASH_PROFILE=eco|balanced|max   smart-throttle profile for a preset install (default eco)
+#   SIWDASH_PROFILE=smart|eco|balanced|max   throttle profile for a preset install (default smart)
 #   SIWDASH_AUTOSTART=1             with a preset address: enable + start the miner (also at boot)
 set -euo pipefail
 # systemctl --user needs XDG_RUNTIME_DIR; "wsl --exec" and some sudo/su shells do not set it.
@@ -44,7 +44,7 @@ UNIT_DIR="$CONFDIR/systemd/user"
 UNIT="$UNIT_DIR/siworld-dashboard.service"
 MINER_UNIT="$UNIT_DIR/siworld-miner.service"
 BIN_DIR="$HOME/.local/bin"
-PROFILE="${SIWDASH_PROFILE:-eco}"
+PROFILE="${SIWDASH_PROFILE:-smart}"
 
 say()  { printf '\033[36m[siworld]\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m[siworld] WARNING: %s\033[0m\n' "$*" >&2; }
@@ -115,7 +115,7 @@ if [ -n "${SIWDASH_PRESET_ADDRESS_FILE:-}" ]; then PRESET="$(tr -d ' \t\r\n' < "
 [ -z "${SIWDASH_PRESET_ADDRESS:-}" ] || PRESET="$(printf '%s' "$SIWDASH_PRESET_ADDRESS" | tr -d ' \t\r\n')"
 if [ -n "$PRESET" ]; then
   printf '%s' "$PRESET" | grep -Eq '^sivf1[a-z2-7]{2037}$' || die "the preset address is not a full public sivf1 address (it looks wrong). Never pass recovery words or keys here."
-  case "$PROFILE" in eco|balanced|max) ;; *) die "SIWDASH_PROFILE must be eco, balanced or max" ;; esac
+  case "$PROFILE" in smart|eco|balanced|max) ;; *) die "SIWDASH_PROFILE must be smart, eco, balanced or max" ;; esac
   say "preset payout address accepted (${PRESET:0:10}…${PRESET: -6}), profile=$PROFILE"
 fi
 

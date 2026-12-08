@@ -66,7 +66,15 @@ def decide(tc, m, state, now):
     profile = schedule_profile(tc.get("schedule"), now) or tc.get("profile", "eco")
     if profile == "pause":
         return 0, "pause", ["schedule_pause"], profile
-    cap = tc.get("custom_cap", 60) if profile == "custom" else PROFILES.get(profile, 55)
+    smart_reason = None
+    if profile == "smart":
+        idle = m.get("idle_s")
+        if idle is not None and idle >= tc.get("smart_idle_s", 60):
+            cap, smart_reason = min(95, tc.get("smart_idle_cap", 90)), "idle_boost"
+        else:  # at the PC (or idle time unknown): leave room for the user
+            cap, smart_reason = min(95, tc.get("smart_active_cap", 50)), "user_active_share"
+    else:
+        cap = tc.get("custom_cap", 60) if profile == "custom" else PROFILES.get(profile, 55)
     raw = []
     temp = m.get("cpu_temp")
     if temp is not None and tc.get("max_temp_c") and temp >= tc["max_temp_c"]:
@@ -99,10 +107,11 @@ def decide(tc, m, state, now):
         return None, None, ["full_power"], profile
     floor = max(tc.get("min_level", 10), 1)
     budget = cap - (others or 0.0)
+    tag = [smart_reason] if smart_reason else ["cap"]
     if budget < floor:
         # other programs are busy: keep mining at the floor instead of stopping
-        return floor, None, ["cap", "others_busy"], profile
-    return round(min(100.0, budget)), None, ["cap"], profile
+        return floor, None, tag + ["others_busy"], profile
+    return round(min(100.0, budget)), None, tag, profile
 
 
 class Throttle:
@@ -283,9 +292,12 @@ class Throttle:
             else:
                 cur = 100 if self.level is None else self.level
                 tgt = 100 if target is None else target
-                if tgt < cur - hyst and since >= tc.get("down_interval_s", 15):
+                # smart: the user just came back -> give the CPU back now; boost after idle without the long wait
+                down_wait = 0 if "user_active_share" in reasons else tc.get("down_interval_s", 15)
+                up_wait = min(15, tc.get("up_interval_s", 90)) if "idle_boost" in reasons else tc.get("up_interval_s", 90)
+                if tgt < cur - hyst and since >= down_wait:
                     self._apply(target, reasons)
-                elif tgt > cur + hyst and since >= tc.get("up_interval_s", 90):
+                elif tgt > cur + hyst and since >= up_wait:
                     self._apply(target, reasons)
                 elif target is None and self.level is not None and since >= tc.get("up_interval_s", 90):
                     self._apply(None, reasons)
@@ -322,4 +334,10 @@ class Throttle:
                 "reasons": self.reasons, "mechanism": self.mechanism, "last_error": self.last_error,
                 "last_change": int(self.last_change * 1000) if self.last_change else None,
                 "others_ema": self.state.get("others_ema"), "metrics": self.last_metrics,
-                "stopped_by_throttle": self.stopped_by_throttle, "cap": PROFILES.get(tc.get("profile")) or tc.get("custom_cap")}
+                "stopped_by_throttle": self.stopped_by_throttle, "cap": self._cap_view(tc)}
+
+    def _cap_view(self, tc):
+        prof = self.profile or tc.get("profile")
+        if prof == "smart":
+            return tc.get("smart_idle_cap", 90) if "idle_boost" in (self.reasons or []) else tc.get("smart_active_cap", 50)
+        return PROFILES.get(prof) or tc.get("custom_cap")

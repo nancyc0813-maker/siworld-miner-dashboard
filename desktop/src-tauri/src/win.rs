@@ -586,7 +586,7 @@ fn install_miner(p: &Progress, distro: &str, user: &str, address: &str, port: u1
 SRC="$HOME/.cache/siworld-dashboard-src"
 rm -rf "$SRC"; mkdir -p "$SRC"; tar xzf "$1" -C "$SRC"
 export SIWDASH_LOCAL_SRC="$SRC" SIWDASH_PORT="$2"
-if [ -n "$3" ]; then export SIWDASH_PRESET_ADDRESS="$3" SIWDASH_PROFILE=eco SIWDASH_AUTOSTART=1; fi
+if [ -n "$3" ]; then export SIWDASH_PRESET_ADDRESS="$3" SIWDASH_PROFILE=smart SIWDASH_AUTOSTART=1; fi
 bash "$SRC/scripts/install.sh"
 "#;
     let mut a = vec!["-d", distro, "-u", user, "--cd", "~", "--exec", "bash", "-s", "--", lin.text.trim()];

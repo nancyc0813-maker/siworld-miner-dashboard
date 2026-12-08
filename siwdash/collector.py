@@ -282,7 +282,7 @@ class Collector:
         if not ok:
             return False, msg
         tc = self.cfg["throttle"]
-        if profile in ("max", "balanced", "eco"):
+        if profile in ("smart", "max", "balanced", "eco"):
             tc["profile"] = profile
         tc["enabled"] = True
         self.cfg.data["setup_done"] = True

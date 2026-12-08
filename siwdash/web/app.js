@@ -538,7 +538,7 @@
     $('#thSched').innerHTML = (tc.schedule || []).map((w, n) => `<div class="sched" data-n="${n}">
       <label class="switch"><input type="checkbox" data-s="enabled" ${w.enabled ? 'checked' : ''}><i></i></label>
       <input type="time" data-s="start" value="${esc(w.start)}"> → <input type="time" data-s="end" value="${esc(w.end)}">
-      <select data-s="profile">${['max', 'balanced', 'eco', 'custom', 'pause'].map(p => `<option value="${p}" ${w.profile === p ? 'selected' : ''}>${p.toUpperCase()}</option>`).join('')}</select>
+      <select data-s="profile">${['smart', 'max', 'balanced', 'eco', 'custom', 'pause'].map(p => `<option value="${p}" ${w.profile === p ? 'selected' : ''}>${p === 'smart' ? t('p_smart') : p.toUpperCase()}</option>`).join('')}</select>
       <div class="days">${[0, 1, 2, 3, 4, 5, 6].map(d => `<button type="button" data-d="${d}" class="${(w.days || []).includes(d) ? 'on' : ''}">${esc(dayChar(d))}</button>`).join('')}</div></div>`).join('');
     $$('#thSched .days button').forEach(b => b.onclick = () => b.classList.toggle('on'));
   }

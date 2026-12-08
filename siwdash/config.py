@@ -36,8 +36,13 @@ DEFAULTS = {
     # Smart auto-throttle (智慧讓位). Percentages are of the WHOLE machine (all logical CPUs).
     "throttle": {
         "enabled": True,
-        "profile": "eco",              # max (95%) | balanced (75%) | eco (55%) | custom | pause
+        "profile": "smart",            # smart (auto) | max (95%) | balanced (75%) | eco (55%) | custom | pause
         "custom_cap": 60,
+        # smart: share of the whole machine while the user is at the PC / after it has been idle a while
+        # (same idea as XMRig pause-on-active and NiceHash MinIdleSeconds, but keeps mining while active)
+        "smart_active_cap": 50,
+        "smart_idle_cap": 90,
+        "smart_idle_s": 60,
         # 0 = off. Public build (2.0): only real CPU overheating pauses mining; busy programs lower the share.
         "heavy_app_percent": 0,        # other programs above this -> pause mining (off: they only lower the share)
         "pause_gpu_percent": 0,        # GPU busy -> pause (off: the CPU miner does not compete with games' GPU)

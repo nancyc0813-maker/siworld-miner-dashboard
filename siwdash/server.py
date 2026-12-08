@@ -191,7 +191,7 @@ def make_handler(cfg, col):
             if p == "/api/setup/apply":
                 if not cfg["controls_enabled"]:
                     return self.send_json({"ok": False, "error": "controls disabled in config"}, 403)
-                ok, msg = col.setup_apply(str(body.get("address", "")).strip(), str(body.get("profile", "eco")), bool(body.get("start")))
+                ok, msg = col.setup_apply(str(body.get("address", "")).strip(), str(body.get("profile", "smart")), bool(body.get("start")))
                 return self.send_json({"ok": ok, "message": msg, "job": col.miner.job}, 200 if ok else 400)
             if p == "/api/wallet/open":
                 ok, msg, st = col.wallet_open()
@@ -221,7 +221,7 @@ def make_handler(cfg, col):
                 for k in ("enabled", "idle_only", "low_priority"):
                     if k in body:
                         tc[k] = bool(body[k])
-                if body.get("profile") in ("max", "balanced", "eco", "custom", "pause"):
+                if body.get("profile") in ("smart", "max", "balanced", "eco", "custom", "pause"):
                     tc["profile"] = body["profile"]
                 if body.get("pause_method") in ("quota", "stop"):
                     tc["pause_method"] = body["pause_method"]
@@ -233,7 +233,7 @@ def make_handler(cfg, col):
                             h, m = v.split(":")
                             if not (0 <= int(h) <= 23 and 0 <= int(m) <= 59):
                                 raise ValueError("bad time")
-                        prof = w.get("profile") if w.get("profile") in ("max", "balanced", "eco", "custom", "pause") else "eco"
+                        prof = w.get("profile") if w.get("profile") in ("smart", "max", "balanced", "eco", "custom", "pause") else "eco"
                         days = sorted({int(d) for d in (w.get("days") or range(7)) if 0 <= int(d) <= 6})
                         sched.append({"enabled": bool(w.get("enabled")), "start": st_, "end": en_, "profile": prof, "days": days})
                     tc["schedule"] = sched
