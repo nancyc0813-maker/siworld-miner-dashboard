@@ -20,12 +20,14 @@ jobs:
         include:
           - os: windows-latest
             bundles: nsis
+            bash: 'C:\Program Files\Git\bin\bash.exe'
           - os: macos-latest
             bundles: dmg
+            bash: bash
     runs-on: ${{ matrix.os }}
     env:
       # build.rs packs the dashboard with bash; on Windows use Git Bash, not System32\bash.exe (WSL)
-      BASH: ${{ runner.os == 'Windows' && 'C:\Program Files\Git\bin\bash.exe' || 'bash' }}
+      BASH: ${{ matrix.bash }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
