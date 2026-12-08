@@ -48,8 +48,23 @@ while ($true) {
     elseif ($x.Path -like '*process(vmmem*') { $vm += $x.CookedValue }
   }
   $o.vm_cpu = $vm / [math]::Max(1, $ncpu)
-  $g = (Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage').CounterSamples
-  if ($g) { $o.gpu3d = [math]::Min(100, ($g | Measure-Object CookedValue -Sum).Sum) }
+  # Same method as Task Manager: add up the processes on EACH engine, then take the busiest engine.
+  # (Summing every instance of every engine/adapter over-counts: two 3D engines or iGPU+dGPU gave >100%.)
+  $g = $null; try { $g = (Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage' -ErrorAction Stop).CounterSamples } catch {}
+  if ($g) {
+    # Not counted: the desktop compositor and WebView2/Edge app windows, i.e. this dashboard's own
+    # animations (they made an idle PC look "GPU busy" and paused mining).
+    $ex = @{}; Get-Process -Name dwm, msedgewebview2, SIWORLD-Miner -ErrorAction SilentlyContinue | ForEach-Object { $ex[[string]$_.Id] = 1 }
+    $per = @{}
+    foreach ($x in $g) {
+      if ($x.InstanceName -match '^pid_(\d+)_' -and $ex.ContainsKey($Matches[1])) { continue }
+      $k = $x.InstanceName; if ($k -match '(luid_0x[0-9a-f]+_0x[0-9a-f]+_phys_\d+_eng_\d+)') { $k = $Matches[1] }
+      $per[$k] = [double]$per[$k] + [double]$x.CookedValue
+    }
+    $mx = ($per.Values | Measure-Object -Maximum).Maximum
+    if ($null -eq $mx) { $mx = 0 }
+    $o.gpu3d = [math]::Round([math]::Max(0, [math]::Min(100, [double]$mx)), 1)
+  }
   $o.idle_s = [SiwIdle]::Seconds()
   if ($lhm) { $t = Get-CimInstance -Namespace $lhm -ClassName Sensor -Filter "SensorType='Temperature'" | Where-Object { $_.Name -match 'CPU Package|Tctl|Core Max|CPU Core' } | Measure-Object Value -Maximum; if ($t.Count) { $o.cpu_temp = $t.Maximum; $o.cpu_temp_src = $lhm } }
   elseif ($acpi) { $t = Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature | Measure-Object CurrentTemperature -Maximum; if ($t.Count) { $o.cpu_temp = [math]::Round($t.Maximum / 10 - 273.15, 1); $o.cpu_temp_src = 'acpi' } }
@@ -72,6 +87,7 @@ class MachineMetrics:
     def __init__(self, cfg):
         self.cfg = cfg
         self.win = None          # latest Windows sample
+        self.gpu_hist = []       # last Windows GPU readings: a single spike must not pause mining
         self.win_error = None
         self.gpu = None          # {util, temp, name}
         self.proc = None
@@ -127,6 +143,10 @@ class MachineMetrics:
                         d["received"] = time.time()
                         if isinstance(d.get("idle_s"), (int, float)) and d["idle_s"] < 0:
                             d["idle_s"] = None
+                        if isinstance(d.get("gpu3d"), (int, float)):
+                            self.gpu_hist = (self.gpu_hist + [float(d["gpu3d"])])[-3:]
+                            d["gpu3d_raw"] = d["gpu3d"]
+                            d["gpu3d"] = sorted(self.gpu_hist)[len(self.gpu_hist) // 2]  # median of last 3
                         self.win, self.win_error = d, None
                 self.win_error = "powershell sampler exited (%s)" % self.proc.wait()
             except OSError as e:
@@ -175,7 +195,10 @@ class MachineMetrics:
         else:
             out["others_cpu"] = None
         if self.gpu and now - self.gpu["ts"] < 60:
-            out["gpu"] = max(out.get("gpu") or 0, self.gpu["util"])
+            # nvidia-smi counts the whole card (including this dashboard's own animations); use it for the
+            # GPU load only when the per-process Windows counter is not available.
+            if out.get("gpu") is None:
+                out["gpu"] = self.gpu["util"]
             out["gpu_temp"] = self.gpu["temp"]
             out["gpu_name"] = self.gpu["name"]
         out["cpu_temp"] = (w or {}).get("cpu_temp") if (w or {}).get("cpu_temp") is not None else (linux_system or {}).get("temp_c")

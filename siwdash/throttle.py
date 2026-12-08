@@ -52,37 +52,56 @@ def schedule_profile(schedule, now=None):
     return None
 
 
+# How many decisions in a row a pause reason must be seen before mining pauses (about 15 s at a 5 s tick).
+# One odd sensor reading must never stop mining.
+SUSTAIN = 3
+
+
 def decide(tc, m, state, now):
-    """Pure decision function. Returns (target_level or None for unlimited, 'pause'|None, reasons)."""
-    reasons = []
+    """Pure decision function. Returns (target_level or None for unlimited, 'pause'|None, reasons, profile).
+
+    Public-build policy (2.0): mining keeps going. Busy CPU from other programs only LOWERS the miner's share
+    (never below min_level). A full pause happens only for a real, sustained problem: CPU overheating, or
+    an optional rule the user switched on (GPU busy, GPU temperature, low RAM, other programs, idle-only)."""
     profile = schedule_profile(tc.get("schedule"), now) or tc.get("profile", "eco")
     if profile == "pause":
         return 0, "pause", ["schedule_pause"], profile
     cap = tc.get("custom_cap", 60) if profile == "custom" else PROFILES.get(profile, 55)
+    raw = []
     temp = m.get("cpu_temp")
     if temp is not None and tc.get("max_temp_c") and temp >= tc["max_temp_c"]:
-        reasons.append("cpu_hot")
+        raw.append("cpu_hot")
     gtemp = m.get("gpu_temp")
     if gtemp is not None and tc.get("max_gpu_temp_c") and gtemp >= tc["max_gpu_temp_c"]:
-        reasons.append("gpu_hot")
+        raw.append("gpu_hot")
     avail = m.get("mem_avail_bytes")
     if avail is not None and tc.get("min_free_ram_gib") and avail < tc["min_free_ram_gib"] * 1024 ** 3:
-        reasons.append("ram_low")
+        raw.append("ram_low")
     if m.get("gpu") is not None and tc.get("pause_gpu_percent") and m["gpu"] >= tc["pause_gpu_percent"]:
-        reasons.append("gpu_busy")
+        raw.append("gpu_busy")
     idle = m.get("idle_s")
-    if tc.get("idle_only") and (idle is None or idle < tc.get("idle_minutes", 5) * 60):
-        reasons.append("user_active" if idle is not None else "idle_unknown")
+    if tc.get("idle_only") and idle is not None and idle < tc.get("idle_minutes", 5) * 60:
+        raw.append("user_active")
     others = state.get("others_ema")
     if others is not None and tc.get("heavy_app_percent") and others >= tc["heavy_app_percent"]:
-        reasons.append("heavy_apps")
+        raw.append("heavy_apps")
+    # a reason counts only after SUSTAIN consecutive sightings
+    seen = state.setdefault("seen", {})
+    for k in list(seen):
+        if k not in raw:
+            del seen[k]
+    for k in raw:
+        seen[k] = seen.get(k, 0) + 1
+    reasons = [k for k in raw if seen[k] >= SUSTAIN]
     if reasons:
         return 0, "pause", reasons, profile
     if profile == "max" and cap >= 95:
         return None, None, ["full_power"], profile
+    floor = max(tc.get("min_level", 10), 1)
     budget = cap - (others or 0.0)
-    if budget < tc.get("min_level", 10):
-        return 0, "pause", ["no_budget"], profile
+    if budget < floor:
+        # other programs are busy: keep mining at the floor instead of stopping
+        return floor, None, ["cap", "others_busy"], profile
     return round(min(100.0, budget)), None, ["cap"], profile
 
 

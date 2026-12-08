@@ -21,32 +21,73 @@ class DecideTests(unittest.TestCase):
         self.assertIsNone(level)
         self.assertIsNone(pause)
 
-    def test_heavy_apps_pause(self):
-        _, pause, reasons, _ = decide(tc(), {}, {"others_ema": 45.0}, time.time())
-        self.assertEqual(pause, "pause")
-        self.assertIn("heavy_apps", reasons)
+    def decide_n(self, c, m, st, n=3):
+        out = None
+        for _ in range(n):
+            out = decide(c, m, st, time.time())
+        return out
 
-    def test_no_budget_pause(self):
-        _, pause, reasons, _ = decide(tc(heavy_app_percent=90), {}, {"others_ema": 50.0}, time.time())
-        self.assertEqual(reasons, ["no_budget"])
+    def test_busy_programs_lower_share_but_never_pause(self):
+        level, pause, reasons, _ = decide(tc(), {}, {"others_ema": 45.0}, time.time())
+        self.assertIsNone(pause)
+        self.assertEqual(level, 15)
+        self.assertIn("others_busy", reasons)
 
-    def test_gpu_temp_ram(self):
+    def test_public_defaults_ignore_gpu_gpu_temp_and_ram(self):
+        # the "GPU busy = gaming" false alarm: an idle PC with a busy-looking GPU keeps mining
+        m = {"gpu": 99, "gpu_temp": 90, "mem_avail_bytes": 1 * 1024 ** 3, "cpu_temp": 70}
+        level, pause, reasons, _ = self.decide_n(tc(), m, {"others_ema": 5.0}, 10)
+        self.assertIsNone(pause)
+        self.assertEqual(level, 50)
+
+    def test_cpu_overheat_needs_to_be_sustained(self):
+        st = {"others_ema": 5.0}
+        m = {"cpu_temp": 97}
+        self.assertIsNone(decide(tc(), m, st, time.time())[1])
+        self.assertIsNone(decide(tc(), m, st, time.time())[1])
+        _, pause, reasons, _ = decide(tc(), m, st, time.time())
+        self.assertEqual((pause, reasons), ("pause", ["cpu_hot"]))
+        # one cool reading resets the count
+        decide(tc(), {"cpu_temp": 60}, st, time.time())
+        self.assertIsNone(decide(tc(), m, st, time.time())[1])
+
+    def test_opt_in_rules_still_work(self):
         m = {"gpu": 80, "cpu_temp": 90, "mem_avail_bytes": 1 * 1024 ** 3}
-        _, pause, reasons, _ = decide(tc(), m, {"others_ema": 5.0}, time.time())
+        c = tc(pause_gpu_percent=50, max_temp_c=85, min_free_ram_gib=2)
+        _, pause, reasons, _ = self.decide_n(c, m, {"others_ema": 5.0})
         self.assertEqual(pause, "pause")
         self.assertEqual(set(reasons), {"gpu_busy", "cpu_hot", "ram_low"})
 
     def test_idle_only(self):
-        _, pause, reasons, _ = decide(tc(idle_only=True, idle_minutes=5), {"idle_s": 30}, {"others_ema": 5.0}, time.time())
+        c = tc(idle_only=True, idle_minutes=5)
+        _, pause, reasons, _ = self.decide_n(c, {"idle_s": 30}, {"others_ema": 5.0})
         self.assertIn("user_active", reasons)
-        level, pause, _, _ = decide(tc(idle_only=True, idle_minutes=5), {"idle_s": 600}, {"others_ema": 5.0}, time.time())
+        _, pause, _, _ = decide(c, {"idle_s": 600}, {"others_ema": 5.0}, time.time())
         self.assertIsNone(pause)
-        _, pause, reasons, _ = decide(tc(idle_only=True), {"idle_s": None}, {"others_ema": 5.0}, time.time())
-        self.assertIn("idle_unknown", reasons)
+        _, pause, _, _ = self.decide_n(c, {"idle_s": None}, {"others_ema": 5.0})
+        self.assertIsNone(pause)   # unknown idle time never stops mining
 
     def test_unknown_metrics_do_not_pause(self):
         level, pause, _, _ = decide(tc(), {"gpu": None, "cpu_temp": None, "mem_avail_bytes": None}, {"others_ema": None}, time.time())
         self.assertEqual((level, pause), (55, None))
+
+
+class MigrationTests(unittest.TestCase):
+    def test_old_sensitive_config_is_migrated(self):
+        import json, os, tempfile
+        from siwdash.config import Config
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "config.json")
+        json.dump({"throttle": {"pause_gpu_percent": 50, "max_gpu_temp_c": 83, "heavy_app_percent": 40,
+                                "min_free_ram_gib": 2, "max_temp_c": 85, "min_level": 10, "profile": "balanced"}}, open(p, "w"))
+        c = Config(p)
+        t = c["throttle"]
+        self.assertEqual((t["pause_gpu_percent"], t["max_gpu_temp_c"], t["heavy_app_percent"], t["min_free_ram_gib"], t["max_temp_c"]), (0, 0, 0, 0, 95))
+        self.assertEqual(t["profile"], "balanced")      # the user's own choice is kept
+        self.assertEqual(json.load(open(p))["throttle"]["policy_version"], 2)
+        # a later user change survives reloads
+        t["pause_gpu_percent"] = 70; c.save()
+        self.assertEqual(Config(p)["throttle"]["pause_gpu_percent"], 70)
 
 
 class ScheduleTests(unittest.TestCase):

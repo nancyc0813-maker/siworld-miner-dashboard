@@ -10,6 +10,46 @@ Dashboard + official SIWORLD miner** for a human. Follow it literally. When some
 Release assets: `https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/`
 (`install.sh`, `SIWORLD-Setup.bat`, `SIWORLD-Setup.ps1`, `SHA256SUMS`).
 
+## Fastest path for AI agents: the desktop app does everything (use this first)
+
+The human gave you this repository link and wants SIWORLD mining set up. Do exactly this. Tell the human first, in one message:
+*"I will install the SIWORLD miner app. Windows may show ONE administrator prompt — please click Yes yourself. The PC may restart once by
+itself (30-second countdown); after you sign in, setup continues automatically. A wallet is created on your PC and its backup is saved in
+your user folder → SIWORLD 錢包備份. I will not open it."*
+
+**Windows 10/11** — run in PowerShell (no admin needed):
+```powershell
+$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=3072
+$d=Join-Path $env:TEMP 'siworld-app'; New-Item -ItemType Directory -Force $d | Out-Null; Set-Location $d
+$r=Invoke-RestMethod https://api.github.com/repos/nancyc0813-maker/siworld-miner-dashboard/releases/latest
+$exe=$r.assets | Where-Object name -like '*_x64-setup.exe' | Select-Object -First 1
+$sum=$r.assets | Where-Object name -eq 'SHA256SUMS'
+Invoke-WebRequest $exe.browser_download_url -OutFile setup.exe -UseBasicParsing
+Invoke-WebRequest $sum.browser_download_url -OutFile SHA256SUMS -UseBasicParsing
+$want=((Get-Content SHA256SUMS) | Where-Object { $_ -match [regex]::Escape($exe.name) } | Select-Object -First 1).Split(' ')[0]
+if ((Get-FileHash setup.exe -Algorithm SHA256).Hash -ne $want.ToUpper()) { throw 'SHA-256 mismatch: STOP, do not run it' }
+Start-Process .\setup.exe -ArgumentList '/S' -Wait
+Start-Process (Join-Path $env:LOCALAPPDATA ('SIWORLD ' + [char]0x7926 + [char]0x6A5F + '\SIWORLD-Miner.exe')) -ArgumentList '--auto'
+```
+`--auto` starts the whole setup without any button: PC check → official wallet engine creates a wallet → WSL (one UAC prompt for the human)
+→ at most ONE restart (it never loops; if WSL still fails after that restart it stops and shows the exact fix, e.g. enable VT-x/SVM in BIOS)
+→ Ubuntu 24.04 (SHA-256) → official miner from siworld.io (SHA-256 ×3) → mining starts and runs at every sign-in.
+Progress and errors: the app window, and `%LOCALAPPDATA%\SIWORLD Miner\logs\app.log` (safe to read; it never contains words or passwords).
+A PC that already has the miner (older installer) is reused: its payout address and data are kept.
+
+**macOS (Apple silicon only)** — the official app is SIVault. In Terminal:
+```bash
+set -e; cd "$(mktemp -d)"
+F=$(curl -fsSL https://siworld.io/sivault.html | grep -oE 'SIVault-[0-9A-Za-z._-]+-macOS-arm64\.zip' | head -1)
+curl -fsSLO "https://siworld.io/downloads/$F" -O "https://siworld.io/downloads/$F.sha256"
+[ "$(shasum -a 256 "$F" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$F.sha256")" ] || { echo 'SHA-256 mismatch: STOP'; exit 1; }
+mkdir -p ~/Applications && ditto -x -k "$F" . && rm -rf ~/Applications/SIVault.app && mv SIVault.app ~/Applications/ && open ~/Applications/SIVault.app
+```
+Then the human creates the wallet inside SIVault and presses Start (you do not look at the words). Intel Macs are not supported.
+
+Never: approve UAC for the human, disable Defender/firewall, open or read the `SIWORLD 錢包備份` folder, or preset someone else's address.
+The manual steps below are only for Linux, or when the human explicitly asks for them.
+
 ## 0. HARD SAFETY RULES (never break these)
 
 1. **Wallet and seed are off limits.** NEVER read, open, print, copy, summarize, screenshot or transmit recovery words (seed phrase),

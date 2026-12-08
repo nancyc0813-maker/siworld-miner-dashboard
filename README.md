@@ -21,7 +21,23 @@
 
 <sub>截圖為內建示範模式（模擬資料）。Screenshots use the built-in demo mode (simulated data).</sub>
 
-## 🚀 快速開始（一鍵安裝）
+## 🚀 下載桌面版（Windows / Mac，全自動）
+
+**[⬇ 下載最新版](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest)**
+
+| 電腦 | 下載這個檔案 | 之後 |
+|---|---|---|
+| **Windows 10 / 11** | `SIWORLD-Miner_…_x64-setup.exe` | 點兩下安裝 → 打開「SIWORLD 礦機」→ 按「開始」。其餘全自動：開啟 Linux 子系統（按一次「是」，有時要重開機一次，重開後自動接著裝）→ 安裝 Ubuntu → 從 siworld.io 下載官方礦工並核對 SHA-256 → **自動建立錢包** → 開始挖礦，開機自動挖。 |
+| **Mac（Apple 晶片 M1 以後）** | `SIWORLD-Miner_…_aarch64.dmg` | 工具自動下載並打開官方 SIVault（核對 SHA-256），在 SIVault 裡建立錢包、開始挖礦。Intel Mac 官方不支援。 |
+
+- **錢包**：Windows 版用官方錢包程式在你的電腦上自動建立錢包，24 個助記詞、密碼和加密備份存在「C:\Users\你的名字\SIWORLD 錢包備份」（不放在 OneDrive 會同步的「文件」）。只存在你的電腦，不會上傳。請自己保管，不要給任何人。
+- 這是**測試網**，挖到的幣目前沒有確定的價值。
+- 需要：AVX2 CPU（約 2015 年以後）、記憶體 12 GB 以上（建議 16 GB）、硬碟 15 GB。
+- Windows 跳出「Windows 已保護您的電腦」：程式沒有付費的程式碼簽章，按「其他資訊 → 仍要執行」。
+- 用過舊版（一行指令安裝）：直接裝新版，會**自動沿用原本的地址和資料**，並清掉舊版捷徑。
+- 移除：視窗下方「移除」，再到「設定 → 應用程式」解除安裝。
+
+## 🚀 進階：命令列安裝（舊方式）
 
 **Windows 10 / 11**（需要 AVX2 CPU、建議 ≥ 16 GB 記憶體）
 
@@ -68,15 +84,13 @@ curl -fsSL https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/
 
 ### 🤖 讓你的 AI 幫你安裝
 
-把下面整段貼給你的 AI 助理（Claude / ChatGPT / Cursor / Codex…），它會照 [`AGENTS.md`](AGENTS.md) 的固定步驟安裝：
+把下面這段貼給你的 AI 助理（能操作電腦的 Claude / ChatGPT / Cursor / Codex…），它會照 [`AGENTS.md`](AGENTS.md) 全自動安裝：
 
 ```text
-請幫我安裝 SIWORLD 礦工儀表板：https://github.com/nancyc0813-maker/siworld-miner-dashboard
-先完整閱讀 repo 根目錄的 AGENTS.md 並逐字照做。重點：只能用官方來源並驗證 SHA-256（不符就中止）；
-需要系統管理員權限、重新開機或安裝系統套件前一定要先問我；不要關閉防火牆 / Defender / UAC；
-絕對不要讀取、顯示或處理我的錢包檔、助記詞、私鑰或密碼；只向我要「公開的 sivf1 收款地址」，
-如果我還沒有錢包，請我自己在儀表板的設定精靈按「建立錢包」並自行完成，你不要查看。預設使用 ECO 方案。
-完成後告訴我儀表板網址與健康檢查結果。
+請幫我安裝 SIWORLD 礦機：https://github.com/nancyc0813-maker/siworld-miner-dashboard
+請照 repo 根目錄 AGENTS.md 最上面「Fastest path for AI agents」逐字執行，全部自動完成。
+跳出管理員確認時我自己按「是」；電腦可能自動重開一次，登入後會自動接著裝。
+錢包由工具在我電腦上自動建立，你不要打開備份資料夾。完成後告訴我結果。
 ```
 
 ### 🔐 本機建立錢包（選用）
@@ -174,7 +188,11 @@ python3 -m siwdash --demo --port 8799
 <a id="english"></a>
 # English
 
-## 🚀 Quick start (one click)
+## 🖥 Desktop app (Windows / Mac, fully automatic)
+
+**[⬇ Download the latest release](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest)** — Windows: `SIWORLD-Miner_…_x64-setup.exe` (install, open, press Start: it enables WSL with one UAC prompt and at most one restart, imports Ubuntu 24.04, installs the official miner with SHA-256 checks, creates a wallet locally with the official wallet engine — words, password and encrypted backup saved in %USERPROFILE%\SIWORLD 錢包備份 (not OneDrive-synced Documents) — and starts mining at every sign-in). Mac (Apple silicon): `SIWORLD-Miner_…_aarch64.dmg` installs and opens the official SIVault after checking its SHA-256. Testnet: mined coins have no confirmed value.
+
+## 🚀 Command-line install (advanced)
 
 **Windows 10 / 11** (AVX2 CPU required, ≥ 16 GB RAM recommended)
 
@@ -216,12 +234,10 @@ To verify first: `curl -fsSLO https://github.com/nancyc0813-maker/siworld-miner-
 Paste this to your AI assistant (Claude / ChatGPT / Cursor / Codex …); it follows the fixed steps in [`AGENTS.md`](AGENTS.md):
 
 ```text
-Please install the SIWORLD miner dashboard: https://github.com/nancyc0813-maker/siworld-miner-dashboard
-First read AGENTS.md at the repo root completely and follow it literally. Key points: official sources only and verify
-every SHA-256 (abort on mismatch); ask me before anything that needs admin/root, a reboot or system packages; never disable
-the firewall / Defender / UAC; NEVER read, show or handle my wallet files, recovery words, private keys or passwords; only ask
-me for my PUBLIC sivf1 receiving address — if I have no wallet yet, have me press “Create wallet” in the dashboard setup wizard
-and complete it myself while you do not look. Use the ECO profile. When done, tell me the dashboard URL and the health-check result.
+Please install the SIWORLD miner: https://github.com/nancyc0813-maker/siworld-miner-dashboard
+Follow "Fastest path for AI agents" at the top of AGENTS.md exactly and do everything automatically.
+I will click Yes on the administrator prompt myself; the PC may restart once and setup continues after I sign in.
+The app creates my wallet on my PC; do not open the backup folder. Tell me the result when done.
 ```
 
 ### 🔐 Create a wallet locally (optional)

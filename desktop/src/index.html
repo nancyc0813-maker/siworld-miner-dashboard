@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SIWORLD 礦機</title>
+<link rel="stylesheet" href="setup.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <img class="logo" src="icon.svg" alt="">
+    <div>
+      <div class="brand-title">SIWORLD <span class="accent">MINER</span></div>
+      <div class="brand-sub" data-t="subtitle"></div>
+    </div>
+  </div>
+  <div class="top-right">
+    <span class="ver mono" id="ver"></span>
+    <button class="lang" id="lang" title="Language">繁</button>
+  </div>
+</header>
+
+<main>
+  <div class="banner info" id="updBar" hidden>
+    <span id="updText"></span>
+    <button class="btn small" id="updBtn" data-t="update_now"></button>
+  </div>
+
+  <!-- welcome -->
+  <section class="card hero-card" id="vWelcome" hidden>
+    <h1 data-t="w_title"></h1>
+    <p class="lead" data-t="w_lead"></p>
+    <ul class="facts">
+      <li data-t="w_f1"></li>
+      <li data-t="w_f2"></li>
+      <li data-t="w_f3"></li>
+      <li data-t="w_f4"></li>
+    </ul>
+    <div class="actions"><button class="btn primary big" id="startBtn" data-t="start"></button></div>
+    <p class="hint" data-t="w_hint"></p>
+  </section>
+
+  <!-- progress -->
+  <section class="card" id="vProgress" hidden>
+    <h2 data-t="p_title"></h2>
+    <p class="hint" data-t="p_hint"></p>
+    <ol class="steps" id="steps"></ol>
+    <div class="bar" id="bar" hidden><i></i><span class="mono" id="barText"></span></div>
+  </section>
+
+  <!-- reboot -->
+  <section class="card hero-card" id="vReboot" hidden>
+    <h2 data-t="r_title"></h2>
+    <p class="lead" data-t="r_lead"></p>
+    <div class="actions">
+      <button class="btn primary big" id="rebootBtn" data-t="r_now"></button>
+      <button class="btn" id="rebootLater" data-t="r_later"></button>
+    </div>
+  </section>
+
+  <!-- done -->
+  <section class="card hero-card" id="vDone" hidden>
+    <h2 data-t="d_title"></h2>
+    <p class="lead" id="doneLead"></p>
+    <div class="wallet-note" id="walletNote" hidden>
+      <b data-t="d_wallet_t"></b>
+      <p data-t="d_wallet"></p>
+      <code id="backupDir"></code>
+      <div class="actions"><button class="btn" id="openBackup" data-t="open_folder"></button></div>
+    </div>
+    <div class="actions"><button class="btn primary big" id="enterBtn" data-t="enter"></button></div>
+    <p class="hint" id="autoEnter"></p>
+  </section>
+
+  <!-- self-diagnosis -->
+  <section class="card hero-card" id="vDiag" hidden>
+    <h2 id="diagTitle" data-t="dg_checking"></h2>
+    <p class="lead" id="diagDetail"></p>
+    <p class="hint mono" id="diagNums"></p>
+    <div class="actions">
+      <button class="btn primary" id="diagAgain" data-t="dg_again"></button>
+      <button class="btn" id="diagDash" data-t="enter"></button>
+    </div>
+    <label class="hint"><input type="checkbox" id="diagShare"> <span data-t="dg_share"></span></label>
+    <p class="hint" id="diagId"></p>
+    <hr>
+    <h3 data-t="pl_title"></h3>
+    <p id="poolMsg" class="lead"></p>
+    <p id="poolBal" class="hint mono"></p>
+    <div class="actions" id="poolJoinBox">
+      <input id="poolName" maxlength="32" data-tp="pl_name_ph">
+      <button class="btn primary" id="poolJoin" data-t="pl_join"></button>
+    </div>
+    <div class="actions" id="poolLeaveBox" hidden>
+      <button class="btn" id="poolLeave" data-t="pl_leave"></button>
+    </div>
+    <p class="hint"><span data-t="pl_note"></span> <a id="poolPage" href="#" data-t="pl_page"></a></p>
+  </section>
+
+  <!-- starting (installed) -->
+  <section class="card hero-card" id="vStarting" hidden>
+    <h2 data-t="s_title"></h2>
+    <p class="lead" data-t="s_lead"></p>
+    <div class="spinner"></div>
+  </section>
+
+  <!-- error -->
+  <section class="card hero-card bad" id="vError" hidden>
+    <h2 data-t="e_title"></h2>
+    <p class="lead" id="errText"></p>
+    <div class="actions">
+      <button class="btn primary big" id="retryBtn" data-t="retry"></button>
+      <button class="btn" id="logBtn" data-t="show_log"></button>
+      <button class="btn" id="logFolder" data-t="log_folder"></button>
+    </div>
+    <p class="hint" data-t="e_hint"></p>
+  </section>
+
+  <!-- mac -->
+  <section class="card hero-card" id="vMac" hidden>
+    <h2 data-t="m_title"></h2>
+    <ol class="facts num">
+      <li data-t="m_1"></li>
+      <li data-t="m_2"></li>
+      <li data-t="m_3"></li>
+    </ol>
+    <div class="actions"><button class="btn primary big" id="macOpen" data-t="m_open"></button></div>
+  </section>
+
+  <pre class="log mono" id="logBox" hidden></pre>
+
+  <footer class="foot">
+    <button class="link" id="fBackup" data-t="f_backup"></button>
+    <button class="link" id="fLog" data-t="show_log"></button>
+    <button class="link" id="fRepair" data-t="f_repair"></button>
+    <button class="link danger" id="fRemove" data-t="f_remove"></button>
+    <span class="hint" data-t="f_note"></span>
+  </footer>
+</main>
+
+<dialog id="dlg">
+  <h3 id="dlgTitle"></h3>
+  <p id="dlgText"></p>
+  <label class="check" id="dlgCheckWrap" hidden><input type="checkbox" id="dlgCheck"> <span id="dlgCheckText"></span></label>
+  <div class="actions">
+    <button class="btn" id="dlgNo"></button>
+    <button class="btn primary" id="dlgYes"></button>
+  </div>
+</dialog>
+
+<script src="i18n.js"></script>
+<script src="setup.js"></script>
+</body>
+</html>

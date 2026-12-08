@@ -10,3 +10,10 @@ __pycache__/
 .venv/
 _ref/
 release-assets/
+
+# build output (never commit)
+desktop/src-tauri/target/
+desktop/node_modules/
+desktop/tests/node_modules/
+desktop/src-tauri/gen/
+HANDOFF-*.md

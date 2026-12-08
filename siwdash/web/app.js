@@ -144,7 +144,7 @@
     setText('#peers', st.connections == null ? NA() : st.connections); drawPeers(st.connections || 0);
     setText('#ckpt', st.checkpoint_height == null ? NA() : num(st.checkpoint_height));
     setText('#avgBlock', pub.average_block_seconds ? num(pub.average_block_seconds, 0) + ' s' : NA());
-    setText('#netHr', hps(pub.network_hashrate_observed || pub.network_hashrate));
+    setText('#netHr', hps(pub.network_hashrate != null ? pub.network_hashrate : pub.network_hashrate_observed));  // same number as siworld.io (2^256 / target / 300 s)
 
     // hunt
     const est = eco.estimate;

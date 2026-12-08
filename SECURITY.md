@@ -3,6 +3,12 @@
 ## Reporting
 Open a GitHub issue (no secrets in it) or contact the repository owner. Never post recovery words, passwords or wallet files anywhere.
 
+## Desktop app (`desktop/`, v2)
+- Windows: one elevated step (`wsl --install --no-distribution`, falling back to `dism /enable-feature` for WSL + VirtualMachinePlatform) run as a fixed inline script. Restart only when the user presses "Restart now"; setup resumes via one HKCU RunOnce entry. Ubuntu 24.04 is imported from releases.ubuntu.com (or cloud-images.ubuntu.com) after a SHA-256 check against Ubuntu's SHA256SUMS. A distro that already has the miner is reused (address and data kept). `.wslconfig` gets `memory=`, `vmIdleTimeout=-1`, `instanceIdleTimeout=-1` only where those keys are missing; the old file is backed up.
+- Wallet: the official engine is loaded the same way siworld.io loads it (wallet.html over HTTPS → bundle SRI → `ENGINE_INTEGRITY` → engine, also checked against the SHA-256 in its file name) and runs in a Web Worker in the app. The app writes words, a random password, the encrypted `.swnvlt` and the public address to `%USERPROFILE%/SIWORLD 錢包備份` (not the OneDrive-synced Documents). Nothing is sent anywhere. Public builds never contain a preset address.
+- Updates: the app compares its version with the latest GitHub release; the one-click update downloads the installer and checks it against that release's `SHA256SUMS` before running it.
+- The app is not code-signed (Windows SmartScreen / macOS Gatekeeper will warn).
+
 ## What the installers do / never do
 | | |
 |---|---|

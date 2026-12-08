@@ -1,0 +1,819 @@
+mod common;
+mod diag;
+mod pool;
+
+/// Setup or repair is running: the periodic self-check must not touch WSL meanwhile.
+static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+mod wallet;
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(windows)]
+mod win;
+
+use common::log;
+use serde::Serialize;
+use std::sync::Mutex;
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, WindowEvent,
+};
+
+const REPO: &str = "nancyc0813-maker/siworld-miner-dashboard";
+
+#[derive(Clone, Serialize)]
+struct ProgressMsg {
+    id: String,
+    state: String,
+    text: String,
+    done: u64,
+    total: u64,
+}
+
+/// Sends step progress to the setup screen and writes it to the log.
+pub struct Progress {
+    app: AppHandle,
+}
+
+impl Progress {
+    fn send(&self, id: &str, state: &str, text: &str, done: u64, total: u64) {
+        if state != "pct" {
+            log(&format!("[{id}] {state}: {text}"));
+        }
+        let _ = self.app.emit("progress", ProgressMsg { id: id.into(), state: state.into(), text: text.into(), done, total });
+    }
+    pub fn run(&self, id: &str, text: &str) {
+        self.send(id, "run", text, 0, 0)
+    }
+    pub fn ok(&self, id: &str, text: &str) {
+        self.send(id, "ok", text, 0, 0)
+    }
+    pub fn pct(&self, id: &str, done: u64, total: u64) {
+        self.send(id, "pct", "", done, total)
+    }
+}
+
+#[derive(Default)]
+struct Runtime {
+    keepalive: Mutex<Option<std::process::Child>>,
+    busy: Mutex<bool>,
+    resume: bool,
+    /// --auto: started by an AI agent or script; run everything without the Start button.
+    auto: bool,
+    /// Only an explicit --auto may restart Windows by itself after the countdown. The personal build
+    /// also starts by itself but always waits for a click before a restart (no surprise reboots).
+    auto_reboot: bool,
+}
+
+#[derive(Serialize)]
+struct Info {
+    platform: &'static str,
+    version: &'static str,
+    installed: bool,
+    port: u16,
+    has_address: bool,
+    wallet_notice: bool,
+    resume: bool,
+    auto: bool,
+    auto_reboot: bool,
+    backup_dir: String,
+    log_path: String,
+}
+
+fn platform() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "other"
+    }
+}
+
+#[tauri::command]
+fn info(rt: tauri::State<Runtime>) -> Info {
+    let st = common::load_state();
+    #[cfg(target_os = "macos")]
+    let installed = mac::app_path().exists();
+    #[cfg(not(target_os = "macos"))]
+    let installed = st.installed;
+    Info {
+        platform: platform(),
+        version: env!("CARGO_PKG_VERSION"),
+        installed,
+        port: if st.port == 0 { 8787 } else { st.port },
+        has_address: common::is_full_address(&st.address),
+        wallet_notice: st.wallet_notice,
+        resume: rt.resume,
+        auto: rt.auto,
+        auto_reboot: rt.auto_reboot,
+        backup_dir: wallet::backup_dir().to_string_lossy().into_owned(),
+        log_path: common::log_path().to_string_lossy().into_owned(),
+    }
+}
+
+/// Windows: does this PC still need a new wallet? (No if we made one, or an existing miner is configured.)
+#[tauri::command]
+async fn wallet_needed() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let st = common::load_state();
+        if common::is_full_address(&st.address) {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            if win::wsl_works() {
+                if let Some((d, u)) = win::find_existing(&st) {
+                    if win::miner_configured(&d, &u) {
+                        return false;
+                    }
+                }
+            }
+            true
+        }
+        #[cfg(not(windows))]
+        false
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Why is this PC (not) mining: plain-language diagnosis for the status screen; also sends the
+/// anonymous report unless the user turned it off.
+#[tauri::command]
+async fn diagnose() -> Result<diag::Diagnosis, String> {
+    tauri::async_runtime::spawn_blocking(run_diagnosis).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_diag_reports(enabled: bool) -> bool {
+    let mut st = common::load_state();
+    st.diag_off = !enabled;
+    common::save_state(&st);
+    enabled
+}
+
+#[tauri::command]
+fn diag_info() -> (bool, String) {
+    let st = common::load_state();
+    (!st.diag_off, st.diag_id.chars().take(8).collect())
+}
+
+fn run_diagnosis() -> diag::Diagnosis {
+    if BUSY.load(std::sync::atomic::Ordering::SeqCst) {
+        return diag::Diagnosis { code: "not_installed".into(), title: "正在安裝或修復".into(), detail: "安裝／修復進行中，完成後再檢查。".into(), ..Default::default() };
+    }
+    let mut st = common::load_state();
+    if st.diag_id.len() != 32 {
+        st.diag_id = diag::new_id();
+        common::save_state(&st);
+    }
+    #[cfg(windows)]
+    let (d, os) = (win::diagnose(&st), win::os_label());
+    #[cfg(not(windows))]
+    let (d, os) = (diag::Diagnosis { code: "unknown".into(), title: "Mac 請看 SIVault".into(), detail: "Mac 版用官方 SIVault 挖礦，狀態請在 SIVault 裡看。".into(), ..Default::default() }, String::from("mac"));
+    if !st.diag_off && cfg!(windows) {
+        diag::report(&st.diag_id, &os, &d);
+    }
+    d
+}
+
+/// One pool action at a time (join, leave, restore, report): no interleaved miner restarts, no stale saves.
+static POOL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn miner_status_now(st: &common::State) -> Option<serde_json::Value> {
+    #[cfg(windows)]
+    return win::miner_status(st);
+    #[cfg(not(windows))]
+    {
+        let _ = st;
+        None
+    }
+}
+
+#[tauri::command]
+async fn pool_view() -> pool::PoolView {
+    tauri::async_runtime::spawn_blocking(|| {
+        let st = common::load_state();
+        let s = miner_status_now(&st);
+        pool::view(&st, s.as_ref())
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Point the miner at `addr` and confirm from the miner's own status that it really pays `addr`.
+fn switch_and_verify(st: &common::State, addr: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let first = win::set_payout_address(st, addr);
+        // the truth is what the miner reports, not whether the script finished
+        for _ in 0..6 {
+            if let Some(s) = win::miner_status(st) {
+                if let Some(p) = s.get("receiving_address").and_then(|v| v.as_str()) {
+                    if pool::preview_matches(p, addr) {
+                        return Ok(());
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(10));
+        }
+        first.and(Err("礦工的收款地址沒有改成功。".into()))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (st, addr);
+        Err("Mac 版沒有礦池功能（SIVault 自己管理收款地址）。".into())
+    }
+}
+
+/// Join the pool: register, switch the miner's payout to the pool, verify. Any failure puts the
+/// miner back on the user's own address and tells the pool the worker is gone.
+#[tauri::command]
+async fn pool_join(name: String) -> Result<pool::PoolView, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(_g) = POOL_LOCK.try_lock() else { return Err("處理中，請稍候。".into()) };
+        if BUSY.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("安裝或修復進行中，完成後再加入。".into());
+        }
+        let mut st = common::load_state();
+        let status = miner_status_now(&st);
+        let v = pool::view(&st, status.as_ref());
+        if !v.can_join {
+            return Err(v.message);
+        }
+        let name = pool::clean_name(&name);
+        let (id, token, pool_addr) = pool::register(&st.address, &name)?;
+        if let Err(e) = switch_and_verify(&st, &pool_addr) {
+            // roll back: own address again, and close the worker on the pool
+            let back = switch_and_verify(&st, &st.address);
+            if pool::deregister(&id, &token).is_err() {
+                st.pool_pending_leave = Some((id, token));
+                common::save_state(&st);
+            }
+            return Err(match back {
+                Ok(()) => format!("{e} 已改回你自己的地址，維持自己挖。"),
+                Err(_) => format!("{e} 也沒能改回你的地址，請按「檢查／修復」。"),
+            });
+        }
+        st.pool_enabled = true;
+        st.pool_name = name;
+        st.pool_miner_id = id;
+        st.pool_token = token;
+        st.pool_address = pool_addr;
+        // blocks mined before joining are not the pool's
+        st.pool_last_mined = status.as_ref().and_then(|s| s.get("session_last_mined_height")).and_then(|h| h.as_u64()).unwrap_or(0);
+        common::save_state(&st);
+        drop(_g);
+        pool_report_once();
+        let st = common::load_state();
+        let s = miner_status_now(&st);
+        Ok(pool::view(&st, s.as_ref()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Leave (or repair "the miner pays the pool but the app is solo"): payout back to the user's own
+/// address, verified, then tell the pool.
+#[tauri::command]
+async fn pool_leave() -> Result<pool::PoolView, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let Ok(_g) = POOL_LOCK.try_lock() else { return Err("處理中，請稍候。".into()) };
+        let mut st = common::load_state();
+        let status = miner_status_now(&st);
+        let v = pool::view(&st, status.as_ref());
+        if !st.pool_enabled && !v.needs_restore {
+            return Ok(v);
+        }
+        if !common::is_full_address(&st.address) {
+            return Err("找不到你自己的收款地址，請按「檢查／修復」。".into());
+        }
+        if v.payee != pool::Payee::Own {
+            switch_and_verify(&st, &st.address)?;
+        }
+        if pool::deregister(&st.pool_miner_id, &st.pool_token).is_err() {
+            st.pool_pending_leave = Some((st.pool_miner_id.clone(), st.pool_token.clone()));
+        }
+        st.pool_enabled = false;
+        st.pool_miner_id.clear();
+        st.pool_token.clear();
+        common::save_state(&st);
+        let s = miner_status_now(&st);
+        Ok(pool::view(&st, s.as_ref()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Every 10 minutes: retry an undelivered leave, then report work while in the pool.
+fn pool_report_once() {
+    let Ok(_g) = POOL_LOCK.try_lock() else { return };
+    if BUSY.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let st = common::load_state();
+    if let Some((id, token)) = st.pool_pending_leave.clone() {
+        if pool::deregister(&id, &token).is_ok() {
+            let mut s2 = common::load_state();
+            s2.pool_pending_leave = None;
+            common::save_state(&s2);
+        }
+    }
+    if !st.pool_enabled {
+        return;
+    }
+    let Some(s) = miner_status_now(&st) else { return };
+    let Some((body, newest)) = pool::report_body(&st.pool_miner_id, &s, &st.pool_name, st.pool_last_mined) else { return };
+    match pool::send_report(&st.pool_token, &body) {
+        Ok(()) if newest != st.pool_last_mined => {
+            // save only this field, and only if nothing else changed meanwhile
+            let mut s2 = common::load_state();
+            if s2.pool_enabled && s2.pool_miner_id == st.pool_miner_id {
+                s2.pool_last_mined = newest;
+                common::save_state(&s2);
+            }
+        }
+        Ok(()) => {}
+        Err(e) => common::log(&format!("pool report: {e}")),
+    }
+}
+
+#[tauri::command]
+async fn wallet_engine() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(wallet::fetch_engine).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn save_wallet(words: String, password: String, sealed: String, address: String) -> Result<String, String> {
+    let dir = wallet::save_backup(&words, &password, &sealed, &address)?;
+    let mut st = common::load_state();
+    st.address = address;
+    st.wallet_notice = true;
+    common::save_state(&st);
+    Ok(dir)
+}
+
+#[tauri::command]
+fn ack_wallet() {
+    let mut st = common::load_state();
+    st.wallet_notice = false;
+    common::save_state(&st);
+}
+
+#[derive(Clone, Serialize)]
+struct DoneMsg {
+    ok: bool,
+    need_reboot: bool,
+    port: u16,
+    error: String,
+}
+
+#[tauri::command]
+fn start_setup(app: AppHandle, rt: tauri::State<Runtime>) -> Result<(), String> {
+    {
+        let mut b = rt.busy.lock().unwrap();
+        if *b {
+            return Err("安裝正在進行中".into());
+        }
+        *b = true;
+    }
+    BUSY.store(true, std::sync::atomic::Ordering::SeqCst);
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        let p = Progress { app: app2.clone() };
+        log(&format!("=== setup start, app {} ===", env!("CARGO_PKG_VERSION")));
+        let res: Result<DoneMsg, String> = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(windows)]
+            {
+                match win::setup(&p, common::load_state())? {
+                    win::Outcome::NeedReboot => Ok(DoneMsg { ok: false, need_reboot: true, port: 0, error: String::new() }),
+                    win::Outcome::Done(st) => {
+                        let rt = app2.state::<Runtime>();
+                        restart_keepalive(&rt, &st.distro, &st.user);
+                        Ok(DoneMsg { ok: true, need_reboot: false, port: st.port, error: String::new() })
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                mac::setup(&p)?;
+                Ok(DoneMsg { ok: true, need_reboot: false, port: 0, error: String::new() })
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
+            {
+                let _ = &p;
+                Err("這個版本只支援 Windows 和 Mac。Linux 請用 install.sh。".to_string())
+            }
+        }))
+        .unwrap_or_else(|_| Err("程式內部錯誤，請按「重試」，並把錯誤紀錄傳給推薦你的人。".to_string()));
+        let msg = res.unwrap_or_else(|e| {
+            log(&format!("setup failed: {e}"));
+            DoneMsg { ok: false, need_reboot: false, port: 0, error: e }
+        });
+        *app2.state::<Runtime>().busy.lock().unwrap() = false;
+        BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        let _ = app2.emit("setup-done", msg);
+    });
+    Ok(())
+}
+
+#[cfg(windows)]
+fn restart_keepalive(rt: &Runtime, distro: &str, user: &str) {
+    let mut k = rt.keepalive.lock().unwrap();
+    if let Some(mut c) = k.take() {
+        let _ = c.kill();
+    }
+    *k = win::start_keepalive(distro, user);
+}
+
+#[tauri::command]
+async fn reboot_now() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(win::reboot_now).await.map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    Err("not needed".into())
+}
+
+/// PC checks only (no changes). Runs before a wallet is created.
+#[tauri::command]
+async fn precheck(app: AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || win::check(&Progress { app }).map(|_| ())).await.map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Ok(())
+    }
+}
+
+/// Wait until the dashboard answers, then show it in this window.
+#[tauri::command]
+async fn open_dashboard(app: AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let st = common::load_state();
+        let port = if st.port == 0 { 8787 } else { st.port };
+        let ok = tauri::async_runtime::spawn_blocking(move || {
+            for _ in 0..90 {
+                if win::health(port) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        if !ok {
+            return Err("儀表板沒有回應。請按「修復」，工具會重新檢查並修好。".into());
+        }
+        let url: tauri::Url = format!("http://127.0.0.1:{port}/").parse().unwrap();
+        if let Some(w) = app.get_webview_window("main") {
+            w.navigate(url).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        mac::open_sivault()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = app;
+        Err("unsupported".into())
+    }
+}
+
+fn open_path(p: &std::path::Path) {
+    let _ = std::fs::create_dir_all(if p.extension().is_some() { p.parent().unwrap_or(p) } else { p });
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer.exe").arg(p).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("/usr/bin/open").arg(p).spawn();
+}
+
+#[tauri::command]
+fn open_folder(which: String) {
+    match which.as_str() {
+        "backup" => open_path(&wallet::backup_dir()),
+        _ => open_path(&common::log_path()),
+    }
+}
+
+/// Open the pool page in the default browser (fixed URL only).
+#[tauri::command]
+fn open_pool_page() {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer.exe").arg(pool::POOL_BASE).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("/usr/bin/open").arg(pool::POOL_BASE).spawn();
+}
+
+#[tauri::command]
+fn read_log() -> String {
+    let t = std::fs::read_to_string(common::log_path()).unwrap_or_default();
+    let lines: Vec<&str> = t.lines().collect();
+    lines[lines.len().saturating_sub(200)..].join("\n")
+}
+
+#[derive(Serialize, Default)]
+struct UpdateInfo {
+    available: bool,
+    latest: String,
+    critical: bool,
+    notes: String,
+    page: String,
+}
+
+fn ver_tuple(v: &str) -> (u32, u32, u32) {
+    let n: Vec<u32> = v.trim_start_matches('v').split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect();
+    (n.first().copied().unwrap_or(0), n.get(1).copied().unwrap_or(0), n.get(2).copied().unwrap_or(0))
+}
+
+fn latest_release() -> Result<serde_json::Value, String> {
+    let b = common::get_bytes(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 2)?;
+    serde_json::from_slice(&b).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn check_update() -> UpdateInfo {
+    tauri::async_runtime::spawn_blocking(|| {
+        let r = match latest_release() {
+            Ok(r) => r,
+            Err(e) => {
+                log(&format!("update check failed: {e}"));
+                return UpdateInfo::default();
+            }
+        };
+        let tag = r["tag_name"].as_str().unwrap_or("").to_string();
+        let notes = r["body"].as_str().unwrap_or("").to_string();
+        UpdateInfo {
+            available: ver_tuple(&tag) > ver_tuple(env!("CARGO_PKG_VERSION")),
+            critical: notes.contains("[critical]"),
+            notes: notes.lines().take(8).collect::<Vec<_>>().join("\n"),
+            page: r["html_url"].as_str().unwrap_or("").to_string(),
+            latest: tag,
+        }
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// One-click update: download the new installer from the latest GitHub release, check it against
+/// that release's SHA256SUMS, run it silently and start the new version.
+#[tauri::command]
+async fn do_update(app: AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let path = tauri::async_runtime::spawn_blocking(|| -> Result<std::path::PathBuf, String> {
+            let r = latest_release()?;
+            let assets = r["assets"].as_array().cloned().unwrap_or_default();
+            let find = |pred: &dyn Fn(&str) -> bool| {
+                assets.iter().find(|a| pred(a["name"].as_str().unwrap_or(""))).map(|a| {
+                    (a["name"].as_str().unwrap_or("").to_string(), a["browser_download_url"].as_str().unwrap_or("").to_string())
+                })
+            };
+            let (name, url) = find(&|n: &str| n.ends_with("-setup.exe") && n.contains("x64")).or_else(|| find(&|n: &str| n.ends_with("-setup.exe"))).ok_or("新版沒有 Windows 安裝檔")?;
+            let (_, sums_url) = find(&|n: &str| n == "SHA256SUMS").ok_or("新版沒有 SHA256SUMS")?;
+            let sums = common::get_text(&sums_url, 3)?;
+            let want = common::sum_for(&sums, &name).ok_or("SHA256SUMS 裡沒有安裝檔")?;
+            let dest = std::env::temp_dir().join(&name);
+            common::download_verified(&url, &dest, &want, |_, _| {})?;
+            Ok(dest)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let script = format!(
+            "Start-Sleep -Seconds 2; $p = Start-Process -FilePath '{}' -ArgumentList '/S' -Wait -PassThru; Start-Process -FilePath '{}'",
+            path.display().to_string().replace('\'', "''"),
+            exe.display().to_string().replace('\'', "''")
+        );
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        log("update: installer started, exiting");
+        app.exit(0);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        let _ = std::process::Command::new("/usr/bin/open").arg(format!("https://github.com/{REPO}/releases/latest")).spawn();
+        Ok(())
+    }
+}
+
+#[tauri::command]
+async fn uninstall(app: AppHandle, remove_everything: bool) -> String {
+    #[cfg(windows)]
+    {
+        if let Some(mut c) = app.state::<Runtime>().keepalive.lock().unwrap().take() {
+            let _ = c.kill();
+        }
+        tauri::async_runtime::spawn_blocking(move || win::uninstall(remove_everything)).await.unwrap_or_default()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, remove_everything);
+        "請直接把 SIVault 和本工具拖到垃圾桶。".into()
+    }
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn setup_page_url() -> tauri::Url {
+    page_url("repair=1")
+}
+
+fn page_url(q: &str) -> tauri::Url {
+    let base = if cfg!(windows) { "http://tauri.localhost/index.html" } else { "tauri://localhost/index.html" };
+    format!("{base}?{q}").parse().unwrap()
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let args: Vec<String> = std::env::args().collect();
+    #[cfg(windows)]
+    if common::preset_address().is_some() && relaunch_from_app_dir(&args) {
+        return;
+    }
+    let background = args.iter().any(|a| a == "--background");
+    let resume = args.iter().any(|a| a == "--resume");
+    // the personal build (address baked in) runs by itself on double-click: nothing to choose
+    let auto_reboot = args.iter().any(|a| a == "--auto");
+    let auto = auto_reboot || common::preset_address().is_some();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // A second launch (desktop icon, RunOnce --resume, autostart) just brings this window back.
+            show_main(app);
+            if argv.iter().any(|a| a == "--resume" || a == "--auto") {
+                let _ = app.emit("resume", ());
+            }
+        }))
+        .manage(Runtime { resume, auto, auto_reboot, ..Default::default() })
+        .invoke_handler(tauri::generate_handler![
+            info,
+            diagnose,
+            set_diag_reports,
+            diag_info,
+            pool_view,
+            pool_join,
+            pool_leave,
+            open_pool_page,
+            wallet_needed,
+            wallet_engine,
+            save_wallet,
+            ack_wallet,
+            start_setup,
+            reboot_now,
+            precheck,
+            open_dashboard,
+            open_folder,
+            read_log,
+            check_update,
+            do_update,
+            uninstall
+        ])
+        .setup(move |app| {
+            // pool: retry undelivered leaves and report work every 10 minutes (returns at once when solo)
+            std::thread::spawn(|| loop {
+                std::thread::sleep(std::time::Duration::from_secs(600));
+                let _ = std::panic::catch_unwind(pool_report_once);
+            });
+            log(&format!("app {} start (background={background}, resume={resume})", env!("CARGO_PKG_VERSION")));
+            let open_i = MenuItem::with_id(app, "open", "打開 SIWORLD 礦機", true, None::<&str>)?;
+            let status_i = MenuItem::with_id(app, "status", "這台電腦有在挖嗎？", true, None::<&str>)?;
+            let repair_i = MenuItem::with_id(app, "repair", "檢查／修復", true, None::<&str>)?;
+            let backup_i = MenuItem::with_id(app, "backup", "錢包備份資料夾", true, None::<&str>)?;
+            let log_i = MenuItem::with_id(app, "log", "錯誤紀錄", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "結束程式（挖礦會在背景繼續）", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open_i, &status_i, &repair_i, &backup_i, &log_i, &quit_i])?;
+            TrayIconBuilder::with_id("tray")
+                .icon(app.default_window_icon().unwrap().clone())
+                .tooltip("SIWORLD 礦機")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, e| match e.id.as_ref() {
+                    "open" => show_main(app),
+                    "status" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.navigate(page_url("diag=1"));
+                        }
+                        show_main(app)
+                    }
+                    "repair" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.navigate(setup_page_url());
+                        }
+                        show_main(app)
+                    }
+                    "backup" => open_path(&wallet::backup_dir()),
+                    "log" => open_path(&common::log_path()),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, e| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                        show_main(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            if background {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
+            #[cfg(windows)]
+            {
+                let st = common::load_state();
+                if st.installed && !st.distro.is_empty() {
+                    // also repairs the sign-in entry after an update or a moved install
+                    win::register_autostart();
+                    let h = app.handle().clone();
+                    std::thread::spawn(move || {
+                        let rt = h.state::<Runtime>();
+                        restart_keepalive(&rt, &st.distro, &st.user);
+                    });
+                    // self-check every 30 minutes: restarts a stopped miner, reports the anonymous status
+                    std::thread::spawn(|| loop {
+                        std::thread::sleep(std::time::Duration::from_secs(120));
+                        let _ = std::panic::catch_unwind(run_diagnosis);
+                        std::thread::sleep(std::time::Duration::from_secs(1680));
+                    });
+
+                }
+            }
+            Ok(())
+        })
+        .on_window_event(|w, e| {
+            // Closing the window keeps mining: hide to the tray instead of quitting.
+            if let WindowEvent::CloseRequested { api, .. } = e {
+                if w.label() == "main" {
+                    api.prevent_close();
+                    let _ = w.hide();
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, _e| {});
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn versions() {
+        assert!(super::ver_tuple("v2.0.1") > super::ver_tuple("2.0.0"));
+        assert!(super::ver_tuple("v2.0.0") == super::ver_tuple("2.0.0"));
+        assert!(super::ver_tuple("v1.1.3") < super::ver_tuple("2.0.0"));
+    }
+}
+
+/// Personal build: a single .exe the owner double-clicks from Downloads, a USB stick or LINE.
+/// Copy it once to %LOCALAPPDATA%\SIWORLD Miner\ and run that copy, so the sign-in autostart keeps
+/// working after the downloaded file is moved or deleted. Returns true when this process should exit.
+#[cfg(windows)]
+fn relaunch_from_app_dir(args: &[String]) -> bool {
+    let Ok(me) = std::env::current_exe() else { return false };
+    let target = common::app_dir().join("SIWORLD-Nancy.exe");
+    let same = |a: &std::path::Path, b: &std::path::Path| {
+        match (a.canonicalize(), b.canonicalize()) { (Ok(x), Ok(y)) => x == y, _ => false }
+    };
+    if same(&me, &target) {
+        return false;
+    }
+    // replace an older copy; if it is running (locked), keep going from where we are
+    let tmp = target.with_extension("exe.new");
+    if std::fs::copy(&me, &tmp).is_err() || std::fs::rename(&tmp, &target).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        common::log("could not copy the app to its folder; running from the downloaded file");
+        return false;
+    }
+    let mut cmd = std::process::Command::new(&target);
+    cmd.args(&args[1..]);
+    match cmd.spawn() {
+        Ok(_) => true,
+        Err(e) => {
+            common::log(&format!("could not start the copied app: {e}"));
+            false
+        }
+    }
+}

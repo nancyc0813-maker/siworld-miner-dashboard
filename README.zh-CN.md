@@ -19,7 +19,23 @@
 
 <sub>截图为内置演示模式（模拟数据）。Screenshots use the built-in demo mode (simulated data).</sub>
 
-## 🚀 快速开始（一键安装）
+## 🚀 下载桌面版（Windows / Mac，全自动）
+
+**[⬇ 下载最新版](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest)**
+
+| 电脑 | 下载这个文件 | 之后 |
+|---|---|---|
+| **Windows 10 / 11** | `SIWORLD-Miner_…_x64-setup.exe` | 双击安装 → 打开「SIWORLD 礦機」→ 点「开始」。其余全自动：开启 Linux 子系统（点一次「是」，有时要重启一次，重启后自动接着装）→ 安装 Ubuntu → 从 siworld.io 下载官方矿工并核对 SHA-256 → **自动创建钱包** → 开始挖矿，开机自动挖。 |
+| **Mac（Apple 芯片 M1 以后）** | `SIWORLD-Miner_…_aarch64.dmg` | 工具自动下载并打开官方 SIVault（核对 SHA-256），在 SIVault 里创建钱包、开始挖矿。Intel Mac 官方不支持。 |
+
+- **钱包**：Windows 版用官方钱包程序在你的电脑上自动创建钱包，24 个助记词、密码和加密备份存在「C:\Users\你的名字\SIWORLD 錢包備份」（不放在 OneDrive 会同步的「文档」）。只存在你的电脑，不会上传。请自己保管，不要给任何人。
+- 这是**测试网**，挖到的币目前没有确定的价值。
+- 需要：AVX2 CPU（约 2015 年以后）、内存 12 GB 以上（建议 16 GB）、硬盘 15 GB。
+- Windows 弹出「Windows 已保护你的电脑」：程序没有付费的代码签名，点「更多信息 → 仍要运行」。
+- 用过旧版（一行指令安装）：直接装新版，会**自动沿用原来的地址和数据**，并清掉旧版快捷方式。
+- 移除：窗口下方「移除」，再到「设置 → 应用」卸载。
+
+## 🚀 进阶：命令行安装（旧方式）
 
 **Windows 10 / 11**（需要 AVX2 CPU、建议 ≥ 16 GB 内存）
 
@@ -62,15 +78,13 @@ curl -fsSL https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/
 
 ### 🤖 让你的 AI 帮你安装
 
-把下面整段贴给你的 AI 助理（Claude / ChatGPT / Cursor / Codex…），它会照 [`AGENTS.md`](AGENTS.md) 的固定步骤安装：
+把下面这段贴给你的 AI 助理（能操作电脑的 Claude / ChatGPT / Cursor / Codex…），它会照 [`AGENTS.md`](AGENTS.md) 全自动安装：
 
 ```text
-请帮我安装 SIWORLD 矿工仪表板：https://github.com/nancyc0813-maker/siworld-miner-dashboard
-先完整阅读 repo 根目录的 AGENTS.md 并逐字照做。重点：只能用官方来源并验证 SHA-256（不符就中止）；
-需要系统管理员权限、重新开机或安装系统套件前一定要先问我；不要关闭防火墙 / Defender / UAC；
-绝对不要读取、显示或处理我的钱包文件、助记词、私钥或密码；只向我要「公开的 sivf1 收款地址」，
-如果我还没有钱包，请我自己在仪表板的设置向导按「创建钱包」并自行完成，你不要查看。默认使用 ECO 方案。
-完成后告诉我仪表板网址与健康检查结果。
+请帮我安装 SIWORLD 矿机：https://github.com/nancyc0813-maker/siworld-miner-dashboard
+请照 repo 根目录 AGENTS.md 最上面「Fastest path for AI agents」逐字执行，全部自动完成。
+弹出管理员确认时我自己点「是」；电脑可能自动重启一次，登录后会自动接着装。
+钱包由工具在我电脑上自动创建，你不要打开备份文件夹。完成后告诉我结果。
 ```
 
 ### 🔐 本地创建钱包（可选）

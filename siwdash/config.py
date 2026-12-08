@@ -38,18 +38,19 @@ DEFAULTS = {
         "enabled": True,
         "profile": "eco",              # max (95%) | balanced (75%) | eco (55%) | custom | pause
         "custom_cap": 60,
-        "heavy_app_percent": 40,       # other programs above this -> pause mining
-        "pause_gpu_percent": 50,       # GPU busy (games, rendering) -> pause
-        "max_temp_c": 85,              # CPU temperature limit (needs a readable sensor)
-        "max_gpu_temp_c": 83,
-        "min_free_ram_gib": 2,
+        # 0 = off. Public build (2.0): only real CPU overheating pauses mining; busy programs lower the share.
+        "heavy_app_percent": 0,        # other programs above this -> pause mining (off: they only lower the share)
+        "pause_gpu_percent": 0,        # GPU busy -> pause (off: the CPU miner does not compete with games' GPU)
+        "max_temp_c": 95,              # CPU temperature limit (needs a readable sensor), sustained ~15 s
+        "max_gpu_temp_c": 0,           # GPU temperature -> pause (off: a CPU miner does not heat the GPU)
+        "min_free_ram_gib": 0,         # low RAM -> pause (off: a CPU-quota pause frees no RAM anyway)
         "idle_only": False,            # only mine after N idle minutes (Windows input idle time)
         "idle_minutes": 5,
         "schedule": [
             {"enabled": False, "start": "00:00", "end": "08:00", "profile": "max", "days": [0, 1, 2, 3, 4, 5, 6]},
             {"enabled": False, "start": "09:00", "end": "18:00", "profile": "eco", "days": [0, 1, 2, 3, 4]},
         ],
-        "min_level": 10,               # below this budget, pause instead
+        "min_level": 15,               # the miner's share never goes below this while mining
         "pause_level": 1,              # CPU level kept while paused (node stays connected)
         "pause_method": "quota",       # quota | stop (stop frees RAM, restarted by the throttle only)
         "down_interval_s": 15,
@@ -58,6 +59,7 @@ DEFAULTS = {
         "hysteresis": 8,
         "low_priority": True,          # Nice=19 + CPUWeight=1 for the miner
         "windows_metrics": True,
+        "policy_version": 2,
     },
     "alerts": {
         "windows_toast": True,
@@ -97,7 +99,28 @@ class Config:
         self.data = copy.deepcopy(DEFAULTS)
         if os.path.exists(self.path):
             with open(self.path, encoding="utf-8") as f:
-                self.data = _merge(DEFAULTS, json.load(f))
+                raw = json.load(f)
+            self.data = _merge(DEFAULTS, raw)
+            # read the version from the file itself: after merging, the defaults' version would hide an old file
+            rt = raw.get("throttle") if isinstance(raw, dict) else None
+            self._migrate(rt.get("policy_version", 1) if isinstance(rt, dict) else 1)
+
+    def _migrate(self, file_version=1):
+        """Configs written before 2.0 kept the old, over-sensitive pause rules (GPU >= 50 %, GPU 83 °C,
+        other programs >= 40 %, RAM < 2 GiB, CPU 85 °C): idle PCs were paused as "gaming". Move them to the
+        2.0 policy once; later user changes are kept."""
+        tc = self.data.get("throttle")
+        if not isinstance(tc, dict):
+            tc = self.data["throttle"] = copy.deepcopy(DEFAULTS["throttle"])
+        if not isinstance(file_version, int) or file_version >= 2:
+            return
+        for k in ("heavy_app_percent", "pause_gpu_percent", "max_temp_c", "max_gpu_temp_c", "min_free_ram_gib", "min_level"):
+            tc[k] = DEFAULTS["throttle"][k]
+        tc["policy_version"] = 2
+        try:
+            self.save()
+        except OSError:
+            pass
 
     def __getitem__(self, k):
         return self.data[k]
