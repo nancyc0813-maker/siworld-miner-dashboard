@@ -149,3 +149,46 @@ jobs:
         with:
           name: personal-Nancy
           path: out/*
+
+  # The one-line installers, run the way users run them, against a published release.
+  install-test:
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Windows - irm | iex in Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          SIWORLD_TAG: v2.1.2
+          SIWORLD_NO_LAUNCH: '1'
+          SIWORLD_KEEP: '1'
+        run: |
+          [Net.ServicePointManager]::SecurityProtocol = 3072
+          irm "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install.ps1" | iex
+          $dl = Get-ChildItem "$env:TEMP\siworld-install-*\*.exe" | Select-Object -First 1
+          if (-not $dl) { throw 'downloaded installer not found' }
+          $zone = Get-Item $dl.FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue
+          if ($zone) { throw "installer carries Zone.Identifier (SmartScreen would warn)" }
+          Write-Host "no Zone.Identifier on $($dl.Name) -> no SmartScreen prompt"
+          $app = Get-ChildItem "$env:LOCALAPPDATA\*\SIWORLD-Miner.exe" | Select-Object -First 1
+          if (-not $app) { throw 'installed app not found' }
+          Write-Host "installed: $($app.FullName) $([math]::Round($app.Length/1MB,1)) MB"
+      - name: Mac - curl | bash
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          SIWORLD_TAG: v2.1.2
+          SIWORLD_NO_LAUNCH: '1'
+        run: |
+          set -euo pipefail
+          export SIWORLD_APPS="$RUNNER_TEMP/apps"; mkdir -p "$SIWORLD_APPS"
+          curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install-mac.sh" | bash
+          app="$(find "$SIWORLD_APPS" -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$app"
+          if xattr -p com.apple.quarantine "$app" 2>/dev/null; then echo "quarantine attribute present"; exit 1; fi
+          echo "installed without quarantine: $app"

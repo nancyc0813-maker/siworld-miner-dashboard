@@ -10,7 +10,8 @@ AI agents: read AGENTS.md first and follow it literally. Never read or print wal
 - [CLAUDE.md](https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/CLAUDE.md): pointer to AGENTS.md
 
 ## Releases
-- [Latest release assets](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest): install.sh (Linux), SIWORLD-Setup.bat / .ps1 (Windows), SHA256SUMS
+- [Releases](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases): desktop installers (Windows .exe, Mac .dmg) and SHA256SUMS
+- One-line installers: [install.ps1](https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install.ps1) (Windows), [install-mac.sh](https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install-mac.sh) (Mac)
 
 ## Official sources
 - [SIWORLD downloads (miner, wallet)](https://siworld.io/sivault.html)

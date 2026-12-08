@@ -7,8 +7,8 @@
 This file tells an AI agent (Claude, ChatGPT, Cursor, Codex, Gemini, …) how to install the **SIWORLD Miner
 Dashboard + official SIWORLD miner** for a human. Follow it literally. When something is not covered, stop and ask the human.
 
-Release assets: `https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/`
-(`install.sh`, `SIWORLD-Setup.bat`, `SIWORLD-Setup.ps1`, `SHA256SUMS`).
+Releases (desktop installers + `SHA256SUMS`): `https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases`.
+One-line installers in the repo root: `install.ps1` (Windows) and `install-mac.sh` (Mac); both verify SHA-256 and stop on mismatch.
 
 ## Fastest path for AI agents: the desktop app does everything (use this first)
 
@@ -17,19 +17,11 @@ The human gave you this repository link and wants SIWORLD mining set up. Do exac
 itself (30-second countdown); after you sign in, setup continues automatically. A wallet is created on your PC and its backup is saved in
 your user folder → SIWORLD 錢包備份. I will not open it."*
 
-**Windows 10/11** — run in PowerShell (no admin needed):
+**Windows 10/11** — run in PowerShell (no admin needed). It downloads the newest release's installer, checks it against `SHA256SUMS`
+(stops on mismatch), installs it for the current user and opens it with `--auto`:
 ```powershell
-$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=3072
-$d=Join-Path $env:TEMP 'siworld-app'; New-Item -ItemType Directory -Force $d | Out-Null; Set-Location $d
-$r=Invoke-RestMethod https://api.github.com/repos/nancyc0813-maker/siworld-miner-dashboard/releases/latest
-$exe=$r.assets | Where-Object name -like '*_x64-setup.exe' | Select-Object -First 1
-$sum=$r.assets | Where-Object name -eq 'SHA256SUMS'
-Invoke-WebRequest $exe.browser_download_url -OutFile setup.exe -UseBasicParsing
-Invoke-WebRequest $sum.browser_download_url -OutFile SHA256SUMS -UseBasicParsing
-$want=((Get-Content SHA256SUMS) | Where-Object { $_ -match [regex]::Escape($exe.name) } | Select-Object -First 1).Split(' ')[0]
-if ((Get-FileHash setup.exe -Algorithm SHA256).Hash -ne $want.ToUpper()) { throw 'SHA-256 mismatch: STOP, do not run it' }
-Start-Process .\setup.exe -ArgumentList '/S' -Wait
-Start-Process (Join-Path $env:LOCALAPPDATA ('SIWORLD ' + [char]0x7926 + [char]0x6A5F + '\SIWORLD-Miner.exe')) -ArgumentList '--auto'
+[Net.ServicePointManager]::SecurityProtocol=3072; $env:SIWORLD_AUTO='1'
+irm https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install.ps1 | iex
 ```
 `--auto` starts the whole setup without any button: PC check → official wallet engine creates a wallet → WSL (one UAC prompt for the human)
 → at most ONE restart (it never loops; if WSL still fails after that restart it stops and shows the exact fix, e.g. enable VT-x/SVM in BIOS)

@@ -21,77 +21,50 @@
 
 <sub>截圖為內建示範模式（模擬資料）。Screenshots use the built-in demo mode (simulated data).</sub>
 
-## 🚀 下載桌面版（Windows / Mac，全自動）
+## 🚀 安裝（Windows / Mac，全自動）
 
-**[⬇ 下載最新版](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest)**
+### Windows 10 / 11：貼一行就裝好
 
-| 電腦 | 下載這個檔案 | 之後 |
-|---|---|---|
-| **Windows 10 / 11** | `SIWORLD-Miner_…_x64-setup.exe` | 點兩下安裝 → 打開「SIWORLD 礦機」→ 按「開始」。其餘全自動：開啟 Linux 子系統（按一次「是」，有時要重開機一次，重開後自動接著裝）→ 安裝 Ubuntu → 從 siworld.io 下載官方礦工並核對 SHA-256 → **自動建立錢包** → 開始挖礦，開機自動挖。 |
-| **Mac（Apple 晶片 M1 以後）** | `SIWORLD-Miner_…_aarch64.dmg` | 工具自動下載並打開官方 SIVault（核對 SHA-256），在 SIVault 裡建立錢包、開始挖礦。Intel Mac 官方不支援。 |
+1. 按鍵盤 **Windows 鍵 + R**
+2. 貼上下面這一行，按 **Enter**
+
+```
+powershell -NoExit -NoP -c "[Net.ServicePointManager]::SecurityProtocol=3072; irm https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install.ps1 | iex"
+```
+
+它會：查最新版本 → 下載安裝檔 → **核對 SHA256（不符就停止，什麼都不裝）** → 安裝 → 打開「SIWORLD 礦機」，在視窗裡按「開始」。
+安裝本身不需要系統管理員；之後工具開啟 Linux 子系統時，會跳一次「是否允許」，按「是」。
+因為檔案不是用瀏覽器下載的，**不會跳「Windows 已保護您的電腦」藍框**。
+
+### Mac（Apple 晶片 M1 以後）：打開「終端機」貼一行
+
+```
+curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install-mac.sh | bash
+```
+
+同樣會核對 SHA256，裝到「應用程式」後自動打開。Intel Mac 官方不支援。
+
+### 🤖 或交給你的 AI
+
+把這段貼給能操作電腦的 AI（Claude、ChatGPT、Cursor…）：
+
+```text
+請幫我安裝 SIWORLD 礦機：https://github.com/nancyc0813-maker/siworld-miner-dashboard
+Windows 請在 PowerShell 執行：irm https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install.ps1 | iex
+Mac 請在終端機執行：curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install-mac.sh | bash
+不要讀取或打開任何錢包、助記詞、密碼或備份資料夾。完成後告訴我結果。
+```
+
+### 也可以手動下載
+
+到 [發布頁](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases) 下載 `SIWORLD-Miner_…_x64-setup.exe`（Windows）或 `SIWORLD-Miner_…_aarch64.dmg`（Mac），可用同一頁的 `SHA256SUMS` 核對。
+用瀏覽器下載的安裝檔沒有付費簽章，Windows 會跳「Windows 已保護您的電腦」，按「其他資訊 → 仍要執行」。
 
 - **錢包**：Windows 版用官方錢包程式在你的電腦上自動建立錢包，24 個助記詞、密碼和加密備份存在「C:\Users\你的名字\SIWORLD 錢包備份」（不放在 OneDrive 會同步的「文件」）。只存在你的電腦，不會上傳。請自己保管，不要給任何人。
 - 這是**測試網**，挖到的幣目前沒有確定的價值。
 - 需要：AVX2 CPU（約 2015 年以後）、記憶體 12 GB 以上（建議 16 GB）、硬碟 15 GB。
-- Windows 跳出「Windows 已保護您的電腦」：程式沒有付費的程式碼簽章，按「其他資訊 → 仍要執行」。
 - 用過舊版（一行指令安裝）：直接裝新版，會**自動沿用原本的地址和資料**，並清掉舊版捷徑。
 - 移除：視窗下方「移除」，再到「設定 → 應用程式」解除安裝。
-
-## 🚀 進階：命令列安裝（舊方式）
-
-**Windows 10 / 11**（需要 AVX2 CPU、建議 ≥ 16 GB 記憶體）
-
-### 方法 1（建議）：貼一行就安裝，不用下載檔案、不會被 SmartScreen 擋
-
-1. 複製下面這一行。
-2. 按鍵盤 **Windows 鍵 + R**，貼上，按 **Enter**。
-3. 出現 UAC（系統管理員）提示時按「是」。如果要求重新開機，請自己重開，登入後會自動繼續。
-
-```
-powershell -NoExit -NoP -EP Bypass -c "[Net.ServicePointManager]::SecurityProtocol=3072;irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1|iex"
-```
-
-也可以打開 PowerShell 貼上：`irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1 | iex`
-
-它會先核對 SHA256SUMS 才執行；下載 Ubuntu 時會顯示進度，優先直接下載（不經過 Microsoft Store），卡住會自動改用 Ubuntu 官方映像檔。視窗會一直開著，方便看結果。
-
-### 方法 2（備用）：下載 .bat 雙擊
-
-1. 下載 [`SIWORLD-Setup.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Setup.bat)（與 [`SHA256SUMS`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS)），可用 `certutil -hashfile SIWORLD-Setup.bat SHA256` 對照。
-2. 雙擊執行。被 SmartScreen 擋住時按「其他資訊 → 仍要執行」（沒有程式碼簽章，屬正常）。
-3. 只想先檢查、不更動：`SIWORLD-Setup.bat -Check`。
-
-**安裝流程**：檢查電腦 → 啟用 WSL2（**只有這一步需要系統管理員權限**，可能需要重開機，安裝程式**不會自行重開機**）→ 安裝 Ubuntu 24.04 → 在 Ubuntu 內從 **siworld.io 官方網站** 下載礦工並驗證 **SHA-256（不符就中止）** → 安裝儀表板與服務 → 桌面與開始功能表「SIWORLD 礦機」（獨立視窗）→ 自動開啟。第一次開啟會出現**設定精靈**：貼上**你自己的** `sivf1…` 收款地址 → 選方案（預設 **ECO**）→ 開始挖礦。
-
-**解除安裝**：下載 [`SIWORLD-Uninstall.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Uninstall.bat) 雙擊。會停止服務、移除礦工與儀表板、捷徑、開機項目與安裝程式加的 `.wslconfig` 設定；**錢包檔案預設保留**（要刪除需加 `-RemoveWallet`），Ubuntu 預設保留（要刪除：在命令提示字元執行 `SIWORLD-Uninstall.bat -RemoveUbuntu`；如果 Ubuntu 裡還有錢包檔案，會拒絕刪除並提醒你先備份）。
-
-安裝紀錄：`%USERPROFILE%\SIWORLD-install.log`。出錯時視窗會停住，不會一閃而過。
-
-若 Microsoft Defender 把官方礦工當成「挖礦程式 / PUA」而擋住，可再執行一次並加上 `-AddDefenderExclusion`（會多一次 UAC，只把 WSL 裡的 siworld-miner 可執行檔加入排除，不會關防護、也不會排除整個資料夾）。預設不會改 Defender。
-
-**Linux**（一行指令，不需要 root；固定版本的發行檔）：
-
-```bash
-curl -fsSL https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/install.sh | bash
-```
-想先驗證：`curl -fsSLO https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/install.sh -O https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS && bash install.sh`。
-
-**macOS：** 官方命令列礦工目前只有 Linux（x86_64 / aarch64）；Apple Silicon 的官方挖礦方式是 [SIVault](https://siworld.io/sivault.html)。本儀表板的 macOS 一鍵安裝會在後續版本提供。
-
-**安裝程式會變更什麼**：Windows 端——啟用 WSL2 功能（需管理員，一次）、在 `%LOCALAPPDATA%\SiworldDashboard` 放置啟動程式與圖示、桌面與開始功能表的「SIWORLD 礦機」捷徑、啟動資料夾與登入工作的 WSL keepalive，（若你**沒有** `.wslconfig`）建立記憶體上限並關閉 WSL 閒置自動關機；若已有 `.wslconfig` 只補上閒置設定、不改你的其他值。只有在你加上 `-AddDefenderExclusion` 時，才會為礦工可執行檔新增一條 Defender 排除。Linux/WSL 端——`~/.local/bin/siworld-miner`、`~/.local/share/siworld-dashboard/`、`~/.config/siworld-dashboard/`、兩個 `systemd --user` 服務。**不會**：關閉或修改防火牆 / UAC、開放對外連接埠、上傳任何資料、讀取或建立你的錢包（儀表板只聽 `127.0.0.1`）。預設也不會改 Defender；只有你主動加上 `-AddDefenderExclusion` 時，才會為礦工可執行檔新增一條排除。
-
-**移除**：Windows：`SIWORLD-Setup.bat -Uninstall`（再加 `-RemoveMiner` 一併移除礦工程式；礦工資料與錢包檔永遠不會被刪）。Linux：`bash ~/.local/share/siworld-dashboard/app/scripts/uninstall.sh`。
-
-### 🤖 讓你的 AI 幫你安裝
-
-把下面這段貼給你的 AI 助理（能操作電腦的 Claude / ChatGPT / Cursor / Codex…），它會照 [`AGENTS.md`](AGENTS.md) 全自動安裝：
-
-```text
-請幫我安裝 SIWORLD 礦機：https://github.com/nancyc0813-maker/siworld-miner-dashboard
-請照 repo 根目錄 AGENTS.md 最上面「Fastest path for AI agents」逐字執行，全部自動完成。
-跳出管理員確認時我自己按「是」；電腦可能自動重開一次，登入後會自動接著裝。
-錢包由工具在我電腦上自動建立，你不要打開備份資料夾。完成後告訴我結果。
-```
 
 ### 🔐 本機建立錢包（選用）
 
@@ -188,57 +161,32 @@ python3 -m siwdash --demo --port 8799
 <a id="english"></a>
 # English
 
-## 🖥 Desktop app (Windows / Mac, fully automatic)
+## 🖥 Install (Windows / Mac, fully automatic)
 
-**[⬇ Download the latest release](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest)** — Windows: `SIWORLD-Miner_…_x64-setup.exe` (install, open, press Start: it enables WSL with one UAC prompt and at most one restart, imports Ubuntu 24.04, installs the official miner with SHA-256 checks, creates a wallet locally with the official wallet engine — words, password and encrypted backup saved in %USERPROFILE%\SIWORLD 錢包備份 (not OneDrive-synced Documents) — and starts mining at every sign-in). Mac (Apple silicon): `SIWORLD-Miner_…_aarch64.dmg` installs and opens the official SIVault after checking its SHA-256. Testnet: mined coins have no confirmed value.
-
-## 🚀 Command-line install (advanced)
-
-**Windows 10 / 11** (AVX2 CPU required, ≥ 16 GB RAM recommended)
-
-**Method 1 (recommended): one line, no file download, no SmartScreen prompt**
-
-1. Copy the line below.
-2. Press **Windows key + R**, paste, press **Enter**.
-3. Click **Yes** on the UAC prompt. If a restart is requested, restart yourself; setup resumes after you sign in.
+**Windows 10 / 11** — press **Win + R**, paste this line, press **Enter**:
 
 ```
-powershell -NoExit -NoP -EP Bypass -c "[Net.ServicePointManager]::SecurityProtocol=3072;irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1|iex"
+powershell -NoExit -NoP -c "[Net.ServicePointManager]::SecurityProtocol=3072; irm https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install.ps1 | iex"
 ```
 
-Or in a PowerShell window: `irm https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Online.ps1 | iex`
+It finds the newest release, downloads the installer with PowerShell, **checks it against the release's SHA256SUMS (stops on any mismatch)**, installs it for the current user (no admin) and opens "SIWORLD 礦機". The app then enables WSL with one UAC prompt, installs the official miner with SHA-256 checks, creates a wallet locally (words, password and encrypted backup in %USERPROFILE%\SIWORLD 錢包備份) and starts mining. A file fetched by PowerShell carries no "downloaded from the internet" mark, so there is no SmartScreen prompt.
 
-It verifies SHA256SUMS before running anything. The Ubuntu download shows progress, uses the direct web download first (not the Microsoft Store) and falls back to the official ubuntu.com image if it stalls.
+**Mac (Apple silicon)** — in Terminal:
 
-**Method 2 (backup): download the .bat and double-click it** — [`SIWORLD-Setup.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Setup.bat) + [`SHA256SUMS`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS). SmartScreen: “More info → Run anyway” (unsigned). Dry run: `SIWORLD-Setup.bat -Check`.
-
-**Uninstall**: [`SIWORLD-Uninstall.bat`](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SIWORLD-Uninstall.bat). Stops the services, removes the miner, dashboard, shortcuts, startup entries and the `.wslconfig` lines the installer added. Wallet files are kept unless `-RemoveWallet`; the Ubuntu distro is kept unless you run `SIWORLD-Uninstall.bat -RemoveUbuntu` from a command prompt (it refuses while wallet-like files are still inside, until you back them up and add `-RemoveWallet`).
-
-If Microsoft Defender flags the official miner as a PUA / coin miner, re-run with `-AddDefenderExclusion` (one extra UAC prompt; adds an exclusion for the siworld-miner executable inside WSL only). Off by default; Defender is otherwise left alone.
-
-**Linux** (one line, no root, pinned release build):
-
-```bash
-curl -fsSL https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/install.sh | bash
 ```
-To verify first: `curl -fsSLO https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/install.sh -O https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download/SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS && bash install.sh`.
+curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install-mac.sh | bash
+```
 
-**macOS:** the official command-line miner is Linux-only (x86_64 / aarch64). On Apple Silicon, official mining is via [SIVault](https://siworld.io/sivault.html). A one-click macOS installer for this dashboard will follow in a later release.
-
-**What the installer changes** — Windows: enables the WSL2 feature (admin, once), files under `%LOCALAPPDATA%\SiworldDashboard`, Desktop and Start Menu shortcuts named SIWORLD 礦機, a Startup-folder / sign-in keepalive for WSL, and `.wslconfig` entries that disable WSL idle shutdown (a memory limit is written only if you have **no** `.wslconfig`). A Defender exclusion is added only if you pass `-AddDefenderExclusion`, and only for the miner executable. Linux/WSL: `~/.local/bin/siworld-miner`, `~/.local/share/siworld-dashboard/`, `~/.config/siworld-dashboard/`, two `systemd --user` services. It does **not**: touch the firewall / UAC, open inbound ports, upload anything, or read/create your wallet (the dashboard listens on `127.0.0.1` only). Defender is left alone unless you pass `-AddDefenderExclusion` (miner executable only).
-
-**Uninstall** — Windows: `SIWORLD-Setup.bat -Uninstall` (add `-RemoveMiner` to also remove the miner program; miner data and wallet files are never deleted). Linux: `bash ~/.local/share/siworld-dashboard/app/scripts/uninstall.sh`.
-
-### 🤖 Let your AI install it
-
-Paste this to your AI assistant (Claude / ChatGPT / Cursor / Codex …); it follows the fixed steps in [`AGENTS.md`](AGENTS.md):
+**Let your AI do it** — paste to an assistant that can run commands:
 
 ```text
-Please install the SIWORLD miner: https://github.com/nancyc0813-maker/siworld-miner-dashboard
-Follow "Fastest path for AI agents" at the top of AGENTS.md exactly and do everything automatically.
-I will click Yes on the administrator prompt myself; the PC may restart once and setup continues after I sign in.
-The app creates my wallet on my PC; do not open the backup folder. Tell me the result when done.
+Install the SIWORLD miner from https://github.com/nancyc0813-maker/siworld-miner-dashboard
+Windows (PowerShell): irm https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install.ps1 | iex
+Mac (Terminal): curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install-mac.sh | bash
+Do not read or open any wallet, recovery words, password or backup folder. Tell me the result.
 ```
+
+Manual download: the [releases page](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases) has `SIWORLD-Miner_…_x64-setup.exe`, `SIWORLD-Miner_…_aarch64.dmg` and `SHA256SUMS`. A browser download is unsigned, so Windows shows SmartScreen: "More info → Run anyway". Testnet: mined coins have no confirmed value.
 
 ### 🔐 Create a wallet locally (optional)
 
