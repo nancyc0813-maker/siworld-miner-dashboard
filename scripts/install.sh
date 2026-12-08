@@ -44,7 +44,8 @@ UNIT_DIR="$CONFDIR/systemd/user"
 UNIT="$UNIT_DIR/siworld-dashboard.service"
 MINER_UNIT="$UNIT_DIR/siworld-miner.service"
 BIN_DIR="$HOME/.local/bin"
-PROFILE="${SIWDASH_PROFILE:-smart}"
+# smart needs the Windows input idle time (WSL); plain Linux cannot see it, so eco there
+if grep -qi microsoft /proc/version 2>/dev/null; then PROFILE="${SIWDASH_PROFILE:-smart}"; else PROFILE="${SIWDASH_PROFILE:-eco}"; fi
 
 say()  { printf '\033[36m[siworld]\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m[siworld] WARNING: %s\033[0m\n' "$*" >&2; }

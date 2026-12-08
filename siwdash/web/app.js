@@ -490,7 +490,7 @@
   });
   $('#thLegend').innerHTML = '<span><i style="background:#22e5ff"></i><b data-i18n="th_cpu_series"></b></span><span><i style="background:#ff9b3d"></i><b data-i18n="th_others_series"></b></span><span><i style="background:#3dff9e"></i><b data-i18n="th_level_series"></b></span>';
   const RS_BAD = new Set(['cpu_hot', 'gpu_hot', 'ram_low']);
-  const RS_GOOD = new Set(['full_power', 'cap']);
+  const RS_GOOD = new Set(['full_power', 'cap', 'idle_boost', 'user_active_share']);
   function thEvText(d) {
     const a = t('a_' + d.action) || d.action;
     const r = (d.reason || '').split(',').filter(Boolean).map(x => t('rs_' + x)).join(' · ');
@@ -513,7 +513,7 @@
     $('#thReasons').innerHTML = (th.reasons || []).map(r => `<span class="chip ${RS_BAD.has(r) ? 'bad' : RS_GOOD.has(r) ? 'good' : 'warn'}">${esc(t('rs_' + r))}</span>`).join('');
     $$('#thProfile button').forEach(b => b.classList.toggle('on', b.dataset.p === th.configured_profile));
     const src = m.source === 'windows' ? t('src_windows') : m.source === 'demo' ? t('src_demo') : t('src_linux');
-    $('#thMeta').textContent = `${src} · ${t('mech')}: ${th.mechanism}${th.profile && th.profile !== th.configured_profile ? ' · ' + t('schedule') + ': ' + th.profile.toUpperCase() : ''}${th.last_change ? ' · ' + t('last_change') + ' ' + fmtTime(th.last_change) : ''}${th.last_error ? ' · ⚠ ' + th.last_error : ''}${m.windows_error ? ' · ⚠ ' + m.windows_error : ''}`;
+    $('#thMeta').textContent = `${src} · ${t('mech')}: ${th.mechanism}${th.profile && th.profile !== th.configured_profile ? ' · ' + t('schedule') + ': ' + (t('p_' + th.profile) || th.profile.toUpperCase()) : ''}${th.last_change ? ' · ' + t('last_change') + ' ' + fmtTime(th.last_change) : ''}${th.last_error ? ' · ⚠ ' + th.last_error : ''}${m.windows_error ? ' · ⚠ ' + m.windows_error : ''}`;
     const cfg = (S.cfg && S.cfg.throttle) || {};
     const pct = v => v == null ? NA() : Math.round(v) + '%';
     const tiles = [
@@ -524,7 +524,7 @@
       ['m_ctemp', m.cpu_temp == null ? NA() : m.cpu_temp.toFixed(0) + ' °C', m.cpu_temp == null ? null : m.cpu_temp / 1.1, (th.reasons || []).includes('cpu_hot')],
       ['m_gtemp', m.gpu_temp == null ? NA() : m.gpu_temp.toFixed(0) + ' °C', m.gpu_temp == null ? null : m.gpu_temp / 1.1, (th.reasons || []).includes('gpu_hot')],
       ['m_ram', bytes(m.mem_avail_bytes), m.mem_avail_bytes && m.mem_total_bytes ? 100 * m.mem_avail_bytes / m.mem_total_bytes : null, (th.reasons || []).includes('ram_low')],
-      ['m_idle', m.idle_s == null ? NA() : dur(m.idle_s), m.idle_s == null ? null : Math.min(100, m.idle_s / ((cfg.idle_minutes || 5) * 60) * 100), (th.reasons || []).includes('user_active')],
+      ['m_idle', m.idle_s == null ? NA() : dur(m.idle_s), m.idle_s == null ? null : Math.min(100, m.idle_s / ((th.profile === 'smart' ? (cfg.smart_idle_s || 60) / 60 : (cfg.idle_minutes || 5)) * 60) * 100), (th.reasons || []).includes('user_active')],
     ];
     $('#thMetrics').innerHTML = tiles.map(([k, v, p, al]) => `<div class="mt${al ? ' alert' : ''}"><span>${esc(t(k))}</span><b>${esc(v)}</b><div class="bar"><i style="width:${p == null ? 0 : Math.max(0, Math.min(100, p)).toFixed(0)}%"></i></div></div>`).join('');
     const hist = S.events.filter(e => e.kind === 'throttle').slice(0, 30);

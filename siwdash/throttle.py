@@ -57,6 +57,41 @@ def schedule_profile(schedule, now=None):
 SUSTAIN = 3
 
 
+def _smart(tc, m, state, now):
+    """'smart' profile: about half the machine while the user is at the PC, more after it has been idle.
+    Idle = Windows input idle time (keyboard/mouse). A busy GPU (games, video) also counts as 'in use'.
+    If the user keeps coming back right after a boost, the idle wait doubles (60 -> 120 -> 240 -> 300 s)
+    so the fan does not go up and down every minute; 10 idle minutes reset it."""
+    def num(k, d, lo, hi):
+        try:
+            return max(lo, min(hi, float(tc.get(k, d))))
+        except (TypeError, ValueError):
+            return d
+    active_cap, idle_cap, base = num("smart_active_cap", 50, 5, 95), num("smart_idle_cap", 90, 5, 95), num("smart_idle_s", 60, 15, 3600)
+    need = state.get("smart_need") or base
+    idle, gpu = m.get("idle_s"), m.get("gpu")
+    prev = state.get("smart_mode")
+    if idle is None:
+        mode, reason = "active", "idle_unknown"          # cannot see the user (Linux, sampler down): stay polite
+    elif gpu is not None and gpu >= 30:
+        mode, reason = "active", "gpu_in_use"            # gamepad games / video do not move the mouse
+    elif idle >= need:
+        mode, reason = "idle", "idle_boost"
+    else:
+        mode, reason = "active", "user_active_share"
+    if mode != prev:
+        if prev == "idle" and mode == "active" and now - state.get("smart_since", 0) < 120:
+            need = min(300, need * 2)                     # came back soon after the boost: wait longer next time
+        state["smart_switch"] = "to_" + mode if prev else None
+        state["smart_since"] = now
+    if mode == "idle" and idle is not None and idle >= 600:
+        need = base
+    state["smart_mode"], state["smart_need"] = mode, need
+    cap = idle_cap if mode == "idle" else active_cap
+    state["cap"] = cap
+    return cap, reason
+
+
 def decide(tc, m, state, now):
     """Pure decision function. Returns (target_level or None for unlimited, 'pause'|None, reasons, profile).
 
@@ -67,13 +102,11 @@ def decide(tc, m, state, now):
     if profile == "pause":
         return 0, "pause", ["schedule_pause"], profile
     smart_reason = None
+    state["smart_switch"] = None
     if profile == "smart":
-        idle = m.get("idle_s")
-        if idle is not None and idle >= tc.get("smart_idle_s", 60):
-            cap, smart_reason = min(95, tc.get("smart_idle_cap", 90)), "idle_boost"
-        else:  # at the PC (or idle time unknown): leave room for the user
-            cap, smart_reason = min(95, tc.get("smart_active_cap", 50)), "user_active_share"
+        cap, smart_reason = _smart(tc, m, state, now)
     else:
+        state.pop("smart_mode", None)
         cap = tc.get("custom_cap", 60) if profile == "custom" else PROFILES.get(profile, 55)
     raw = []
     temp = m.get("cpu_temp")
@@ -293,8 +326,11 @@ class Throttle:
                 cur = 100 if self.level is None else self.level
                 tgt = 100 if target is None else target
                 # smart: the user just came back -> give the CPU back now; boost after idle without the long wait
-                down_wait = 0 if "user_active_share" in reasons else tc.get("down_interval_s", 15)
-                up_wait = min(15, tc.get("up_interval_s", 90)) if "idle_boost" in reasons else tc.get("up_interval_s", 90)
+                # smart: only the switch itself is fast (user back -> give the CPU back now; idle -> boost
+                # without the 90 s wait); small ups and downs from other programs keep the normal pace
+                mode, since_sw = self.state.get("smart_mode"), now - self.state.get("smart_since", 0)
+                down_wait = 0 if mode == "active" and since_sw < 30 else tc.get("down_interval_s", 15)
+                up_wait = min(15, tc.get("up_interval_s", 90)) if mode == "idle" and since_sw < 120 else tc.get("up_interval_s", 90)
                 if tgt < cur - hyst and since >= down_wait:
                     self._apply(target, reasons)
                 elif tgt > cur + hyst and since >= up_wait:
@@ -339,5 +375,5 @@ class Throttle:
     def _cap_view(self, tc):
         prof = self.profile or tc.get("profile")
         if prof == "smart":
-            return tc.get("smart_idle_cap", 90) if "idle_boost" in (self.reasons or []) else tc.get("smart_active_cap", 50)
+            return self.state.get("cap") or tc.get("smart_active_cap", 50)
         return PROFILES.get(prof) or tc.get("custom_cap")

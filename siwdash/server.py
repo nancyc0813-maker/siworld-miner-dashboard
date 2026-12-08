@@ -211,7 +211,8 @@ def make_handler(cfg, col):
             ints = {"custom_cap": (5, 100), "heavy_app_percent": (0, 100), "pause_gpu_percent": (0, 100),
                     "max_temp_c": (0, 110), "max_gpu_temp_c": (0, 110), "idle_minutes": (1, 240),
                     "min_level": (1, 90), "pause_level": (1, 20), "down_interval_s": (5, 3600),
-                    "up_interval_s": (10, 3600), "resume_after_s": (10, 3600), "hysteresis": (2, 50)}
+                    "up_interval_s": (10, 3600), "resume_after_s": (10, 3600), "hysteresis": (2, 50),
+                    "smart_active_cap": (5, 95), "smart_idle_cap": (5, 95), "smart_idle_s": (15, 3600)}
             try:
                 for k, (lo, hi) in ints.items():
                     if k in body and body[k] is not None:

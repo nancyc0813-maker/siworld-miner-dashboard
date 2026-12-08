@@ -115,8 +115,6 @@ class ScheduleTests(unittest.TestCase):
         self.assertIsNone(schedule_profile(sched, self.at(10, 0, 5)))
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class SmartProfileTests(unittest.TestCase):
@@ -135,7 +133,7 @@ class SmartProfileTests(unittest.TestCase):
     def test_unknown_idle_counts_as_active(self):
         level, _, reasons, _ = decide(tc(profile="smart"), {}, {"others_ema": 0.0}, time.time())
         self.assertEqual(level, 50)
-        self.assertIn("user_active_share", reasons)
+        self.assertIn("idle_unknown", reasons)
 
     def test_busy_programs_still_lower_share_when_idle(self):
         level, pause, reasons, _ = decide(tc(profile="smart"), {"idle_s": 600}, {"others_ema": 60.0}, time.time())
@@ -192,3 +190,31 @@ class SmartTickTests(unittest.TestCase):
         th.last_change = time.time() - 20
         th.tick({"idle_s": 120, "others_cpu": 0.0}, True, True)
         self.assertEqual(th.level, 90)
+
+class SmartReviewFixTests(unittest.TestCase):
+    def test_unknown_idle_is_labelled_unknown_not_active(self):
+        _, _, reasons, _ = decide(tc(profile="smart"), {"idle_s": None}, {"others_ema": 0.0}, time.time())
+        self.assertIn("idle_unknown", reasons)
+
+    def test_busy_gpu_counts_as_in_use(self):
+        level, _, reasons, _ = decide(tc(profile="smart"), {"idle_s": 999, "gpu": 60}, {"others_ema": 10.0}, time.time())
+        self.assertEqual(level, 40)
+        self.assertIn("gpu_in_use", reasons)
+
+    def test_coming_back_soon_after_boost_doubles_the_wait(self):
+        st, c, t0 = {"others_ema": 0.0}, tc(profile="smart"), time.time()
+        decide(c, {"idle_s": 70}, st, t0)                    # boost
+        decide(c, {"idle_s": 1}, st, t0 + 30)                # back after 30 s
+        self.assertEqual(st["smart_need"], 120)
+        self.assertEqual(decide(c, {"idle_s": 90}, st, t0 + 120)[2][0], "user_active_share")   # 90 s is no longer enough
+        self.assertEqual(decide(c, {"idle_s": 125}, st, t0 + 160)[2][0], "idle_boost")
+        decide(c, {"idle_s": 700}, st, t0 + 800)             # a long idle period resets the wait
+        self.assertEqual(st["smart_need"], 60)
+
+    def test_bad_values_in_config_do_not_crash(self):
+        level, _, _, _ = decide(tc(profile="smart", smart_active_cap="x", smart_idle_s=None), {"idle_s": 1}, {"others_ema": 0.0}, time.time())
+        self.assertEqual(level, 50)
+
+
+if __name__ == "__main__":
+    unittest.main()

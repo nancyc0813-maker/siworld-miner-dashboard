@@ -71,7 +71,14 @@ while ($true) {
   $o.ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   [Console]::Out.WriteLine(($o | ConvertTo-Json -Compress))
   [Console]::Out.Flush()
-  Start-Sleep -Seconds $interval
+  # between full samples, report only the input idle time once a second (cheap): the throttle then sees
+  # "the user is back" within about a second instead of waiting for the next full sample
+  for ($i = 0; $i -lt $interval; $i++) {
+    Start-Sleep -Seconds 1
+    $q = @{ idle_only = 1; idle_s = [SiwIdle]::Seconds(); ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+    [Console]::Out.WriteLine(($q | ConvertTo-Json -Compress))
+    [Console]::Out.Flush()
+  }
 }
 """
 
@@ -87,6 +94,7 @@ class MachineMetrics:
     def __init__(self, cfg):
         self.cfg = cfg
         self.win = None          # latest Windows sample
+        self.idle = (None, 0)    # (input idle seconds, received) from the once-a-second idle line
         self.gpu_hist = []       # last Windows GPU readings: a single spike must not pause mining
         self.win_error = None
         self.gpu = None          # {util, temp, name}
@@ -143,6 +151,9 @@ class MachineMetrics:
                         d["received"] = time.time()
                         if isinstance(d.get("idle_s"), (int, float)) and d["idle_s"] < 0:
                             d["idle_s"] = None
+                        self.idle = (d.get("idle_s"), d["received"])
+                        if d.get("idle_only"):
+                            continue
                         if isinstance(d.get("gpu3d"), (int, float)):
                             self.gpu_hist = (self.gpu_hist + [float(d["gpu3d"])])[-3:]
                             d["gpu3d_raw"] = d["gpu3d"]
@@ -180,6 +191,9 @@ class MachineMetrics:
             out["mem_avail_bytes"] = (w.get("mem_avail_mb") or 0) * 1024 * 1024 if w.get("mem_avail_mb") is not None else None
             out["mem_total_bytes"] = (w.get("mem_total_mb") or 0) * 1024 * 1024 if w.get("mem_total_mb") else None
             out["idle_s"] = w.get("idle_s")
+            iv, it = getattr(self, "idle", (None, 0))
+            if now - it < 10:   # the once-a-second idle line is newer than the full sample
+                out["idle_s"] = iv
             out["gpu"] = w.get("gpu3d")
             out["ncpu"] = w.get("ncpu")
         else:
