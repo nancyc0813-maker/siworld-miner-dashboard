@@ -885,9 +885,27 @@ fn relaunch_from_app_dir(args: &[String]) -> bool {
     if same(&me, &target) {
         return false;
     }
-    // replace an older copy; if it is running (locked), keep going from where we are
+    // replace an older copy. A running older copy locks the file: close it first (only the app window/tray
+    // process; mining runs in WSL and keeps going), otherwise an update would keep running the old version
+    // and the sign-in autostart would start the old version again.
     let tmp = target.with_extension("exe.new");
-    if std::fs::copy(&me, &tmp).is_err() || std::fs::rename(&tmp, &target).is_err() {
+    let mut copied = std::fs::copy(&me, &tmp).is_ok() && std::fs::rename(&tmp, &target).is_ok();
+    if !copied {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/IM", "SIWORLD-Nancy.exe"])
+            .creation_flags(0x0800_0000)
+            .output();
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            if std::fs::copy(&me, &tmp).is_ok() && std::fs::rename(&tmp, &target).is_ok() {
+                copied = true;
+                break;
+            }
+        }
+        common::log(&format!("older running copy closed for the update: copied={copied}"));
+    }
+    if !copied {
         let _ = std::fs::remove_file(&tmp);
         common::log("could not copy the app to its folder; running from the downloaded file");
         return false;
