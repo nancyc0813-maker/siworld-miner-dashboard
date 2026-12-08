@@ -793,6 +793,20 @@ pub fn run() {
                 if st.installed && !st.distro.is_empty() {
                     // also repairs the sign-in entry after an update or a moved install
                     win::register_autostart();
+                    if st.version != env!("CARGO_PKG_VERSION") {
+                        // the app was updated: bring the dashboard inside WSL to the same version (miner untouched)
+                        std::thread::spawn(|| {
+                            let mut s = common::load_state();
+                            match win::refresh_dashboard(&s) {
+                                Ok(()) => {
+                                    s = common::load_state();
+                                    s.version = env!("CARGO_PKG_VERSION").into();
+                                    common::save_state(&s);
+                                }
+                                Err(e) => common::log(&format!("dashboard refresh failed (retried next start): {e}")),
+                            }
+                        });
+                    }
                     let h = app.handle().clone();
                     std::thread::spawn(move || {
                         let rt = h.state::<Runtime>();

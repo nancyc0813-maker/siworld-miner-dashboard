@@ -542,6 +542,38 @@ fn prepare(p: &Progress, distro: &str, user: &str) -> Result<String, String> {
     Err("Ubuntu 的背景服務（systemd）沒有啟動。請按「重試」；如果一直失敗，請重開機後再打開本工具。".into())
 }
 
+/// After an app update: replace only the dashboard inside WSL with the copy built into this app.
+/// SIWDASH_NO_MINER=1 leaves the official miner, its config and its service untouched (no restart of mining);
+/// install.sh keeps the dashboard config and port and only restarts the dashboard service.
+pub fn refresh_dashboard(st: &common::State) -> Result<(), String> {
+    if st.distro.is_empty() || st.user.is_empty() {
+        return Err("not installed".into());
+    }
+    let tmp = std::env::temp_dir().join("siworld-dashboard-refresh.tar.gz");
+    std::fs::write(&tmp, PAYLOAD).map_err(|e| e.to_string())?;
+    let lin = wsl_as(&st.distro, &st.user, &["wslpath", "-a", &tmp.to_string_lossy()], 60);
+    if lin.code != 0 || !lin.text.starts_with('/') {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("wslpath: {}", lin.text));
+    }
+    let script = r#"set -e
+SRC="$HOME/.cache/siworld-dashboard-src"
+rm -rf "$SRC"; mkdir -p "$SRC"; tar xzf "$1" -C "$SRC"
+export SIWDASH_LOCAL_SRC="$SRC" SIWDASH_NO_MINER=1
+[ -n "$2" ] && [ "$2" != 0 ] && export SIWDASH_PORT="$2"
+bash "$SRC/scripts/install.sh"
+"#;
+    let port_s = st.port.to_string();
+    let a = vec!["-d", st.distro.as_str(), "-u", st.user.as_str(), "--cd", "~", "--exec", "bash", "-s", "--", lin.text.trim(), port_s.as_str()];
+    let o = run("wsl.exe", &a, Some(script.as_bytes()), &[], 600);
+    let _ = std::fs::remove_file(&tmp);
+    log(&format!("dashboard refresh exit {}:\n{}", o.code, o.text));
+    if o.code != 0 {
+        return Err(o.text.lines().rev().find(|l| l.contains("ERROR")).unwrap_or("install.sh failed").to_string());
+    }
+    Ok(())
+}
+
 fn install_miner(p: &Progress, distro: &str, user: &str, address: &str, port: u16) -> Result<u16, String> {
     p.run("miner", "從 siworld.io 下載官方礦工，並核對 SHA-256");
     let tmp = std::env::temp_dir().join("siworld-dashboard.tar.gz");

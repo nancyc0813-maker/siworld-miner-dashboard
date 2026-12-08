@@ -178,8 +178,14 @@
     const cores = sys.cores || [], box = $('#cores');
     if (box.children.length !== cores.length) box.innerHTML = cores.map((_, i) => `<div class="core"><em>${i}</em><i></i><span></span></div>`).join('');
     cores.forEach((v, i) => { const c = box.children[i]; c.querySelector('i').style.height = (v || 0) + '%'; c.querySelector('span').textContent = v == null ? '' : Math.round(v); c.classList.toggle('hot', v > 90); });
-    setText('#cpuTotal', sys.cpu_total == null ? NA() : sys.cpu_total.toFixed(0) + '%');
-    setText('#minerCpu', sys.proc && sys.proc.cpu_pct != null ? sys.proc.cpu_pct.toFixed(0) + '%' : NA());
+    // On Windows the numbers come from Windows itself (same source as the smart-yield panel), so both cards agree.
+    // The per-core grid above stays the Linux (WSL) view.
+    const wm = (s.throttle || {}).metrics || {}, win = wm.source === 'windows' && !wm.windows_error;
+    const cpuT = win && wm.cpu_total != null ? wm.cpu_total : sys.cpu_total;
+    const cpuM = win && wm.miner_cpu != null ? wm.miner_cpu : (sys.proc ? sys.proc.cpu_pct : null);
+    setText('#cpuTotal', cpuT == null ? NA() : cpuT.toFixed(0) + '%');
+    setText('#minerCpu', cpuM == null ? NA() : cpuM.toFixed(0) + '%');
+    setText('#coresNote', win ? t('cores_wsl') : '');
     setText('#load', sys.load ? sys.load.map(x => x.toFixed(2)).join(' ') : NA());
 
     // memory
