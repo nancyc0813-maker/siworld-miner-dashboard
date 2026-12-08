@@ -724,9 +724,7 @@ pub fn check(p: &Progress) -> Result<Facts, String> {
     if f.build != 0 && f.build < 19041 {
         return Err(format!("Windows 版本太舊（{}）。需要 Windows 10 2004 以後或 Windows 11，請先做 Windows 更新。", f.build));
     }
-    if f.avx2 == Some(false) {
-        return Err("這台電腦的 CPU 不支援 AVX2，官方礦工無法執行（需要大約 2015 年以後的 CPU）。".into());
-    }
+    // no AVX2: since 0.1.1 the installer picks the official x86-64 baseline build instead
     if f.ram_gib > 0.0 && f.ram_gib < 11.5 {
         return Err(format!("記憶體只有 {:.0} GB，官方礦工至少需要 12 GB。", f.ram_gib));
     }

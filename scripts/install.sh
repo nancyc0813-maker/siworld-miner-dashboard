@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/scripts/install.sh | bash
 #
 # What it does (nothing else):
-#   1. checks CPU (x86-64-v3 / AVX2 on x86_64) and RAM (warns: <12 GiB Fast, <10 GiB Light)
+#   1. checks CPU (picks the official x86-64-v3 or baseline build) and RAM (warns: <12 GiB Fast, <10 GiB Light)
 #   2. downloads the OFFICIAL miner from https://siworld.io/sivault.html and verifies its published
 #      SHA-256 (archive .sha256, SHA256SUMS inside, BUILD.json binary hash). Refuses on any mismatch.
 #   3. installs ~/.local/bin/siworld-miner and the official systemd --user unit (NOT started yet)
@@ -89,10 +89,9 @@ if [ "$ARCH" = "x86_64" ]; then
   ok=0
   if [ -x /lib64/ld-linux-x86-64.so.2 ] && /lib64/ld-linux-x86-64.so.2 --help 2>/dev/null | grep -q 'x86-64-v3 (supported'; then ok=1
   elif grep -qw avx2 /proc/cpuinfo 2>/dev/null && grep -qw bmi2 /proc/cpuinfo && grep -qw fma /proc/cpuinfo; then ok=1; fi
-  if [ "$ok" != 1 ]; then
-    [ "${SIWDASH_FORCE:-0}" = "1" ] || die "this CPU lacks AVX2/x86-64-v3, which the official miner requires. (Set SIWDASH_FORCE=1 to ignore.)"
-    warn "CPU lacks AVX2/x86-64-v3; continuing because SIWDASH_FORCE=1"
-  else say "CPU check: x86-64-v3 / AVX2 OK"; fi
+  # since 0.1.1 there is an official x86-64 baseline build for CPUs without AVX2
+  if [ "$ok" != 1 ]; then say "CPU check: no AVX2/x86-64-v3, the official baseline build will be used"
+  else say "CPU check: x86-64-v3 / AVX2 OK (the official v3 build will be used)"; fi
 fi
 MEM_KB=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
 MEM_GIB=$(python3 -c "print(round($MEM_KB/1048576,1))")
@@ -127,10 +126,19 @@ if [ "${SIWDASH_NO_MINER:-0}" = "1" ]; then
 else
   say "looking up the official miner on $SITE/sivault.html"
   PAGE="$(curl_get --max-time 30 "$SITE/sivault.html")" || die "cannot reach $SITE/sivault.html (network or TLS). Re-run when the network is back."
-  REL="$(printf '%s' "$PAGE" | grep -oE "downloads/siworld-miner-[A-Za-z0-9._-]*-linux-$ARCH\.tar\.gz" | sort -uV | tail -1)"
+  # 0.1.1+: two x86-64 builds. x86-64-v3 (AVX2) when this CPU supports it (the official check: ld.so --help),
+  # otherwise the baseline build. Older pages had one archive per arch without a suffix.
+  LINKS="$(printf '%s' "$PAGE" | grep -oE "downloads/(linux-miner-[0-9][A-Za-z0-9._-]*/)?siworld-miner-[0-9][A-Za-z0-9._-]*-linux-${ARCH}(_[a-z0-9]+)?\.tar\.gz" | sort -u || true)"
+  VARIANT=baseline
+  if [ "$ARCH" = x86_64 ] && { /lib64/ld-linux-x86-64.so.2 --help 2>/dev/null || true; } | grep -q 'x86-64-v3 (supported'; then VARIANT=v3; fi
+  [ -n "${SIWDASH_MINER_VARIANT:-}" ] && VARIANT="$SIWDASH_MINER_VARIANT"
+  REL="$(printf '%s\n' "$LINKS" | grep -E "_${VARIANT}\.tar\.gz$" | sort -V | tail -1 || true)"
+  [ -n "$REL" ] || REL="$(printf '%s\n' "$LINKS" | grep -E "_baseline\.tar\.gz$" | sort -V | tail -1 || true)"
+  [ -n "$REL" ] || REL="$(printf '%s\n' "$LINKS" | grep -E -- "-linux-${ARCH}\.tar\.gz$" | sort -V | tail -1 || true)"
+  REL="${REL#/}"
   [ -n "$REL" ] || die "could not find a Linux $ARCH miner archive on the official page (miner links found: $(printf '%s' "$PAGE" | grep -oE 'downloads/siworld-miner[^"'"'"' ]*' | sort -u | tr '\n' ' '))"
   URL="$SITE/$REL"; NAME="$(basename "$REL")"
-  say "official archive: $NAME"
+  say "official archive: $NAME (CPU build: $VARIANT)"
   if [ "$CHECK" = "1" ]; then
     say "(check mode) would download $URL and $URL.sha256, verify, install to $MINER"
   else
@@ -158,6 +166,24 @@ else
         systemctl --user stop siworld-miner.service && RESTART_MINER=1
         # whatever happens next, a miner this script stopped is started again
         trap 'if [ "$RESTART_MINER" = 1 ]; then systemctl --user start siworld-miner.service || true; fi; rm -rf "$TMP"' EXIT
+      fi
+      if [ -x "$MINER" ]; then
+        # official upgrade steps: keep the verified previous executable and a backup of the stopped data
+        # directory until the new version has opened it (roll back = stop, restore both, start)
+        OLDV="$("$MINER" --version 2>/dev/null | awk '{print $2}')"; OLDV="${OLDV:-old}"
+        cp -p "$MINER" "$MINER.prev-$OLDV" && say "kept the previous executable: $MINER.prev-$OLDV"
+        DATA_DIR="${SIWORLD_MINER_HOME:-$HOME/.local/share/siworld-miner}"
+        if [ -d "$DATA_DIR" ] && ! systemctl --user is-active --quiet siworld-miner.service 2>/dev/null; then
+          BK="$DATA_DIR.backup-$OLDV"
+          NEED_K="$(du -sk "$DATA_DIR" 2>/dev/null | awk '{print $1}')"; FREE_K="$(df -Pk "$(dirname "$DATA_DIR")" | awk 'NR==2{print $4}')"
+          if [ -e "$BK" ]; then
+            say "data backup already exists: $BK"
+          elif [ -n "$NEED_K" ] && [ -n "$FREE_K" ] && [ "$FREE_K" -gt $((NEED_K * 2 + 1048576)) ]; then
+            cp -a --reflink=auto "$DATA_DIR" "$BK" && say "backed up the stopped data directory: $BK" || warn "data backup failed (continuing; the data directory itself is untouched)"
+          else
+            warn "not enough free disk space to back up $DATA_DIR (needs about $((NEED_K / 1024)) MiB); continuing without a backup"
+          fi
+        fi
       fi
       if install -m 755 "$TMP/x/bin/siworld-miner" "$MINER.new" && mv -f "$MINER.new" "$MINER"; then
         say "installed $MINER"

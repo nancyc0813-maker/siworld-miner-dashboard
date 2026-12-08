@@ -70,7 +70,7 @@ The manual steps below are only for Linux, or when the human explicitly asks for
 | macOS on Apple silicon | Use the macOS one-line command in "Fastest path" (desktop app + official SIVault). Not section 2. |
 | Intel Mac or anything else | **Unsupported**. Tell the human; do not improvise. |
 
-Requirements: x86-64-v3 (AVX2) CPU on x86_64, ≥ 12 GiB RAM for Fast mode (≥ 10 GiB Light), ~15 GiB disk. The installers check this and warn.
+Requirements: x86_64 CPU (the installer picks the official x86-64-v3 build with AVX2, else the official baseline build), ≥ 12 GiB RAM for Fast mode (≥ 10 GiB Light), ~15 GiB disk. The installers check this and warn.
 
 ## 2. Linux (and WSL2 Ubuntu)
 
