@@ -182,6 +182,24 @@ jobs:
           $env:SIWORLD_NO_API = '1'
           irm "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install.ps1" | iex
           if (-not (Get-ChildItem "$env:TEMP\siworld-install-*\*.exe")) { throw 'fallback run did not download' }
+      - name: Windows - the AI command, run from Git Bash (how coding agents run it)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          SIWORLD_NO_LAUNCH: '1'
+        run: |
+          set -euo pipefail
+          URL="https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install.ps1"
+          powershell -NoP -c "[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((irm $URL))) -Auto" | tee out.txt
+          grep -q -- '--auto' out.txt
+      - name: Windows - the AI command, run from cmd
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          SIWORLD_NO_LAUNCH: '1'
+        run: |
+          powershell -NoP -c "[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install.ps1))) -Auto"
+          if errorlevel 1 exit /b 1
       - name: Mac - curl | bash
         if: runner.os == 'macOS'
         shell: bash

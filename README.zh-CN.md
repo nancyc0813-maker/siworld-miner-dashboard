@@ -48,9 +48,11 @@ curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dash
 
 ```text
 请帮我安装 SIWORLD 矿机：https://github.com/nancyc0813-maker/siworld-miner-dashboard
-Windows 请在 PowerShell 执行：irm https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install.ps1 | iex
-Mac 请在终端机执行：curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install-mac.sh | bash
-不要读取或打开任何钱包、助记词、密码或备份资料夹。完成后告诉我结果。
+Windows：执行下面这行（PowerShell、cmd、Git Bash 都可以），它会核对 SHA256、安装并自动开始：
+powershell -NoP -c "[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install.ps1))) -Auto"
+Mac：在终端机执行：curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install-mac.sh | bash
+过程中 Windows 会跳一次“是否允许”，我自己按“是”；电脑可能自动重开一次，登入后会自动接著装。
+不要读取或打开任何钱包、助记词、密码或“SIWORLD 錢包備份”资料夹。完成后告诉我结果。
 ```
 
 ### 也可以手动下载

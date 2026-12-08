@@ -7,9 +7,14 @@
 # （不需要系統管理員）→ 打開「SIWORLD 礦機」。之後的步驟（Linux 子系統、官方礦工、錢包）由工具自己完成。
 # 不讀、不傳任何錢包、助記詞、密碼或金鑰。
 #
+# 交給 AI 代裝（PowerShell、cmd、Git Bash 都能直接執行，裝完自動開始，不用按按鈕）：
+#   powershell -NoP -c "[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install.ps1))) -Auto"
 # 選項（環境變數）：SIWORLD_AUTO=1（AI 代裝用：打開時帶 --auto，不用按「開始」，必要時會自動重開機一次）、
 # SIWORLD_TAG（指定版本）、SIWORLD_NO_LAUNCH=1（裝完不開）、SIWORLD_KEEP=1（保留下載的檔案）。
 
+param([switch]$Auto, [string]$Tag)
+if ($Auto) { $env:SIWORLD_AUTO = '1' }
+if ($Tag) { $env:SIWORLD_TAG = $Tag }
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
@@ -91,7 +96,7 @@ try {
     if (-not $app) { Fail '安裝完成，但找不到 SIWORLD-Miner.exe。' }
     Say "    已安裝：$app"
 
-    if ($env:SIWORLD_NO_LAUNCH -eq '1') { Say '5/5 略過開啟（測試模式）。' }
+    if ($env:SIWORLD_NO_LAUNCH -eq '1') { if ($env:SIWORLD_AUTO -eq '1') { Say '5/5 略過開啟（測試模式；正式會帶 --auto 開啟）。' } else { Say '5/5 略過開啟（測試模式）。' } }
     elseif ($env:SIWORLD_AUTO -eq '1') { Say '5/5 打開「SIWORLD 礦機」並自動開始…'; Start-Process -FilePath $app -ArgumentList '--auto' }
     else { Say '5/5 打開「SIWORLD 礦機」…'; Start-Process -FilePath $app }
     Say ''

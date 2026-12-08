@@ -17,11 +17,11 @@ The human gave you this repository link and wants SIWORLD mining set up. Do exac
 itself (30-second countdown); after you sign in, setup continues automatically. A wallet is created on your PC and its backup is saved in
 your user folder → SIWORLD 錢包備份. I will not open it."*
 
-**Windows 10/11** — run in PowerShell (no admin needed). It downloads the newest release's installer, checks it against `SHA256SUMS`
+**Windows 10/11** — one command (no admin needed). It downloads the newest release's installer, checks it against `SHA256SUMS`
 (stops on mismatch), installs it for the current user and opens it with `--auto`:
-```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; $env:SIWORLD_AUTO='1'
-irm https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install.ps1 | iex
+Works the same from PowerShell, cmd or Git Bash:
+```
+powershell -NoP -c "[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install.ps1))) -Auto"
 ```
 `--auto` starts the whole setup without any button: PC check → official wallet engine creates a wallet → WSL (one UAC prompt for the human)
 → at most ONE restart (it never loops; if WSL still fails after that restart it stops and shows the exact fix, e.g. enable VT-x/SVM in BIOS)
@@ -29,13 +29,9 @@ irm https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/m
 Progress and errors: the app window, and `%LOCALAPPDATA%\SIWORLD Miner\logs\app.log` (safe to read; it never contains words or passwords).
 A PC that already has the miner (older installer) is reused: its payout address and data are kept.
 
-**macOS (Apple silicon only)** — the official app is SIVault. In Terminal:
+**macOS (Apple silicon only)** — in Terminal (checks SHA-256, installs the app, which then fetches and verifies the official SIVault):
 ```bash
-set -e; cd "$(mktemp -d)"
-F=$(curl -fsSL https://siworld.io/sivault.html | grep -oE 'SIVault-[0-9A-Za-z._-]+-macOS-arm64\.zip' | head -1)
-curl -fsSLO "https://siworld.io/downloads/$F" -O "https://siworld.io/downloads/$F.sha256"
-[ "$(shasum -a 256 "$F" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$F.sha256")" ] || { echo 'SHA-256 mismatch: STOP'; exit 1; }
-mkdir -p ~/Applications && ditto -x -k "$F" . && rm -rf ~/Applications/SIVault.app && mv SIVault.app ~/Applications/ && open ~/Applications/SIVault.app
+curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install-mac.sh | bash
 ```
 Then the human creates the wallet inside SIVault and presses Start (you do not look at the words). Intel Macs are not supported.
 

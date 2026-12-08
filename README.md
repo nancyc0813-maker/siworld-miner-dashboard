@@ -50,9 +50,11 @@ curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dash
 
 ```text
 請幫我安裝 SIWORLD 礦機：https://github.com/nancyc0813-maker/siworld-miner-dashboard
-Windows 請在 PowerShell 執行：irm https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install.ps1 | iex
-Mac 請在終端機執行：curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install-mac.sh | bash
-不要讀取或打開任何錢包、助記詞、密碼或備份資料夾。完成後告訴我結果。
+Windows：執行下面這行（PowerShell、cmd、Git Bash 都可以），它會核對 SHA256、安裝並自動開始：
+powershell -NoP -c "[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install.ps1))) -Auto"
+Mac：在終端機執行：curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install-mac.sh | bash
+過程中 Windows 會跳一次「是否允許」，我自己按「是」；電腦可能自動重開一次，登入後會自動接著裝。
+不要讀取或打開任何錢包、助記詞、密碼或「SIWORLD 錢包備份」資料夾。完成後告訴我結果。
 ```
 
 ### 也可以手動下載
@@ -181,9 +183,11 @@ curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dash
 
 ```text
 Install the SIWORLD miner from https://github.com/nancyc0813-maker/siworld-miner-dashboard
-Windows (PowerShell): irm https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install.ps1 | iex
+Windows — run this line (works from PowerShell, cmd or Git Bash); it checks SHA-256, installs and starts automatically:
+powershell -NoP -c "[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install.ps1))) -Auto"
 Mac (Terminal): curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dashboard/main/install-mac.sh | bash
-Do not read or open any wallet, recovery words, password or backup folder. Tell me the result.
+Windows shows one "allow changes" prompt: I click Yes myself. The PC may restart once; setup continues after sign-in.
+Do not read or open any wallet, recovery words, password or the "SIWORLD 錢包備份" folder. Tell me the result.
 ```
 
 Manual download: the [releases page](https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases) has `SIWORLD-Miner_…_x64-setup.exe`, `SIWORLD-Miner_…_aarch64.dmg` and `SHA256SUMS`. A browser download is unsigned, so Windows shows SmartScreen: "More info → Run anyway". Testnet: mined coins have no confirmed value.
