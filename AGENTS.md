@@ -85,9 +85,8 @@ Download the installer **and verify it** (pinned release build), then dry-run, t
 
 ```bash
 cd "$(mktemp -d)"
-BASE=https://github.com/nancyc0813-maker/siworld-miner-dashboard/releases/latest/download
-curl -fsSL --proto '=https' -O "$BASE/install.sh" -O "$BASE/SHA256SUMS"
-sha256sum --ignore-missing -c SHA256SUMS            # must print: install.sh: OK   (otherwise STOP)
+git clone --depth 1 https://github.com/nancyc0813-maker/siworld-miner-dashboard.git && cd siworld-miner-dashboard/scripts
+# (Linux: the dashboard installer comes from the repo's main branch; it verifies the official miner's SHA-256 three ways itself)
 SIWDASH_CHECK=1 bash install.sh                      # dry run: checks only, changes nothing
 bash install.sh                                      # real install (no sudo)
 ```
@@ -123,19 +122,11 @@ Uninstall (ask first): `bash ~/.local/share/siworld-dashboard/app/scripts/uninst
 `systemctl --user disable --now siworld-miner.service; rm -f ~/.config/systemd/user/siworld-miner.service ~/.local/bin/siworld-miner`.
 Never delete the miner data directory or any wallet folder.
 
-## 3. Windows 10/11 (WSL2)
+## 3. Windows 10/11
 
-Do all of this **with the human watching**; step 3 and 5 need their consent.
-1. Download `SIWORLD-Setup.bat` and `SHA256SUMS` from the release URL above into the Downloads folder and verify:
-   `certutil -hashfile SIWORLD-Setup.bat SHA256` must equal the line for `SIWORLD-Setup.bat` in `SHA256SUMS` (otherwise STOP).
-2. Dry run (changes nothing, no admin): `SIWORLD-Setup.bat -Check`. Read the PLAN to the human.
-3. Tell the human: *“The installer will enable WSL2 (Windows asks for administrator permission once, a restart may be needed — it resumes by itself after sign-in), install
-   Ubuntu, download the official miner from siworld.io and verify its SHA-256. It is unsigned, so SmartScreen may say ‘unknown publisher’ — choose More info → Run anyway only if the checksum matched.”*
-   Get a clear yes, then ask them to double-click `SIWORLD-Setup.bat` (or run it for them if they asked you to). **Do not click UAC prompts for them. Do not restart the PC without asking.**
-4. Address / wallet: same rules as Linux section 2. With a pasted address the human runs
-   `SIWORLD-Setup.bat -PresetAddress <sivf1…> -AutoStart` (ECO is the default profile); otherwise the wizard opens in the browser at `http://127.0.0.1:8787/`.
-5. Verify: `curl.exe -fsS http://127.0.0.1:8787/healthz` returns 200; the dashboard shows the miner running.
-6. Uninstall: `SIWORLD-Setup.bat -Uninstall` (add `-RemoveMiner` to also remove the miner program). WSL/Ubuntu and all wallet/miner data are left untouched.
+Use only the one-line command in "Fastest path" at the top (install.ps1: SHA-256 checked, installs the desktop app).
+The old `SIWORLD-Setup.bat` / `SIWORLD-Online.ps1` installers are withdrawn: do not download or run them.
+Do not click UAC prompts for the human. Do not restart the PC without asking.
 
 ## 4. What to report to the human
 The dashboard URL, whether `/healthz` is 200, miner phase/hashrate, which profile (ECO), the verified miner SHA-256, and what was changed on disk. Nothing else — never the address-file or wallet contents.

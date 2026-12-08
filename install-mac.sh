@@ -33,7 +33,7 @@ read -r TAG DMG_URL DMG_NAME SUM_URL <<<"$PICK" || true
 if [ -z "${DMG_URL:-}" ]; then
   # GitHub API 每小時有次數限制；被擋時改讀發布頁 RSS，再從 SHA256SUMS 找檔名。
   if [ -n "${SIWORLD_TAG:-}" ]; then TAGS="$SIWORLD_TAG"
-  else TAGS="$(curl -fsSL "https://github.com/$REPO/releases.atom" | grep -oE '/releases/tag/[^"]+' | sed 's#.*/tag/##')"; fi
+  else TAGS="$(curl -fsSL "https://github.com/$REPO/releases.atom" | grep -oE '/releases/tag/[^"]+' | sed 's#.*/tag/##')" || fail '連不上 GitHub（API 和發布頁都讀不到），請稍後再試。'; fi
   for t in $TAGS; do
     u="https://github.com/$REPO/releases/download/$t/SHA256SUMS"
     n="$(curl -fsSL "$u" 2>/dev/null | grep -oE 'SIWORLD-Miner_[^ *]+_aarch64\.dmg' | head -1)" || true
@@ -44,7 +44,7 @@ fi
 echo "    版本 $TAG"
 
 WORK="$(mktemp -d)"; MNT=""
-cleanup() { [ -n "$MNT" ] && hdiutil detach -quiet "$MNT" 2>/dev/null || true; rm -rf "$WORK"; }
+cleanup() { if [ -n "$MNT" ]; then hdiutil detach -quiet "$MNT" 2>/dev/null || true; rmdir "$MNT" 2>/dev/null || true; fi; rm -rf "$WORK"; }
 trap cleanup EXIT
 
 echo '2/5 下載安裝檔…'

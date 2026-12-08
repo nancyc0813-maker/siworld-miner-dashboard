@@ -15,8 +15,12 @@
 param([switch]$Auto, [string]$Tag)
 if ($Auto) { $env:SIWORLD_AUTO = '1' }
 if ($Tag) { $env:SIWORLD_TAG = $Tag }
+# 跑完把呼叫者視窗的設定還原（irm | iex 是在使用者自己的視窗裡執行）
+$__eap = $ErrorActionPreference; $__pp = $ProgressPreference
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# 輸出被 Git Bash / AI 讀取時用 UTF-8，中文訊息才不會變亂碼
+try { if ([Console]::IsOutputRedirected) { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } } catch {}
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
 $Repo = 'nancyc0813-maker/siworld-miner-dashboard'
 $Ua = @{ 'User-Agent' = 'siworld-install' }
@@ -100,8 +104,10 @@ try {
     elseif ($env:SIWORLD_AUTO -eq '1') { Say '5/5 打開「SIWORLD 礦機」並自動開始…'; Start-Process -FilePath $app -ArgumentList '--auto' }
     else { Say '5/5 打開「SIWORLD 礦機」…'; Start-Process -FilePath $app }
     Say ''
-    Say '完成。請在工具視窗按「開始」，之後的步驟（開啟 Linux 子系統、下載官方礦工、建立錢包）會自動進行。'
+    if ($env:SIWORLD_AUTO -eq '1') { Say '完成。工具會自動開始設定（開啟 Linux 子系統、下載官方礦工、建立錢包）；可能跳一次「是否允許」，請使用者自己按「是」。' }
+    else { Say '完成。請在工具視窗按「開始」，之後的步驟（開啟 Linux 子系統、下載官方礦工、建立錢包）會自動進行。' }
 }
 finally {
+    $ErrorActionPreference = $__eap; $ProgressPreference = $__pp
     if ($work -and (Test-Path $work) -and $env:SIWORLD_KEEP -ne '1') { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue }
 }

@@ -168,8 +168,8 @@ if [ "$CHECK" = "1" ]; then
 else
   mkdir -p "$DATA" && chmod 700 "$DATA"
   # Fetch into app.new and swap only on success: a network failure on a re-run keeps the working copy.
-  NEWAPP="$DATA/app.new"
-  rm -rf "$NEWAPP"; mkdir -p "$NEWAPP"
+  NEWAPP="$DATA/app.new.$$"
+  rm -rf "$NEWAPP" "$DATA/app.new"; mkdir -p "$NEWAPP"
   if [ -n "${SIWDASH_LOCAL_SRC:-}" ]; then
     cp -a "$SIWDASH_LOCAL_SRC"/. "$NEWAPP"/; say "dashboard copied from $SIWDASH_LOCAL_SRC"
   elif command -v git >/dev/null; then

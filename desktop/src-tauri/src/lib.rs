@@ -578,9 +578,15 @@ fn installer_fits(name: &str) -> bool {
     name.ends_with("-setup.exe") && (name.contains("Nancy") == common::preset_address().is_some())
 }
 
+/// Newest desktop (v2.x) release, test releases included: /releases/latest skips pre-releases and would
+/// point at the withdrawn v1 installers. Same choice as install.ps1 / install-mac.sh.
 fn latest_release() -> Result<serde_json::Value, String> {
-    let b = common::get_bytes(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 2)?;
-    serde_json::from_slice(&b).map_err(|e| e.to_string())
+    let b = common::get_bytes(&format!("https://api.github.com/repos/{REPO}/releases?per_page=15"), 2)?;
+    let v: serde_json::Value = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
+    v.as_array()
+        .and_then(|a| a.iter().find(|r| !r["draft"].as_bool().unwrap_or(false) && r["tag_name"].as_str().unwrap_or("").starts_with("v2.")))
+        .cloned()
+        .ok_or_else(|| "no desktop release".to_string())
 }
 
 #[tauri::command]

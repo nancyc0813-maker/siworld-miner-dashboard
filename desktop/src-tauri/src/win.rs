@@ -557,7 +557,7 @@ pub fn refresh_dashboard(st: &common::State) -> Result<(), String> {
         return Err(format!("wslpath: {}", lin.text));
     }
     let script = r#"set -e
-SRC="$HOME/.cache/siworld-dashboard-src"
+SRC="$HOME/.cache/siworld-dashboard-src-refresh"
 rm -rf "$SRC"; mkdir -p "$SRC"; tar xzf "$1" -C "$SRC"
 export SIWDASH_LOCAL_SRC="$SRC" SIWDASH_NO_MINER=1
 [ -n "$2" ] && [ "$2" != 0 ] && export SIWDASH_PORT="$2"

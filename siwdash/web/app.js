@@ -181,11 +181,12 @@
     // On Windows the numbers come from Windows itself (same source as the smart-yield panel), so both cards agree.
     // The per-core grid above stays the Linux (WSL) view.
     const wm = (s.throttle || {}).metrics || {}, win = wm.source === 'windows' && !wm.windows_error;
-    const cpuT = win && wm.cpu_total != null ? wm.cpu_total : sys.cpu_total;
-    const cpuM = win && wm.miner_cpu != null ? wm.miner_cpu : (sys.proc ? sys.proc.cpu_pct : null);
+    const useWin = win && wm.cpu_total != null && wm.miner_cpu != null;  // both from Windows, or both from Linux
+    const cpuT = useWin ? wm.cpu_total : sys.cpu_total;
+    const cpuM = useWin ? wm.miner_cpu : (sys.proc ? sys.proc.cpu_pct : null);
     setText('#cpuTotal', cpuT == null ? NA() : cpuT.toFixed(0) + '%');
     setText('#minerCpu', cpuM == null ? NA() : cpuM.toFixed(0) + '%');
-    setText('#coresNote', win ? t('cores_wsl') : '');
+    setText('#coresNote', useWin ? t('cores_wsl') : '');
     setText('#load', sys.load ? sys.load.map(x => x.toFixed(2)).join(' ') : NA());
 
     // memory
