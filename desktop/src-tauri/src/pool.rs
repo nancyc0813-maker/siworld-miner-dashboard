@@ -65,6 +65,7 @@ pub struct PoolView {
     /// Join is offered only when this is true.
     pub can_join: bool,
     pub payee: Payee,
+    pub telegram_linked: bool,
 }
 
 fn client() -> reqwest::blocking::Client {
@@ -107,6 +108,10 @@ pub fn view(st: &State, status: Option<&Value>) -> PoolView {
             }
         }
     }
+    if st.pool_enabled && !st.pool_miner_id.is_empty() {
+        let q = serde_json::json!({ "miner_id": st.pool_miner_id, "action": "status" });
+        v.telegram_linked = post("/api/tg/link", &q, Some(&st.pool_token)).ok().and_then(|r| r.get("linked").and_then(Value::as_bool)).unwrap_or(false);
+    }
     v.needs_restore = !st.pool_enabled && v.payee == Payee::Pool;
     v.can_join = !st.pool_enabled && open && common::is_full_address(&st.address) && v.payee == Payee::Own;
     v.message = if v.needs_restore {
@@ -125,6 +130,36 @@ pub fn view(st: &State, status: Option<&Value>) -> PoolView {
         "目前自己挖（solo）。加入礦池後，大家一起挖、按算力平分（PPLNS，抽成 1%），收入比較穩定。".into()
     };
     v
+}
+
+/// Member extras (worker token required): a read-only share link, or a Telegram alert link.
+/// `path` is "/api/watch" or "/api/tg/link"; `action` "revoke"/"unlink" turns it off (returns "").
+/// The returned URL is only accepted if it points where it should (the pool's share page or t.me).
+pub fn member_link(path: &str, miner_id: &str, token: &str, action: Option<&str>) -> Result<String, String> {
+    let mut body = serde_json::json!({ "miner_id": miner_id });
+    if let Some(a) = action {
+        body["action"] = Value::from(a);
+    }
+    let v = post(path, &body, Some(token))?;
+    if action.is_some() {
+        return Ok(String::new());
+    }
+    let url = v.get("url").and_then(Value::as_str).unwrap_or("");
+    if link_ok(path, url) { Ok(url.to_string()) } else { Err("礦池回傳的連結不對，沒有打開。".into()) }
+}
+
+fn link_ok(path: &str, url: &str) -> bool {
+    let tail = |prefix: &str, ok: &dyn Fn(char) -> bool| url.strip_prefix(prefix).map_or(false, |t| !t.is_empty() && t.len() <= 80 && t.chars().all(ok));
+    match path {
+        "/api/watch" => tail(&format!("{POOL_BASE}/watch.html#"), &|c| c.is_ascii_hexdigit()),
+        "/api/tg/link" => url.strip_prefix("https://t.me/").and_then(|t| t.split_once("?start=")).map_or(false, |(bot, code)| {
+            (5..=32).contains(&bot.len())
+                && bot.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && code.len() == 16
+                && code.chars().all(|c| c.is_ascii_hexdigit())
+        }),
+        _ => false,
+    }
 }
 
 /// Clean a worker name the same way for the pool and for the screen.
@@ -203,6 +238,18 @@ mod tests {
         let (b, newest) = report_body("a".repeat(32).as_str(), &s, "home", 572).unwrap();
         assert_eq!((b["mined"].as_array().unwrap().len(), newest), (0, 572));
         assert!(report_body("x", &json!({"running": false}), "n", 0).is_none());
+    }
+    #[test]
+    fn only_expected_links_are_opened() {
+        assert!(link_ok("/api/watch", &format!("{POOL_BASE}/watch.html#{}", "ab".repeat(24))));
+        assert!(!link_ok("/api/watch", "https://evil.example/watch.html#abcd"));
+        assert!(!link_ok("/api/watch", &format!("{POOL_BASE}/watch.html#\"><script>")));
+        assert!(link_ok("/api/tg/link", "https://t.me/siworld_pool_bot?start=0123456789abcdef"));
+        assert!(!link_ok("/api/tg/link", "https://t.me.evil.example/x"));
+        assert!(!link_ok("/api/tg/link", "https://t.me/a b"));
+        assert!(!link_ok("/api/tg/link", "https://t.me/joinchat?x=1"));
+        assert!(!link_ok("/api/tg/link", "https://t.me/bot_name?start=0123456789abcdeg"));
+        assert!(!link_ok("/api/other", "https://t.me/x"));
     }
     #[test]
     fn who_is_paid() {

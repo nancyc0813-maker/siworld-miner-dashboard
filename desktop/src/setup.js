@@ -245,6 +245,9 @@
       $('#poolLeaveBox').hidden = !(v.enabled || v.needs_restore);
       $('#poolLeave').textContent = t(v.needs_restore ? 'pl_restore' : 'pl_leave');
       $('#poolPage').onclick = (e) => { e.preventDefault(); invoke('open_pool_page').catch(() => {}); };
+      $('#poolExtras').hidden = !v.enabled;
+      $('#poolTg').textContent = t(v.telegram_linked ? 'pl_tg_off' : 'pl_tg');
+      $('#poolTg').dataset.linked = v.telegram_linked ? '1' : '';
     } catch (e) { $('#poolMsg').textContent = String(e); }
   }
   async function poolAct(cmd, args) {
@@ -259,6 +262,20 @@
     if (confirm(t('pl_confirm_join'))) poolAct('pool_join', { name: n });
   };
   $('#poolLeave').onclick = () => { if (confirm(t('pl_confirm_leave'))) poolAct('pool_leave'); };
+  // member extras: Telegram offline alerts and a read-only share link (only while in the pool)
+  async function memberLink(kind, off) {
+    try {
+      const url = await invoke('pool_member_link', { kind, off });
+      if (kind === 'telegram') { $('#poolMsg').textContent = t(off ? 'pl_tg_done_off' : 'pl_tg_opened'); loadPool(); return; }
+      const box = $('#poolShareUrl');
+      if (off) { box.hidden = true; $('#poolMsg').textContent = t('pl_share_done_off'); return; }
+      box.textContent = url; box.hidden = false;
+      try { await navigator.clipboard.writeText(url); $('#poolMsg').textContent = t('pl_share_copied'); } catch (_) { $('#poolMsg').textContent = t('pl_share_made'); }
+    } catch (e) { alert(String(e)); }
+  }
+  $('#poolTg').onclick = () => memberLink('telegram', !!$('#poolTg').dataset.linked);
+  $('#poolShare').onclick = () => memberLink('share', false);
+  $('#poolShareOff').onclick = () => { if (confirm(t('pl_share_confirm_off'))) memberLink('share', true); };
 
   $('#diagAgain').onclick = showDiag;
   $('#diagDash').onclick = () => enter();

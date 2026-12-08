@@ -506,6 +506,42 @@ fn open_folder(which: String) {
     }
 }
 
+/// Open a URL that pool::member_link already checked (the pool's share page or t.me only).
+fn open_checked_url(url: &str) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = url;
+}
+
+/// Pool member extras. kind: "share" (read-only link, returned so the screen can copy it) or
+/// "telegram" (opens the bot so the member presses Start). off = turn it off.
+#[tauri::command]
+async fn pool_member_link(kind: String, off: bool) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = common::load_state();
+        if !st.pool_enabled || st.pool_miner_id.is_empty() {
+            return Err("先加入礦池才能用這個功能。".into());
+        }
+        let (path, action) = match (kind.as_str(), off) {
+            ("share", false) => ("/api/watch", None),
+            ("share", true) => ("/api/watch", Some("revoke")),
+            ("telegram", false) => ("/api/tg/link", None),
+            ("telegram", true) => ("/api/tg/link", Some("unlink")),
+            _ => return Err("unknown".into()),
+        };
+        let url = pool::member_link(path, &st.pool_miner_id, &st.pool_token, action)?;
+        if kind == "telegram" && !url.is_empty() {
+            open_checked_url(&url);
+        }
+        Ok(url)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Open the pool page in the default browser (fixed URL only).
 #[tauri::command]
 fn open_pool_page() {
@@ -686,6 +722,7 @@ pub fn run() {
             pool_join,
             pool_leave,
             open_pool_page,
+            pool_member_link,
             wallet_needed,
             wallet_engine,
             save_wallet,
