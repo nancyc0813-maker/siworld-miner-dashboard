@@ -24,34 +24,51 @@ try {
     if ([Environment]::Is64BitOperatingSystem -eq $false) { Fail '需要 64 位元的 Windows。' }
 
     Say '1/5 查詢最新版本…'
-    $rels = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases?per_page=15" -Headers $Ua
-    $rel = $rels | Where-Object {
-        -not $_.draft -and
-        (-not $env:SIWORLD_TAG -or $_.tag_name -eq $env:SIWORLD_TAG) -and
-        ($_.assets | Where-Object { $_.name -match '^SIWORLD-Miner_.+_x64-setup\.exe$' }) -and
-        ($_.assets | Where-Object { $_.name -eq 'SHA256SUMS' })
-    } | Select-Object -First 1
-    if (-not $rel) { Fail '找不到可安裝的版本（GitHub 上沒有附 Windows 安裝檔和 SHA256SUMS 的版本）。' }
-    $exeAsset = $rel.assets | Where-Object { $_.name -match '^SIWORLD-Miner_.+_x64-setup\.exe$' } | Select-Object -First 1
-    $sumAsset = $rel.assets | Where-Object { $_.name -eq 'SHA256SUMS' } | Select-Object -First 1
-    Say "    版本 $($rel.tag_name)"
+    # 先問 GitHub API；它每小時有次數限制（同一個網路 60 次），被擋時改讀發布頁的 RSS，再直接讀 SHA256SUMS 找檔名。
+    $tag = $null; $exeName = $null; $exeUrl = $null; $sumUrl = $null; $exeSize = 0
+    try {
+        if ($env:SIWORLD_NO_API -eq '1') { throw 'test: skip API' }
+        $rels = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases?per_page=15" -Headers $Ua
+        foreach ($r in $rels) {
+            if ($r.draft -or ($env:SIWORLD_TAG -and $r.tag_name -ne $env:SIWORLD_TAG)) { continue }
+            $e = $r.assets | Where-Object { $_.name -match '^SIWORLD-Miner_.+_x64-setup\.exe$' } | Select-Object -First 1
+            $h = $r.assets | Where-Object { $_.name -eq 'SHA256SUMS' } | Select-Object -First 1
+            if ($e -and $h) { $tag = $r.tag_name; $exeName = $e.name; $exeUrl = $e.browser_download_url; $sumUrl = $h.browser_download_url; $exeSize = $e.size; break }
+        }
+    } catch {
+        $tags = @()
+        if ($env:SIWORLD_TAG) { $tags = @($env:SIWORLD_TAG) }
+        else {
+            $feed = [xml](Invoke-WebRequest "https://github.com/$Repo/releases.atom" -UseBasicParsing -Headers $Ua).Content
+            $tags = @($feed.feed.entry | ForEach-Object { ($_.link.href -split '/tag/')[-1] })
+        }
+        foreach ($t in $tags) {
+            $u = "https://github.com/$Repo/releases/download/$t/SHA256SUMS"
+            try { $txt = (Invoke-WebRequest $u -UseBasicParsing -Headers $Ua).Content } catch { continue }
+            if ($txt -is [byte[]]) { $txt = [Text.Encoding]::UTF8.GetString($txt) }
+            $m = [regex]::Match($txt, 'SIWORLD-Miner_[^\s*]+_x64-setup\.exe')
+            if ($m.Success) { $tag = $t; $exeName = $m.Value; $sumUrl = $u; $exeUrl = "https://github.com/$Repo/releases/download/$t/$exeName"; break }
+        }
+    }
+    if (-not $tag) { Fail '找不到可安裝的版本（GitHub 上沒有附 Windows 安裝檔和 SHA256SUMS 的版本）。' }
+    Say "    版本 $tag"
 
     $work = Join-Path $env:TEMP ('siworld-install-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Path $work | Out-Null
-    $exe = Join-Path $work $exeAsset.name
+    $exe = Join-Path $work $exeName
     $sums = Join-Path $work 'SHA256SUMS'
 
-    Say "2/5 下載安裝檔（$([math]::Round($exeAsset.size / 1MB, 1)) MB）…"
-    Invoke-WebRequest $exeAsset.browser_download_url -OutFile $exe -UseBasicParsing -Headers $Ua
-    Invoke-WebRequest $sumAsset.browser_download_url -OutFile $sums -UseBasicParsing -Headers $Ua
+    if ($exeSize) { Say "2/5 下載安裝檔（$([math]::Round($exeSize / 1MB, 1)) MB）…" } else { Say '2/5 下載安裝檔…' }
+    Invoke-WebRequest $exeUrl -OutFile $exe -UseBasicParsing -Headers $Ua
+    Invoke-WebRequest $sumUrl -OutFile $sums -UseBasicParsing -Headers $Ua
 
     Say '3/5 核對 SHA256…'
     $want = $null
     foreach ($line in Get-Content $sums) {
         $p = $line.Trim() -split '\s+', 2
-        if ($p.Count -eq 2 -and $p[1].TrimStart('*') -eq $exeAsset.name) { $want = $p[0].ToLower() }
+        if ($p.Count -eq 2 -and $p[1].TrimStart('*') -eq $exeName) { $want = $p[0].ToLower() }
     }
-    if (-not $want) { Fail "SHA256SUMS 裡沒有 $($exeAsset.name)。" }
+    if (-not $want) { Fail "SHA256SUMS 裡沒有 $exeName。" }
     $got = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
     if ($got -ne $want) { Fail "SHA256 不符（應為 $want，實際 $got）。檔案可能下載不完整或被竄改，已中止。" }
     Say "    相符 $got"
@@ -65,7 +82,7 @@ try {
     $app = $null
     foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*') {
         $e = Get-ItemProperty $k -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'SIWORLD*' } | Select-Object -First 1
-        if ($e -and $e.InstallLocation) { $c = Join-Path $e.InstallLocation 'SIWORLD-Miner.exe'; if (Test-Path $c) { $app = $c; break } }
+        if ($e -and $e.InstallLocation) { $c = Join-Path $e.InstallLocation.Trim('"') 'SIWORLD-Miner.exe'; if (Test-Path $c) { $app = $c; break } }
     }
     if (-not $app) {
         $c = Get-ChildItem (Join-Path $env:LOCALAPPDATA '*\SIWORLD-Miner.exe') -ErrorAction SilentlyContinue | Select-Object -First 1

@@ -15,7 +15,7 @@ fail() { printf '\n安裝停止：%s\n' "$1" >&2; exit 1; }
 [ "$(uname -m)" = arm64 ] || fail '官方只支援 Apple 晶片（M1 以後）的 Mac。'
 
 echo '1/5 查詢最新版本…'
-REL_JSON="$(curl -fsSL -H 'User-Agent: siworld-install' "https://api.github.com/repos/$REPO/releases?per_page=15")"
+REL_JSON='[]'; [ "${SIWORLD_NO_API:-}" = 1 ] || REL_JSON="$(curl -fsSL -H 'User-Agent: siworld-install' "https://api.github.com/repos/$REPO/releases?per_page=15" 2>/dev/null || echo '[]')"
 # JSON is read with macOS's own JavaScript engine (osascript), so a new Mac needs no extra tools.
 PICK="$(TAG_WANT="${SIWORLD_TAG:-}" REL_JSON="$REL_JSON" osascript -l JavaScript -e '
   const env = $.NSProcessInfo.processInfo.environment;
@@ -30,6 +30,16 @@ PICK="$(TAG_WANT="${SIWORLD_TAG:-}" REL_JSON="$REL_JSON" osascript -l JavaScript
   }
   out;' 2>/dev/null || true)"
 read -r TAG DMG_URL DMG_NAME SUM_URL <<<"$PICK" || true
+if [ -z "${DMG_URL:-}" ]; then
+  # GitHub API 每小時有次數限制；被擋時改讀發布頁 RSS，再從 SHA256SUMS 找檔名。
+  if [ -n "${SIWORLD_TAG:-}" ]; then TAGS="$SIWORLD_TAG"
+  else TAGS="$(curl -fsSL "https://github.com/$REPO/releases.atom" | grep -oE '/releases/tag/[^"]+' | sed 's#.*/tag/##')"; fi
+  for t in $TAGS; do
+    u="https://github.com/$REPO/releases/download/$t/SHA256SUMS"
+    n="$(curl -fsSL "$u" 2>/dev/null | grep -oE 'SIWORLD-Miner_[^ *]+_aarch64\.dmg' | head -1)" || true
+    if [ -n "$n" ]; then TAG="$t"; DMG_NAME="$n"; SUM_URL="$u"; DMG_URL="https://github.com/$REPO/releases/download/$t/$n"; break; fi
+  done
+fi
 [ -n "${DMG_URL:-}" ] || fail '找不到附 Mac 安裝檔和 SHA256SUMS 的版本。'
 echo "    版本 $TAG"
 

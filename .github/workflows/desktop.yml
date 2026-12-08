@@ -164,7 +164,6 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         env:
-          SIWORLD_TAG: v2.1.2
           SIWORLD_NO_LAUNCH: '1'
           SIWORLD_KEEP: '1'
         run: |
@@ -178,12 +177,17 @@ jobs:
           $app = Get-ChildItem "$env:LOCALAPPDATA\*\SIWORLD-Miner.exe" | Select-Object -First 1
           if (-not $app) { throw 'installed app not found' }
           Write-Host "installed: $($app.FullName) $([math]::Round($app.Length/1MB,1)) MB"
+          Remove-Item "$env:TEMP\siworld-install-*" -Recurse -Force
+          Write-Host '--- second run: GitHub API blocked, fallback path ---'
+          $env:SIWORLD_NO_API = '1'
+          irm "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install.ps1" | iex
+          if (-not (Get-ChildItem "$env:TEMP\siworld-install-*\*.exe")) { throw 'fallback run did not download' }
       - name: Mac - curl | bash
         if: runner.os == 'macOS'
         shell: bash
         env:
-          SIWORLD_TAG: v2.1.2
           SIWORLD_NO_LAUNCH: '1'
+          SIWORLD_NO_API: '1'
         run: |
           set -euo pipefail
           export SIWORLD_APPS="$RUNNER_TEMP/apps"; mkdir -p "$SIWORLD_APPS"
