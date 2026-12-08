@@ -26,15 +26,13 @@
       <div class="brand-sub" data-i18n="subtitle">SIP 礦工控制台</div>
     </div>
   </div>
-  <nav class="nav" id="nav">
-    <a href="#overview" data-i18n="nav_overview">總覽</a>
-    <a href="#chainCard" data-i18n="nav_chain">區塊鏈</a>
-    <a href="#throttle" data-i18n="nav_throttle">讓位</a>
-    <a href="#charts" data-i18n="nav_charts">圖表</a>
-    <a href="#control" data-i18n="nav_control">控制</a>
-    <a href="#blocks" data-i18n="nav_blocks">區塊</a>
-    <a href="#logs" data-i18n="nav_logs">日誌</a>
-    <a href="#network" data-i18n="nav_network">網路</a>
+  <nav class="nav" id="nav" role="tablist">
+    <button type="button" role="tab" data-page="overview" data-i18n="nav_overview">總覽</button>
+    <button type="button" role="tab" data-page="earn" data-i18n="nav_earn">收益</button>
+    <button type="button" role="tab" data-page="mining" data-i18n="nav_mining">挖礦</button>
+    <button type="button" role="tab" data-page="throttle" data-i18n="nav_throttle">讓位</button>
+    <button type="button" role="tab" data-page="network" data-i18n="nav_network">網路</button>
+    <button type="button" role="tab" data-page="logs" data-i18n="nav_logs">日誌</button>
   </nav>
   <div class="top-right">
     <span id="demoBadge" class="badge demo" hidden>DEMO</span>
@@ -51,8 +49,23 @@
 <main>
   <div id="banner" class="banner" hidden></div>
 
+  <!-- ===== Overview: what have I mined ===== -->
+  <section id="mined" class="mined" data-page="overview">
+    <div class="mined-main">
+      <span class="mined-label" data-i18n="mined_total">累計挖到</span>
+      <b class="mono mined-big" id="minedSip">—</b><span class="mined-unit">SIP</span>
+    </div>
+    <div class="mined-stats">
+      <div><span data-i18n="mined_today">今天</span><b class="mono" id="minedToday">—</b></div>
+      <div><span data-i18n="mined_blocks">累計區塊</span><b class="mono" id="minedBlocks">—</b></div>
+      <div><span data-i18n="mined_usable">可用</span><b class="mono" id="minedUsable">—</b></div>
+      <div><span data-i18n="mined_pending">待成熟</span><b class="mono" id="minedPending">—</b></div>
+    </div>
+    <div class="mined-note" data-i18n="mined_note">工具開著時記錄到的區塊（Voyager 可用部分）；實際餘額以錢包為準。</div>
+  </section>
+
   <!-- ===== Overview ===== -->
-  <section id="overview" class="grid hero">
+  <section id="overview" class="grid hero" data-page="overview">
     <article class="card gauge-card">
       <header><h2 data-i18n="hashrate">算力</h2><span class="hint" id="hrSource"></span></header>
       <div class="gauge-wrap">
@@ -119,7 +132,7 @@
   </section>
 
   <!-- ===== Live chain ===== -->
-  <section id="chainSec" class="grid one">
+  <section id="chainSec" class="grid one" data-page="network">
     <article class="card chain" id="chainCard">
       <header><h2 data-i18n="chain_live">區塊鏈即時</h2><div class="row-between" style="gap:10px"><span class="hint" id="chainSrc"></span><span class="tag" id="chainTag">—</span></div></header>
       <div class="chain-viz" id="chainViz"></div>
@@ -128,7 +141,7 @@
   </section>
 
   <!-- ===== Smart throttle ===== -->
-  <section id="throttle" class="grid one">
+  <section id="throttle" class="grid one" data-page="throttle">
     <article class="card throttle">
       <header><h2 data-i18n="throttle">智慧讓位</h2>
         <div class="row-between" style="gap:10px">
@@ -180,7 +193,7 @@
   </section>
 
   <!-- ===== Charts ===== -->
-  <section id="charts" class="grid two">
+  <section id="charts" class="grid two" data-page="mining">
     <article class="card wide">
       <header><h2 data-i18n="hr_history">算力歷史</h2>
         <div class="seg" id="rangeSeg">
@@ -202,7 +215,7 @@
   </section>
 
   <!-- ===== Hardware & Control ===== -->
-  <section id="control" class="grid three">
+  <section id="control" class="grid three" data-page="mining">
     <article class="card">
       <header><h2 data-i18n="cpu">CPU</h2><span class="hint mono" id="cpuModel"></span></header>
       <div class="cores" id="cores"></div>
@@ -255,7 +268,13 @@
   </section>
 
   <!-- ===== Blocks & timeline ===== -->
-  <section id="blocks" class="grid two">
+  <section id="daily" class="grid one" data-page="earn">
+    <article class="card">
+      <header><h2 data-i18n="daily_title">每日收益</h2><span class="hint" data-i18n="daily_hint">依挖到的時間（本機時區）</span></header>
+      <div class="table-wrap"><table class="tbl"><thead><tr><th data-i18n="d_date">日期</th><th data-i18n="d_blocks">區塊</th><th data-i18n="d_sip">可用 SIP</th></tr></thead><tbody id="dailyRows"></tbody></table></div>
+    </article>
+  </section>
+  <section id="blocks" class="grid two" data-page="earn">
     <article class="card">
       <header><h2 data-i18n="found_blocks">挖到的區塊</h2><span class="hint" data-i18n="maturity_note">24 個區塊後成熟</span></header>
       <div class="table-wrap"><table class="tbl" id="blocksTbl">
@@ -272,7 +291,7 @@
   </section>
 
   <!-- ===== Logs ===== -->
-  <section id="logs" class="grid one">
+  <section id="logs" class="grid one" data-page="logs">
     <article class="card">
       <header><h2 data-i18n="logs">即時日誌</h2>
         <div class="log-tools">
@@ -291,7 +310,7 @@
   </section>
 
   <!-- ===== Network & integrity ===== -->
-  <section id="network" class="grid three">
+  <section id="network" class="grid three" data-page="network">
     <article class="card wide-all" id="mapCard">
       <header><h2 data-i18n="net_map">網路地圖</h2><span class="hint" id="mapHint"></span></header>
       <div class="map-wrap"><canvas id="netMap"></canvas></div>

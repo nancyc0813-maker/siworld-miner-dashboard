@@ -2,8 +2,12 @@
 (function () {
   const DPR = () => Math.min(window.devicePixelRatio || 1, 2);
 
+  // a throw-away surface for canvases that are not on screen (hidden tab): keeps the drawing math positive, shows nothing
+  let _scratch = null;
+  const SCRATCH = () => { if (!_scratch) { const c = document.createElement('canvas'); c.width = 300; c.height = 300; _scratch = c.getContext('2d'); } _scratch.setTransform(1, 0, 0, 1, 0, 0); return { ctx: _scratch, w: 300, h: 300 }; };
   function setup(canvas) {
     const r = canvas.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return SCRATCH();  // canvas on a hidden tab: draw nowhere (redrawn by ResizeObserver when shown)
     const d = DPR();
     const w = Math.max(1, Math.round(r.width * d)), h = Math.max(1, Math.round(r.height * d));
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }

@@ -115,6 +115,25 @@
     return ['sync', st.phase ? null : 'st_unknown', st.phase];
   }
 
+  // "what have I mined": totals and per-day rows from the blocks this dashboard recorded
+  function dayKey(ms) { const d = new Date(ms); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  function renderMined(blocks, eco) {
+    const total = (eco.matured_sip || 0) + (eco.pending_sip || 0);
+    const today = dayKey(Date.now());
+    const byDay = new Map();
+    for (const b of blocks) { if (!b.ts) continue; const k = dayKey(b.ts); const v = byDay.get(k) || { n: 0, sip: 0 }; v.n++; v.sip += b.available_sip || 0; byDay.set(k, v); }
+    const td = byDay.get(today) || { n: 0, sip: 0 };
+    setText('#minedSip', num(total, 2));
+    setText('#minedToday', t('mined_today_v', { n: num(td.n), sip: num(td.sip, 2) }));
+    setText('#minedBlocks', num(blocks.length));
+    setText('#minedUsable', num(eco.matured_sip || 0, 2) + ' SIP');
+    setText('#minedPending', num(eco.pending_sip || 0, 2) + ' SIP');
+    const rows = [...byDay.entries()].sort((a, b) => a[0] < b[0] ? 1 : -1);
+    const html = rows.length ? rows.map(([d, v]) => `<tr><td>${esc(d)}${d === today ? ' · ' + esc(t('mined_today')) : ''}</td><td>${num(v.n)}</td><td>${num(v.sip, 2)}</td></tr>`).join('')
+      : `<tr><td colspan="3" class="dim">${esc(t('daily_empty'))}</td></tr>`;
+    const tb = $('#dailyRows'); if (tb.innerHTML !== html) tb.innerHTML = html;
+  }
+
   function render(s) {
     S.snap = s;
     const st = s.status || {}, hw = st.hardware || {}, hr = st.hashrate || {}, sys = s.system || {}, node = s.node || {}, net = s.network || {}, pub = s.public || {}, eco = s.economics || {}, stc = s.static || {};
@@ -167,6 +186,7 @@
     setText('#sipDay', est ? num(est.sip_per_day_available, 2) : '—');
     setText('#perBlock', b.available != null ? num(b.available, 4) + ' SIP' : NA());
     setText('#matured', num(eco.matured_sip || 0, 2) + ' SIP'); setText('#pending', num(eco.pending_sip || 0, 2) + ' SIP');
+    renderMined(blocks, eco);
     const nc = eco.next_change; setText('#nextCut', nc ? t('blocks_later', { n: num(nc.blocks_left) }) : NA()); $('#nextCut').title = nc ? `#${nc.height} → ${(nc.subsidy / 1e8).toFixed(4)} SIP` : '';
     $('#modeTag').textContent = (st.reward_mode || 'n/a').toUpperCase();
     if (b.subsidy) {
@@ -427,15 +447,29 @@
     if (e.target.matches('input,select,textarea')) { if (e.key === 'Escape') e.target.blur(); return; }
     if (e.key === 'Escape') { $('#help').hidden = true; $('#modal').hidden = true; openDrawer(false); }
     else if (e.key === '?') $('#help').hidden = false;
-    else if (e.key === '/') { e.preventDefault(); $('#logSearch').focus(); $('#logs').scrollIntoView(); }
+    else if (e.key === '/') { e.preventDefault(); showPage('logs'); $('#logSearch').focus(); }
     else if ('1234'.includes(e.key) && e.key.length === 1) setRange([3600, 21600, 86400, 604800][+e.key - 1]);
     else if (e.key.toLowerCase() === 'f') setFollow(!S.follow);
     else if (e.key.toLowerCase() === 'a') openDrawer(!$('#drawer').classList.contains('open'));
     else if (e.key.toLowerCase() === 'l') $('#langBtn').click();
   });
   document.addEventListener('pointermove', e => { const c = e.target.closest && e.target.closest('.card'); if (!c) return; const r = c.getBoundingClientRect(); c.style.setProperty('--mx', (e.clientX - r.left) + 'px'); c.style.setProperty('--my', (e.clientY - r.top) + 'px'); });
-  const secs = $$('main section'); const navs = $$('#nav a');
-  addEventListener('scroll', () => { let cur = secs[0].id; for (const s of secs) if (s.getBoundingClientRect().top < 140) cur = s.id; navs.forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + cur)); }, { passive: true });
+  // ---------- pages (top tabs): one screen per tab, remembered across visits ----------
+  const PAGES = ['overview', 'earn', 'mining', 'throttle', 'network', 'logs'];
+  function showPage(p, save = true) {
+    if (!PAGES.includes(p)) p = 'overview';
+    $$('main section[data-page]').forEach(sec => { sec.hidden = sec.dataset.page !== p; });
+    $$('#nav [data-page]').forEach(b => { const on = b.dataset.page === p; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); });
+    if (save) { try { localStorage.setItem('siwdash.page', p); } catch (e) { /* storage may be unavailable */ } }
+    if (location.hash !== '#/' + p) history.replaceState(null, '', '#/' + p);
+    scrollTo(0, 0);
+  }
+  $$('#nav [data-page]').forEach(b => b.addEventListener('click', () => showPage(b.dataset.page)));
+  const hashPage = () => location.hash.replace(/^#\/?/, '');
+  addEventListener('hashchange', () => showPage(hashPage()));
+  let startPage = hashPage();
+  if (!PAGES.includes(startPage)) { try { startPage = localStorage.getItem('siwdash.page') || 'overview'; } catch (e) { startPage = 'overview'; } }
+  showPage(startPage, false);
 
 
   // ---------- smart throttle ----------
