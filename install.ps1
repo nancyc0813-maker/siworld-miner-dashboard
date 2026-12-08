@@ -14,7 +14,7 @@
 
 param([switch]$Auto, [string]$Tag)
 # 暫停下載中：等官方 Linux Miner 0.1.1 上線並驗證後才恢復（恢復時改成 $false）。
-$SiworldPaused = $true
+$SiworldPaused = $false
 if ($SiworldPaused -and $env:SIWORLD_FORCE_PAUSED -ne '1') {
     Write-Host '暫停下載中：正在等官方 Linux Miner 0.1.1，上線並測試後才開放。這次沒有下載或安裝任何東西。'
     Write-Host 'Paused: waiting for the official Linux Miner 0.1.1. Nothing was downloaded or installed.'

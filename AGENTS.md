@@ -1,7 +1,6 @@
 # AGENTS.md — instructions for AI coding/assistant agents
 
-> **STOP — installs are paused (2026-12-08).** The old installers are withdrawn while a new desktop version is tested.
-> Do not install anything from this repository now. Tell the human: "SIWORLD 矿机正在更新，暂停下载，等 @nancy_c813 通知新版。"
+> Installs are open again (2026-12-09, app 2.1.6, official Linux Miner 0.1.1).
 
 
 This file tells an AI agent (Claude, ChatGPT, Cursor, Codex, Gemini, …) how to install the **SIWORLD Miner

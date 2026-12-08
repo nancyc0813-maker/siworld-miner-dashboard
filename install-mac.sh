@@ -11,7 +11,7 @@ REPO=nancyc0813-maker/siworld-miner-dashboard
 APPS="${SIWORLD_APPS:-/Applications}"
 fail() { printf '\n安裝停止：%s\n' "$1" >&2; exit 1; }
 # 暫停下載中：等官方 Linux Miner 0.1.1 上線並驗證後才恢復（恢復時改成 0）。
-SIWORLD_PAUSED=1
+SIWORLD_PAUSED=0
 if [ "$SIWORLD_PAUSED" = 1 ] && [ "${SIWORLD_FORCE_PAUSED:-}" != 1 ]; then
   printf '暫停下載中：正在等官方 Linux Miner 0.1.1，上線並測試後才開放。這次沒有下載或安裝任何東西。\nPaused: waiting for the official Linux Miner 0.1.1. Nothing was downloaded or installed.\n'
   exit 0
