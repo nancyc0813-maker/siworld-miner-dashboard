@@ -544,15 +544,17 @@
       <label class="switch"><input type="checkbox" data-s="enabled" ${w.enabled ? 'checked' : ''}><i></i></label>
       <input type="time" data-s="start" value="${esc(w.start)}"> → <input type="time" data-s="end" value="${esc(w.end)}">
       <select data-s="profile">${['smart', 'max', 'balanced', 'eco', 'custom', 'pause'].map(p => `<option value="${p}" ${w.profile === p ? 'selected' : ''}>${esc(tf('p_' + p, p.toUpperCase()))}</option>`).join('')}</select>
+      <label class="sched-cap" ${w.profile === 'custom' ? '' : 'hidden'}><input type="number" data-s="cap" min="5" max="100" value="${esc(w.cap ?? '')}" placeholder="${esc(tc.custom_cap ?? '')}">%</label>
       <div class="days">${[0, 1, 2, 3, 4, 5, 6].map(d => `<button type="button" data-d="${d}" class="${(w.days || []).includes(d) ? 'on' : ''}">${esc(dayChar(d))}</button>`).join('')}</div></div>`).join('');
     $$('#thSched .days button').forEach(b => b.onclick = () => b.classList.toggle('on'));
+    $$('#thSched [data-s=profile]').forEach(s => s.onchange = () => { s.parentNode.querySelector('.sched-cap').hidden = s.value !== 'custom'; });
   }
   async function saveThrottle(extra) {
     const body = Object.assign({}, extra || {});
     if (!extra) {
       $$('#thForm [data-k]').forEach(i => body[i.dataset.k] = i.type === 'checkbox' ? i.checked : (i.tagName === 'SELECT' ? i.value : +i.value));
       body.schedule = $$('#thSched .sched').map(r => ({ enabled: r.querySelector('[data-s=enabled]').checked, start: r.querySelector('[data-s=start]').value,
-        end: r.querySelector('[data-s=end]').value, profile: r.querySelector('[data-s=profile]').value, days: $$('#thSched .sched[data-n="' + r.dataset.n + '"] .days button.on').map(b => +b.dataset.d) }));
+        end: r.querySelector('[data-s=end]').value, profile: r.querySelector('[data-s=profile]').value, cap: r.querySelector('[data-s=cap]').value || null, days: $$('#thSched .sched[data-n="' + r.dataset.n + '"] .days button.on').map(b => +b.dataset.d) }));
     }
     try { const r = await api('/api/throttle/config', body); S.cfg = r.config; fillThrottleForm(); if (body.profile) $$('#thProfile button').forEach(b => b.classList.toggle('on', b.dataset.p === body.profile)); toast('✓ ' + t('saved'), 'success', 2000); }
     catch (e) { toast('✗ ' + e.message, 'error'); }

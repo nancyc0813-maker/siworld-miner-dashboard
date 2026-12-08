@@ -45,6 +45,12 @@ def _hm(s):
 
 def schedule_profile(schedule, now=None):
     """Return the profile of the first enabled schedule window covering `now` (local time), else None."""
+    w = schedule_window(schedule, now)
+    return w.get("profile", "eco") if w else None
+
+
+def schedule_window(schedule, now=None):
+    """Return the first enabled schedule window covering `now` (local time), else None."""
     t = time.localtime(now)
     minute = t.tm_hour * 60 + t.tm_min
     wd = t.tm_wday  # Monday = 0
@@ -62,7 +68,7 @@ def schedule_profile(schedule, now=None):
             inside = (a <= minute < b) if a < b else (minute >= a or minute < b)
             day = wd if (a < b or minute >= a) else (wd - 1) % 7
         if inside and day in days:
-            return w.get("profile", "eco")
+            return w
     return None
 
 
@@ -112,7 +118,8 @@ def decide(tc, m, state, now):
     Public-build policy (2.0): mining keeps going. Busy CPU from other programs only LOWERS the miner's share
     (never below min_level). A full pause happens only for a real, sustained problem: CPU overheating, or
     an optional rule the user switched on (GPU busy, GPU temperature, low RAM, other programs, idle-only)."""
-    profile = schedule_profile(tc.get("schedule"), now) or tc.get("profile", "eco")
+    win = schedule_window(tc.get("schedule"), now)
+    profile = (win.get("profile", "eco") if win else None) or tc.get("profile", "eco")
     if profile == "pause":
         return 0, "pause", ["schedule_pause"], profile
     smart_reason = None
@@ -121,7 +128,10 @@ def decide(tc, m, state, now):
         cap, smart_reason = _smart(tc, m, state, now)
     else:
         state.pop("smart_mode", None)
-        cap = tc.get("custom_cap", 60) if profile == "custom" else PROFILES.get(profile, 55)
+        if profile == "custom":   # a schedule window may carry its own custom cap
+            cap = (win.get("cap") if win and win.get("cap") else None) or tc.get("custom_cap", 60)
+        else:
+            cap = PROFILES.get(profile, 55)
     raw = []
     temp = m.get("cpu_temp")
     if temp is not None and tc.get("max_temp_c") and temp >= tc["max_temp_c"]:
@@ -410,4 +420,8 @@ class Throttle:
         prof = self.profile or tc.get("profile")
         if prof == "smart":
             return self.state.get("cap") or tc.get("smart_active_cap", 50)
+        if prof == "custom":
+            w = schedule_window(tc.get("schedule"))
+            if w and w.get("profile") == "custom" and w.get("cap"):
+                return w["cap"]
         return PROFILES.get(prof) or tc.get("custom_cap")

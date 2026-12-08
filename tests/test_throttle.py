@@ -250,5 +250,14 @@ class WholeDaySchedule(unittest.TestCase):
             now = time.mktime((2026, 12, 9, hh, 30, 0, 0, 0, -1))
             self.assertEqual(schedule_profile(w, now), "max", hh)
 
+
+class ScheduleCap(unittest.TestCase):
+    def test_window_cap_overrides_custom_cap(self):
+        from siwdash.throttle import decide
+        c = tc(profile="custom", custom_cap=90, schedule=[{"enabled": True, "start": "03:00", "end": "11:00", "profile": "custom", "cap": 80, "days": list(range(7))}])
+        at = lambda hh: time.mktime((2026, 12, 9, hh, 0, 0, 0, 0, -1))
+        self.assertLessEqual(decide(c, {"idle_s": 999, "ncpu": 12}, {"others_ema": 0.0}, at(5))[0], 80)
+        self.assertGreater(decide(c, {"idle_s": 999, "ncpu": 12}, {"others_ema": 0.0}, at(14))[0], 80)
+
 if __name__ == "__main__":
     unittest.main()

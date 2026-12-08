@@ -247,7 +247,10 @@ def make_handler(cfg, col):
                                 raise ValueError("bad time")
                         prof = w.get("profile") if w.get("profile") in ("smart", "max", "balanced", "eco", "custom", "pause") else "eco"
                         days = sorted({int(d) for d in (w.get("days") or range(7)) if 0 <= int(d) <= 6})
-                        sched.append({"enabled": bool(w.get("enabled")), "start": st_, "end": en_, "profile": prof, "days": days})
+                        item = {"enabled": bool(w.get("enabled")), "start": st_, "end": en_, "profile": prof, "days": days}
+                        if w.get("cap") not in (None, ""):
+                            item["cap"] = max(5, min(100, int(w["cap"])))
+                        sched.append(item)
                     tc["schedule"] = sched
             except (TypeError, ValueError, AttributeError, OverflowError) as e:
                 return self.send_json({"ok": False, "error": str(e)}, 400)

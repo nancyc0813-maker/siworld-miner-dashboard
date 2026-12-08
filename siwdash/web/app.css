@@ -296,6 +296,7 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 .th-form select option,.sched select option{background:#0b1124}
 .sched{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px;border-radius:10px;background:rgba(255,255,255,.025);margin-bottom:6px}
 .sched .days{display:flex;gap:3px}
+.sched-cap{display:inline-flex;align-items:center;gap:3px}.sched-cap input{width:64px}
 .sched .days button{width:28px;height:28px;border-radius:8px;border:1px solid var(--line2);background:none;cursor:pointer;font-size:11px;color:var(--tx3)}
 .sched .days button.on{background:rgba(34,229,255,.2);color:var(--tx);border-color:var(--cy)}
 @media (max-width:1280px){.th-grid{grid-template-columns:240px 1fr}.th-chart{grid-column:1/-1}}
