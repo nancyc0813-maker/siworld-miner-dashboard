@@ -189,13 +189,13 @@ def decide(tc, m, state, now):
     if profile == "max" and cap >= 95:
         return None, None, ["full_power"], profile
     floor = max(tc.get("min_level", 10), 1)
-    # Levels are % of the MINER'S OWN full speed. Other programs keep the same protection as before 1.1.4:
-    # the CPUs they use come off the miner's allowance (cap - others, in the miner's own %). With all
-    # threads mining (threads = CPUs) this is exactly the old "cap - others"; it also means miner + other
-    # programs never go over the whole machine.
+    # Levels are % of the MINER'S OWN full speed. Other programs keep the protection they had before 1.1.4:
+    # miner + other programs stay within the cap of the whole machine (old "cap - others"), and the miner
+    # never goes over the cap of its own full speed. With all threads mining (threads = CPUs) both are the
+    # same number and the result is exactly the old rule.
     ncpu = max(1, int(m.get("ncpu") or os.cpu_count() or 4))
     mcpu = miner_cpus(m.get("threads"), ncpu)
-    budget = float(cap) - (others or 0.0) * ncpu / mcpu
+    budget = min(float(cap), (float(cap) - (others or 0.0)) * ncpu / mcpu)
     tag = [smart_reason] if smart_reason else ["cap"]
     if budget < floor:
         # other programs are busy: keep mining at the floor instead of stopping

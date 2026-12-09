@@ -345,17 +345,24 @@ class MinerRelativeQuotaTests(unittest.TestCase):
         for cap in (90, 80, 65, 55, 30):
             self.assertLess(quota_percent(cap, 6, 12), 600, cap)
 
-    def test_other_programs_come_off_the_miners_allowance(self):
-        # the pre-1.1.4 rule "cap - others", with others' CPUs converted to the miner's own %
+    def test_other_programs_keep_the_old_protection(self):
+        # miner + others within the cap of the whole machine, miner within the cap of its own full speed
         m = {"ncpu": 12, "threads": 6}
-        # others 10 % of 12 CPUs = 1.2 CPUs = 20 % of a 6-thread miner: ECO 55 -> 35
-        self.assertEqual(decide(tc(profile="eco"), m, {"others_ema": 10.0}, time.time())[0], 35)
+        d = lambda o: decide(tc(profile="eco"), m, {"others_ema": o}, time.time())
+        self.assertEqual(d(10.0)[0], 55)     # ECO 55 % of 6 CPUs = 27.5 % of the machine: room enough
+        self.assertEqual(d(30.0)[0], 50)     # (55 - 30) % of 12 CPUs = 3 CPUs = 50 % of the miner
+        self.assertEqual(d(40.0)[0], 30)
+        level, pause, reasons = d(50.0)[:3]
+        self.assertEqual((level, pause), (15, None))      # busy: the floor, never a stop
+        self.assertIn("others_busy", reasons)
         # all threads mining: identical to the old rule (55 - 15 = 40)
         self.assertEqual(decide(tc(profile="eco"), {"ncpu": 12, "threads": 12}, {"others_ema": 15.0}, time.time())[0], 40)
-        # busy: the floor, never a stop
-        level, pause, reasons, _ = decide(tc(profile="eco"), m, {"others_ema": 30.0}, time.time())
-        self.assertEqual((level, pause), (15, None))
-        self.assertIn("others_busy", reasons)
+
+    def test_nancys_schedule_cap_is_what_she_gets(self):
+        # 6 of 12 threads, schedule window custom 65 %, light background load: the level is her number
+        win = {"enabled": True, "start": "00:00", "end": "00:00", "profile": "custom", "cap": 65, "days": list(range(7))}
+        level = decide(tc(profile="smart", schedule=[win]), {"ncpu": 12, "threads": 6}, {"others_ema": 4.4}, time.time())[0]
+        self.assertEqual(level, 65)
 
     def test_failure_control_old_room_rule_would_be_caught(self):
         # the review found 1.1.4's first draft let the miner use 6.6 CPUs next to busy programs; this is the guard
