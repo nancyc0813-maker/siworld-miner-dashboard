@@ -129,5 +129,40 @@ class ReporterTests(unittest.TestCase):
         self.assertEqual(r.interval(), report.MAX_INTERVAL)
 
 
+    def test_a_broken_database_never_kills_the_reporter(self):
+        r = self.make()
+
+        def boom(*a, **k):
+            raise RuntimeError("database is locked")
+        r.store.kv_get = boom
+        r.store.kv_set = boom
+        r.problem("x")
+        self.assertFalse(r.send_once())                 # failed, but no exception
+        self.assertEqual([p["code"] for p in r.problems], ["x"])
+        self.assertEqual(r.interval(), 300)
+
+    def test_off_sends_nothing_keeps_nothing_and_is_not_a_failure(self):
+        r = self.make(enabled=False)
+        r.problem("x")
+        self.assertIsNone(r.send_once())
+        self.assertEqual(r.problems, [])
+
+    def test_receiver_skipped_it_so_problems_are_kept(self):
+        class Ans:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self, n):
+                return b'{"interval": 300, "ignored": true}'
+        r = self.make()
+        r.problem("limit_not_holding")
+        with mock.patch.object(report.urllib.request, "urlopen", return_value=Ans()):
+            self.assertTrue(r.send_once())
+        self.assertEqual([p["code"] for p in r.problems], ["limit_not_holding"])
+
+
 if __name__ == "__main__":
     unittest.main()

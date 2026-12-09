@@ -1,7 +1,7 @@
 # Problem-report receiver
 
-Cloudflare Worker (`worker.js`) + D1 database (`schema.sql`) on the project owner's Cloudflare account
-(nancy.c0813@gmail.com). It receives the anonymous problem reports described in `siwdash/report.py` and
+Cloudflare Worker (`worker.js`) + D1 database (`schema.sql`) on the project owner's Cloudflare account.
+It receives the anonymous problem reports described in `siwdash/report.py` and
 answers with the report interval (Worker variable `INTERVAL`, seconds).
 
 * Worker name: `siwdash-report`, D1 binding `DB` -> database `siwdash-reports`, variable `INTERVAL=300`,

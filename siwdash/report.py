@@ -85,7 +85,9 @@ class Reporter:
         return v
 
     def problem(self, code, **data):
-        """Queue a short problem code for the next report (deduplicated)."""
+        """Queue a short problem code for the next report (deduplicated). Nothing is kept while reports are off."""
+        if not self.rc().get("enabled", True):
+            return
         item = {"code": str(code)[:40]}
         for k, v in data.items():
             if isinstance(v, (int, float, str, bool)) or v is None:
@@ -98,43 +100,57 @@ class Reporter:
     def interval(self):
         try:
             v = int(self.store.kv_get("report_interval") or self.rc().get("interval_s") or 300)
-        except (TypeError, ValueError):
+        except Exception:  # noqa: BLE001 - bad value or a busy database: use the default
             v = 300
         return max(MIN_INTERVAL, min(MAX_INTERVAL, v))
 
     def send_once(self):
+        """One report. True = sent, False = failed (retry with backoff), None = nothing to do (off / no URL).
+        Never raises: reporting must never affect mining or stop this thread."""
         rc = self.rc()
         url = rc.get("url") or DEFAULT_URL
         if not rc.get("enabled", True) or not url.startswith("https://"):
-            return False
+            with self.lock:
+                self.problems = []
+            return None
         with self.lock:
             probs, self.problems = list(self.problems), []
-        body = build(self.get_snapshot(), self.install_id(), probs)
-        data = json.dumps(body, separators=(",", ":")).encode()
-        req = urllib.request.Request(url, data=data, method="POST",
-                                     headers={"Content-Type": "application/json", "User-Agent": "siworld-miner-dashboard/" + __version__})
         try:
-            with urllib.request.urlopen(req, timeout=15) as r:  # nosec - fixed https URL from the config
+            body = build(self.get_snapshot(), self.install_id(), probs)
+            data = json.dumps(body, separators=(",", ":")).encode()
+            req = urllib.request.Request(url, data=data, method="POST",
+                                         headers={"Content-Type": "application/json",
+                                                  "User-Agent": "siworld-miner-dashboard/" + __version__})
+            with urllib.request.urlopen(req, timeout=15) as r:  # nosec - fixed https URL
                 ans = json.loads(r.read(2048).decode() or "{}")
             iv = ans.get("interval")
             if isinstance(iv, int) and MIN_INTERVAL <= iv <= MAX_INTERVAL:
                 self.store.kv_set("report_interval", str(iv))
+            if ans.get("ignored"):        # the receiver skipped it (too soon): keep the problems for next time
+                self._requeue(probs)
             self.last = {"ok": True, "ts": int(time.time()), "error": None, "interval": self.interval()}
             return True
         except Exception as e:  # noqa: BLE001 - reporting must never affect mining
-            with self.lock:              # keep the problems for the next try
-                for p in probs:
-                    if not any(q.get("code") == p.get("code") for q in self.problems):
-                        self.problems.append(p)
+            self._requeue(probs)
             self.last = {"ok": False, "ts": int(time.time()), "error": str(e)[:120], "interval": self.interval()}
             return False
+
+    def _requeue(self, probs):
+        with self.lock:
+            for p in probs:
+                if not any(q.get("code") == p.get("code") for q in self.problems):
+                    self.problems.append(p)
+            del self.problems[20:]
 
     def loop(self):
         self.stop_evt.wait(90)            # let the first snapshot settle
         fails = 0
         while not self.stop_evt.is_set():
-            ok = self.send_once()
-            fails = 0 if ok else min(fails + 1, 5)
+            try:
+                ok = self.send_once()
+            except Exception:  # noqa: BLE001 - belt and braces: this thread must not die
+                ok = False
+            fails = 0 if ok is not False else min(fails + 1, 5)
             wait = self.interval() * (2 ** fails if fails else 1)
             self.stop_evt.wait(min(MAX_INTERVAL, wait))
 
