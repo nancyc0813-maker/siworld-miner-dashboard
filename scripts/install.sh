@@ -5,7 +5,7 @@
 #
 # What it does (nothing else):
 #   1. checks CPU (picks the official x86-64-v3 or baseline build) and RAM (warns: <12 GiB Fast, <10 GiB Light)
-#   2. downloads the OFFICIAL miner from https://siworld.io/sivault.html and verifies its published
+#   2. downloads the OFFICIAL miner from https://siworld.io/mining.html and verifies its published
 #      SHA-256 (archive .sha256, SHA256SUMS inside, BUILD.json binary hash). Refuses on any mismatch.
 #   3. installs ~/.local/bin/siworld-miner and the official systemd --user unit (NOT started yet)
 #   4. installs this dashboard under ~/.local/share/siworld-dashboard + its systemd --user unit
@@ -130,8 +130,11 @@ MINER="$BIN_DIR/siworld-miner"
 if [ "${SIWDASH_NO_MINER:-0}" = "1" ]; then
   say "skipping miner download (SIWDASH_NO_MINER=1)"
 else
-  say "looking up the official miner on $SITE/sivault.html"
-  PAGE="$(curl_get --max-time 30 "$SITE/sivault.html")" || die "cannot reach $SITE/sivault.html (network or TLS). Re-run when the network is back."
+  # the official Linux miner moved from sivault.html to mining.html (2026-12-09); read both
+  say "looking up the official miner on $SITE/mining.html"
+  PAGE="$(curl_get --max-time 30 "$SITE/mining.html" || true)
+$(curl_get --max-time 30 "$SITE/sivault.html" || true)"
+  printf '%s' "$PAGE" | grep -q 'siworld' || die "cannot reach $SITE (network or TLS). Re-run when the network is back."
   # 0.1.1+: two x86-64 builds. x86-64-v3 (AVX2) when this CPU supports it (the official check: ld.so --help),
   # otherwise the baseline build. Older pages had one archive per arch without a suffix.
   LINKS="$(printf '%s' "$PAGE" | grep -oE "downloads/(linux-miner-[0-9][A-Za-z0-9._-]*/)?siworld-miner-[0-9][A-Za-z0-9._-]*-linux-${ARCH}(_[a-z0-9]+)?\.tar\.gz" | sort -u || true)"
@@ -154,7 +157,7 @@ else
     WANT="$(awk '{print tolower($1)}' "$TMP/$NAME.sha256" | head -1)"
     GOT="$(sha256sum "$TMP/$NAME" | awk '{print $1}')"
     if [ -n "${SIWDASH_MINER_SHA256:-}" ] && [ "$(printf '%s' "$SIWDASH_MINER_SHA256" | tr 'A-F' 'a-f')" != "$GOT" ]; then die "archive hash does not match the SHA-256 you pinned in SIWDASH_MINER_SHA256 (got $GOT). Refusing to install."; fi
-    [ -n "$WANT" ] && [ "$WANT" = "$GOT" ] || die "SHA-256 MISMATCH for $NAME (published by siworld.io: $WANT; file we downloaded: $GOT). The download is not the official miner (or it was truncated). Nothing was installed. Re-run this installer, or compare the hash by hand at https://siworld.io/sivault.html."
+    [ -n "$WANT" ] && [ "$WANT" = "$GOT" ] || die "SHA-256 MISMATCH for $NAME (published by siworld.io: $WANT; file we downloaded: $GOT). The download is not the official miner (or it was truncated). Nothing was installed. Re-run this installer, or compare the hash by hand at https://siworld.io/mining.html."
     say "archive SHA-256 verified: $GOT"
     mkdir -p "$TMP/x" && tar xzf "$TMP/$NAME" -C "$TMP/x" --strip-components=1
     (cd "$TMP/x" && sha256sum --quiet -c SHA256SUMS) || die "SHA256SUMS inside the archive do not match. Refusing to install."

@@ -15,7 +15,8 @@ import subprocess
 import time
 import urllib.request
 
-PAGE = "https://siworld.io/sivault.html"
+# the official Linux miner is listed on mining.html (moved from sivault.html on 2026-12-09); read both
+PAGES = ("https://siworld.io/mining.html", "https://siworld.io/sivault.html")
 FIRST_CHECK_S = 600
 INTERVAL_S = 6 * 3600
 
@@ -80,9 +81,16 @@ class MinerUpdater:
                 return
 
     def check_once(self):
-        req = urllib.request.Request(PAGE, headers={"User-Agent": "siworld-miner-dashboard"})
-        with urllib.request.urlopen(req, timeout=30) as r:  # nosec - fixed official https origin
-            html = r.read(4 << 20).decode("utf-8", "replace")
+        html, errs = "", []
+        for url in PAGES:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "siworld-miner-dashboard"})
+                with urllib.request.urlopen(req, timeout=30) as r:  # nosec - fixed official https origin
+                    html += r.read(4 << 20).decode("utf-8", "replace") + "\n"
+            except Exception as e:  # noqa: BLE001 - one page down is fine if the other answers
+                errs.append("%s: %s" % (url, e))
+        if not html:
+            raise OSError("; ".join(errs))
         pub = latest_published(html)
         cur = installed_version((self.miner.version() or {}).get("version"))
         self.state.update(checked=int(time.time() * 1000), published=pub, installed=cur, error=None)
