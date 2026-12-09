@@ -348,6 +348,17 @@ class Throttle:
             running_ok = svc_active and miner_running
             if self.stopped_by_throttle and svc_active:
                 self.stopped_by_throttle = False
+        if running_ok and m.get("syncing") and not self.stopped_by_throttle:
+            # starting / first sync: never limit it (official defaults); the limit applies once it mines
+            self.status, self.reasons = "standby", ["miner_syncing"]
+            if self.level is not None or self.paused or not self.__dict__.get("_lifted"):
+                ok, how = self._set_quota(None)
+                self.log("level", {"from": self.level, "to": None, "reason": "miner_syncing", "how": how})
+                self._lifted = True
+            self.level, self.paused = None, False
+            if self.duty:
+                self._duty(None)
+            return
         if not running_ok:
             self.status, self.reasons = "standby", ["miner_stopped"]
             if self.level is not None or self.paused or not self.__dict__.get("_lifted"):

@@ -30,6 +30,19 @@ def _get_json(url, timeout=15):
         return json.loads(r.read(4 * 1024 * 1024).decode("utf-8"))
 
 
+def syncing(st):
+    """True while the miner is starting or catching up (no height yet, height 0, or well behind the network).
+    The dashboard's optional CPU limit must not slow this stage: a throttled first sync stalled on a laptop."""
+    if not st or not st.get("running"):
+        return False
+    if st.get("phase") in ("starting", "waiting_for_current_peer_tip"):
+        return True
+    h, tip = st.get("local_height"), st.get("tip")
+    if not h:
+        return True
+    return isinstance(tip, int) and isinstance(h, int) and tip - h > 3
+
+
 class Collector:
     def __init__(self, cfg, miner, store):
         self.cfg, self.miner, self.store = cfg, miner, store
@@ -210,6 +223,7 @@ class Collector:
         system = self.system(pid)
         machine = self.metrics.snapshot(system)
         machine["phase"] = (st or {}).get("phase")
+        machine["syncing"] = syncing(st)
         active = (svc or {}).get("active_state") in ("active", "activating") if svc else bool(st and st.get("running"))
         try:
             self.throttle.tick(machine, active, bool(st and st.get("running")), (st or {}).get("threads"))
@@ -291,7 +305,7 @@ class Collector:
         if self.store.kv_get("h0_phase") != phase:   # any phase change restarts the timer
             self.store.kv_set("h0_phase", phase)
             self.store.kv_set("h0_since", 0)
-        if running and local_h == 0 and tip and tip > 50:
+        if running and not local_h and tip and tip > 50:
             since = self.store.kv_get("h0_since")
             if not since:
                 since = int(now)

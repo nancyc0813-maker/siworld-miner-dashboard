@@ -44,7 +44,9 @@ class Health(unittest.TestCase):
         c.store.d["h0_since"] = int(time.time()) - 90 * 60
         self.assertNotIn("stuck_h0", c.health_view(dict(st, phase="b", running=False), 0, 836))
         self.assertEqual(c.store.d["h0_since"], 0)
-        self.assertNotIn("stuck_h0", c.health_view(dict(st, phase="b"), None, 836))   # no height reported is not "stuck"
+        c.health_view(dict(st, phase="starting"), None, 836)
+        c.store.d["h0_since"] = int(time.time()) - 61 * 60
+        self.assertTrue(c.health_view(dict(st, phase="starting"), None, 836)["stuck_h0"]["alert"])   # stuck in "starting" counts too
 
     def test_threads_far_below_recommendation(self):
         c = self.mk()

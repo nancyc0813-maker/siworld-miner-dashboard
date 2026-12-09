@@ -189,6 +189,21 @@ class SmartTickTests(unittest.TestCase):
         th.tick({"idle_s": 1, "others_cpu": 0.0}, True, False)   # only once
         self.assertEqual(lifted, [None])
 
+    def test_no_limit_while_miner_starts_or_syncs(self):
+        th = self.make()
+        lifted = []
+        th._set_quota = lambda level: (lifted.append(level), (True, "test"))[1]
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 40)
+        th.tick({"idle_s": 1, "others_cpu": 0.0, "syncing": True}, True, True)
+        self.assertIsNone(th.level)
+        self.assertEqual(lifted, [None])
+        self.assertEqual(th.reasons, ["miner_syncing"])
+        th.tick({"idle_s": 1, "others_cpu": 0.0, "syncing": True}, True, True)   # only once
+        self.assertEqual(lifted, [None])
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)   # mining: the limit comes back
+        self.assertEqual(th.level, 40)
+
     def test_back_to_pc_drops_immediately(self):
         th = self.make()
         th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
@@ -292,3 +307,15 @@ class DropIn(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SyncingDetection(unittest.TestCase):
+    def test_states(self):
+        from siwdash.collector import syncing
+        self.assertTrue(syncing({"running": True, "phase": "starting"}))
+        self.assertTrue(syncing({"running": True, "phase": "waiting_for_current_peer_tip", "local_height": 0}))
+        self.assertTrue(syncing({"running": True, "phase": "x", "local_height": None, "tip": 860}))
+        self.assertTrue(syncing({"running": True, "phase": "x", "local_height": 500, "tip": 860}))
+        self.assertFalse(syncing({"running": True, "phase": "searching", "local_height": 864, "tip": 864}))
+        self.assertFalse(syncing({"running": False, "phase": "starting"}))
+        self.assertFalse(syncing(None))
