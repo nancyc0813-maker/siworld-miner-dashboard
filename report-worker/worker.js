@@ -5,9 +5,6 @@
 // problem or once an hour, so 1 PC at a 5-minute interval costs about 288 + 24 rows a day.
 // The answer tells the dashboards how often to report (env INTERVAL, seconds) - changed here, no new release.
 const MAX = 4096;
-// Only these fields are stored (the dashboard sends nothing else; anything extra is dropped).
-const FIELDS = ["v", "id", "ts", "dash", "miner", "os", "cpu", "ncpu", "cores", "ram_gb", "phase", "threads",
-  "rec_threads", "mode", "hr1", "hr10", "peers", "height", "tip", "huge", "th", "check", "pc", "problems"];
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), { status, headers: { "content-type": "application/json" } });
@@ -17,30 +14,18 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const interval = Math.max(60, Math.min(86400, Number(env.INTERVAL || 300)));
-    const newPerDay = Math.max(1, Number(env.NEW_PER_DAY || 2000));   // new installs accepted per day (abuse guard)
     if (req.method === "POST" && url.pathname === "/v1/report") {
       if (Number(req.headers.get("content-length") || 0) > MAX) return json({ error: "too_large" }, 413);
-      const raw = await req.text();
-      if (new TextEncoder().encode(raw).length > MAX) return json({ error: "too_large" }, 413);
+      const text = await req.text();
+      if (text.length > MAX) return json({ error: "too_large" }, 413);
       let b;
-      try { b = JSON.parse(raw); } catch (e) { return json({ error: "bad_json" }, 400); }
+      try { b = JSON.parse(text); } catch (e) { return json({ error: "bad_json" }, 400); }
       if (!b || typeof b !== "object" || !/^[0-9a-f]{32}$/.test(String(b.id || ""))) return json({ error: "bad_id" }, 400);
-      const keep = {};
-      for (const k of FIELDS) if (k in b) keep[k] = b[k];
-      const text = JSON.stringify(keep);
       const now = Math.floor(Date.now() / 1000);
+      const prev = await env.DB.prepare("SELECT ts, hist_ts FROM latest WHERE id = ?").bind(b.id).first();
+      if (prev && now - prev.ts < interval / 2) return json({ interval });          // too soon: ignore, no write
       const problems = Array.isArray(b.problems) ? b.problems : [];
       const bad = problems.length > 0 || (b.check && b.check.state === "over_limit");
-      const prev = await env.DB.prepare("SELECT ts, hist_ts FROM latest WHERE id = ?").bind(b.id).first();
-      // too soon: skip it, and say so, so the dashboard keeps its problems for the next report.
-      // A report that carries a problem is taken after 30 s already.
-      if (prev && now - prev.ts < (bad ? 30 : interval / 2)) return json({ interval, ignored: true });
-      if (!prev) {
-        const day = new Date(now * 1000).toISOString().slice(0, 10);
-        const row = await env.DB.prepare(
-          "INSERT INTO meta (day, n) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET n = n + 1 RETURNING n").bind(day).first();
-        if (row && row.n > newPerDay) return json({ interval, ignored: true, error: "busy" }, 429);
-      }
       const hist = bad || !prev || now - (prev.hist_ts || 0) >= 3600;
       const dash = String(b.dash || "").slice(0, 16), cpu = String(b.cpu || "").slice(0, 80);
       const stmts = [env.DB.prepare(
@@ -62,7 +47,6 @@ export default {
     await env.DB.batch([
       env.DB.prepare("DELETE FROM reports WHERE ts < ?").bind(now - 14 * 86400),
       env.DB.prepare("DELETE FROM latest WHERE ts < ?").bind(now - 30 * 86400),
-      env.DB.prepare("DELETE FROM meta WHERE day < ?").bind(new Date((now - 7 * 86400) * 1000).toISOString().slice(0, 10)),
     ]);
   },
 };

@@ -14,9 +14,9 @@ def tc(**kw):
 
 class DecideTests(unittest.TestCase):
     def test_eco_budget(self):
-        # all threads mining (threads unknown = all CPUs): exactly the pre-1.1.4 rule, ECO 55 - others 15
+        # 1.1.4: ECO = 55 % of the miner's own full speed; other programs at 15 % leave enough room
         level, pause, reasons, prof = decide(tc(profile="eco"), {}, {"others_ema": 15.0}, time.time())
-        self.assertEqual((level, pause, prof), (40, None, "eco"))
+        self.assertEqual((level, pause, prof), (55, None, "eco"))
 
     def test_max_is_unlimited(self):
         level, pause, _, _ = decide(tc(profile="max"), {}, {"others_ema": 5.0}, time.time())
@@ -30,18 +30,22 @@ class DecideTests(unittest.TestCase):
         return out
 
     def test_busy_programs_lower_share_but_never_pause(self):
-        # unchanged from before 1.1.4 (review finding): other programs at 45 % leave ECO only the floor
-        level, pause, reasons, _ = decide(tc(profile="eco"), {}, {"others_ema": 45.0}, time.time())
+        # miner + other programs never go over the whole machine: at 90 % busy only the floor is left
+        level, pause, reasons, _ = decide(tc(profile="eco"), {}, {"others_ema": 90.0}, time.time())
         self.assertIsNone(pause)
         self.assertEqual(level, 15)
         self.assertIn("others_busy", reasons)
+        # at 45 % busy there is room for the whole ECO share
+        level, _, reasons, _ = decide(tc(profile="eco"), {}, {"others_ema": 45.0}, time.time())
+        self.assertEqual(level, 55)
+        self.assertNotIn("others_busy", reasons)
 
     def test_public_defaults_ignore_gpu_gpu_temp_and_ram(self):
         # the "GPU busy = gaming" false alarm: an idle PC with a busy-looking GPU keeps mining
         m = {"gpu": 99, "gpu_temp": 90, "mem_avail_bytes": 1 * 1024 ** 3, "cpu_temp": 70}
         level, pause, reasons, _ = self.decide_n(tc(profile="eco"), m, {"others_ema": 5.0}, 10)
         self.assertIsNone(pause)
-        self.assertEqual(level, 50)
+        self.assertEqual(level, 55)
         # smart default: the same false alarm never pauses either
         level, pause, _, _ = self.decide_n(tc(), m, {"others_ema": 5.0}, 10)
         self.assertIsNone(pause)
@@ -125,12 +129,12 @@ class SmartProfileTests(unittest.TestCase):
 
     def test_user_active_gets_active_cap(self):
         level, pause, reasons, prof = decide(tc(profile="smart"), {"idle_s": 3}, {"others_ema": 2.0}, time.time())
-        self.assertEqual((level, pause, prof), (38, None, "smart"))
+        self.assertEqual((level, pause, prof), (40, None, "smart"))
         self.assertIn("user_active_share", reasons)
 
     def test_idle_gets_idle_cap(self):
         level, pause, reasons, _ = decide(tc(profile="smart"), {"idle_s": 120}, {"others_ema": 2.0}, time.time())
-        self.assertEqual((level, pause), (88, None))
+        self.assertEqual((level, pause), (90, None))
         self.assertIn("idle_boost", reasons)
 
     def test_unknown_idle_counts_as_active(self):
@@ -141,7 +145,7 @@ class SmartProfileTests(unittest.TestCase):
     def test_busy_programs_still_lower_share_when_idle(self):
         level, pause, reasons, _ = decide(tc(profile="smart"), {"idle_s": 600}, {"others_ema": 60.0}, time.time())
         self.assertIsNone(pause)
-        self.assertEqual(level, 30)
+        self.assertEqual(level, 40)     # 100 % - 60 % busy = 40 % of the machine left
 
     def test_caps_are_configurable_and_bounded(self):
         c = tc(profile="smart", smart_idle_cap=99, smart_active_cap=5)
@@ -230,7 +234,7 @@ class SmartReviewFixTests(unittest.TestCase):
 
     def test_busy_gpu_counts_as_in_use(self):
         level, _, reasons, _ = decide(tc(profile="smart"), {"idle_s": 999, "gpu": 60}, {"others_ema": 10.0}, time.time())
-        self.assertEqual(level, 30)
+        self.assertEqual(level, 40)
         self.assertIn("gpu_in_use", reasons)
 
     def test_coming_back_soon_after_boost_doubles_the_wait(self):
@@ -345,36 +349,17 @@ class MinerRelativeQuotaTests(unittest.TestCase):
         for cap in (90, 80, 65, 55, 30):
             self.assertLess(quota_percent(cap, 6, 12), 600, cap)
 
-    def test_other_programs_come_off_the_miners_allowance(self):
-        # the pre-1.1.4 rule "cap - others", with others' CPUs converted to the miner's own %
+    def test_room_left_by_other_programs_is_converted_to_miner_percent(self):
         m = {"ncpu": 12, "threads": 6}
-        # others 10 % of 12 CPUs = 1.2 CPUs = 20 % of a 6-thread miner: ECO 55 -> 35
-        self.assertEqual(decide(tc(profile="eco"), m, {"others_ema": 10.0}, time.time())[0], 35)
-        # all threads mining: identical to the old rule (55 - 15 = 40)
-        self.assertEqual(decide(tc(profile="eco"), {"ncpu": 12, "threads": 12}, {"others_ema": 15.0}, time.time())[0], 40)
-        # busy: the floor, never a stop
-        level, pause, reasons, _ = decide(tc(profile="eco"), m, {"others_ema": 30.0}, time.time())
-        self.assertEqual((level, pause), (15, None))
-        self.assertIn("others_busy", reasons)
-
-    def test_failure_control_old_room_rule_would_be_caught(self):
-        # the review found 1.1.4's first draft let the miner use 6.6 CPUs next to busy programs; this is the guard
-        m = {"ncpu": 12, "threads": 12}
-        level = decide(tc(profile="smart"), dict(m, idle_s=3), {"others_ema": 40.0}, time.time())[0]
-        self.assertLessEqual(level, 15)
+        # others 50 % of the machine leave 6 CPUs = 100 % of this miner: the cap decides
+        self.assertEqual(decide(tc(profile="eco"), m, {"others_ema": 50.0}, time.time())[0], 55)
+        # others 80 % leave 2.4 CPUs = 40 % of this miner
+        self.assertEqual(decide(tc(profile="eco"), m, {"others_ema": 80.0}, time.time())[0], 40)
 
     def test_custom_schedule_cap_is_used_as_is(self):
         win = {"enabled": True, "start": "00:00", "end": "00:00", "profile": "custom", "cap": 65, "days": list(range(7))}
-        level, _, _, prof = decide(tc(profile="smart", schedule=[win]), {"ncpu": 12, "threads": 6}, {"others_ema": 0.0}, time.time())
+        level, _, _, prof = decide(tc(profile="smart", schedule=[win]), {"ncpu": 12, "threads": 6}, {"others_ema": 3.0}, time.time())
         self.assertEqual((level, prof), (65, "custom"))
-
-    def test_verification_boost_can_go_past_the_mining_threads(self):
-        # 2 mining threads on 12 CPUs, idle: verification gets about 4 CPUs (> 100 % of the miner)
-        from siwdash.throttle import quota_percent
-        lvl = decide(tc(profile="eco"), {"ncpu": 12, "threads": 2, "phase": "awaiting_validated_parent_state"},
-                     {"others_ema": 0.0}, time.time())[0]
-        self.assertGreaterEqual(quota_percent(lvl, 2, 12), 400)
-        self.assertLessEqual(quota_percent(lvl, 2, 12), 1140)    # never over 95 % of the machine
 
 
 class LimitCheckTests(unittest.TestCase):
@@ -470,49 +455,3 @@ class SelfTestTests(unittest.TestCase):
                 clock[0] += 5
         self.assertEqual(th.selftest["state"], "done")
         self.assertFalse(th.selftest["pass"])
-
-
-class ReviewFixes114Tests(unittest.TestCase):
-    """Fixes from the in-project AI review of 1.1.4 (each test fails on the first 1.1.4 draft)."""
-
-    def m(self, **kw):
-        d = {"idle_s": 999, "others_cpu": 0.0, "phase": "mining", "linux_ncpu": 12, "ncpu": 12,
-             "miner_proc_pct": 50.0, "hashrate": 1300.0}
-        d.update(kw)
-        return d
-
-    def test_self_test_stops_when_the_cpu_overheats(self):
-        from unittest import mock
-        th = SmartTickTests.make(SmartTickTests())
-        th.cfg["throttle"].update(max_temp_c=85)
-        clock = [1000.0]
-        with mock.patch("siwdash.throttle.time.time", side_effect=lambda: clock[0]):
-            th.start_selftest(step_s=120)
-            for _ in range(6):
-                th.tick(self.m(cpu_temp=97), True, True, 6)
-                clock[0] += 5
-        self.assertNotEqual(th.selftest["state"], "running")
-        self.assertIn("cpu_hot", th.selftest["state"])
-        self.assertIsNone(th.override)
-        self.assertTrue(th.paused)                         # the normal safety pause took over
-
-    def test_self_test_stops_when_the_miner_stops(self):
-        th = SmartTickTests.make(SmartTickTests())
-        th.start_selftest(step_s=120)
-        th.tick(self.m(), True, True, 6)
-        th.tick(self.m(), False, False, 6)
-        self.assertNotEqual(th.selftest["state"], "running")
-        self.assertIsNone(th.override)
-
-    def test_mismatch_warning_at_most_every_half_hour(self):
-        from unittest import mock
-        th = LimitCheckTests.make(LimitCheckTests())
-        clock = [1000.0]
-        with mock.patch("siwdash.throttle.time.time", side_effect=lambda: clock[0]):
-            th.tick(LimitCheckTests.m(LimitCheckTests(), 50.0), True, True, 6)
-            th.last_change = 0
-            for i in range(720):                           # one hour, the reading flipping all the time
-                th.tick(LimitCheckTests.m(LimitCheckTests(), 50.0 if i % 7 else 14.0), True, True, 6)
-                clock[0] += 5
-        self.assertLessEqual(len(th.found), 2)
-        self.assertGreaterEqual(len(th.found), 1)

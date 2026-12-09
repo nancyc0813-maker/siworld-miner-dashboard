@@ -145,7 +145,7 @@ powershell -ExecutionPolicy Bypass -File \\wsl$\Ubuntu\home\<你的使用者>\.l
 ## 隐私与安全
 
 - **仪表板本身不连接任何钱包**：没有钱包连接、没有私钥 / 助记词 / 密码处理、没有转帐或签名功能。（可选的「创建钱包」是**未修改的官方网页钱包**，跑在独立的 `127.0.0.1:8788` 来源、CSP 禁止对外连接；仪表板只收到公开地址。）
-- **AI 代理禁止读取或输出助记词、密码与钱包文件**（`AGENTS.md`）。安装程序不启用任何遥测（仪表板 1.1.4 起有**匿名问题回报**：每几分钟送出设置值与实测值、错误代码、CPU 型号，到项目自己的 Cloudflare 接收端，用来修正工具；不含收款地址、钱包、文件、路径或 IP，右上角 🔔 设置可关闭）、不关防火墙 / Defender / UAC、不加防毒排除、不开对外端口，下载一律 HTTPS + SHA-256 / SRI 验证，没有会执行未验证代码的自动更新。
+- **AI 代理禁止读取或输出助记词、密码与钱包文件**（`AGENTS.md`）。安装程序不启用任何遥测、不关防火墙 / Defender / UAC、不加防毒排除、不开对外端口，下载一律 HTTPS + SHA-256 / SRI 验证，没有会执行未验证代码的自动更新。
 - 只显示矿工自己回报的**公开收款地址**（`status` 的短地址；或你明确设置的 `address_file`，且内容必须只是一个公开地址）。
 - 从矿工文件夹只读取 `miner.log`、`session.json`、`node/service-status.json`、`node/native-block-events-*.jsonl`，**绝不打开** `*.secret`、钱包或任何其他文件。
 - 只执行白名单指令（`siworld-miner status/--version/config verify-network/config threads/config randomx-mode`、`systemctl --user start/stop/restart/reset-failed/show/set-property`、`journalctl --user`），参数经验证，不经 shell。

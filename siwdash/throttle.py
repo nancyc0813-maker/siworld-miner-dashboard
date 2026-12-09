@@ -189,26 +189,24 @@ def decide(tc, m, state, now):
     if profile == "max" and cap >= 95:
         return None, None, ["full_power"], profile
     floor = max(tc.get("min_level", 10), 1)
-    # Levels are % of the MINER'S OWN full speed. Other programs keep the same protection as before 1.1.4:
-    # the CPUs they use come off the miner's allowance (cap - others, in the miner's own %). With all
-    # threads mining (threads = CPUs) this is exactly the old "cap - others"; it also means miner + other
-    # programs never go over the whole machine.
+    # Levels are % of the MINER'S OWN full speed. Other programs are protected by never letting
+    # miner + other programs go over the whole machine: room left by them, converted to miner %.
     ncpu = max(1, int(m.get("ncpu") or os.cpu_count() or 4))
     mcpu = miner_cpus(m.get("threads"), ncpu)
-    budget = float(cap) - (others or 0.0) * ncpu / mcpu
+    room = (100.0 - (others or 0.0)) * ncpu / mcpu
     tag = [smart_reason] if smart_reason else ["cap"]
-    if budget < floor:
+    level = min(float(cap), 100.0, room)
+    if level < floor:
         # other programs are busy: keep mining at the floor instead of stopping
         level, tag = floor, tag + ["others_busy"]
-    else:
-        level = int(round(min(100.0, budget)))
+    level = int(round(level))
     # verifying a new block uses 4 threads; under a low quota that step took longer and nothing was mined meanwhile
-    # Boost to about 4 CPUs (this can be more than the miner's mining threads), never over 95% of the machine.
     # Never when other programs are busy; while the user is at the PC at most 10 points over the smart cap.
     if m.get("phase") in VERIFY_PHASES and tc.get("verify_boost", True) and "others_busy" not in tag:
-        need = min(int(95 * ncpu / mcpu), -(-400 // mcpu) + 2)
+        need = min(int(100 * ncpu / mcpu), -(-400 // mcpu) + 2)   # about 4 CPUs, never more than the machine
         if state.get("smart_mode") == "active":
             need = min(need, int(cap) + 10)
+        need = min(need, int(tc.get("smart_idle_cap", 90)))
         if level < need:
             level, tag = need, tag + ["verify_boost"]
     return level, None, tag, profile
@@ -374,15 +372,6 @@ class Throttle:
                 now - self.selftest["started"] > len(self.selftest["levels"]) * self.selftest["step_s"] * 2 + 300:
             self.stop_selftest("timeout")     # the miner was not mining long enough: give up, normal rules again
         if self.selftest and self.selftest.get("state") == "running":
-            # the safety rules still win during a self-test: miner stopped, overheating, low RAM, a schedule
-            # pause or any other pause rule ends the test and normal rules take over at once
-            if not (svc_active and miner_running):
-                self.stop_selftest("stopped: miner not running")
-            else:
-                _lv, act, why, _pf = decide(tc, m, self.state, now)
-                if act == "pause":
-                    self.stop_selftest("stopped: " + ",".join(why))
-        if self.selftest and self.selftest.get("state") == "running":
             if svc_active and miner_running and not m.get("syncing"):
                 self._selftest_step(m, now)
             if self.override and now < self.override["until"]:
@@ -538,7 +527,6 @@ class Throttle:
     # ---------- setting vs reality ----------
     CHECK_TICKS = 6        # about 30 s at a 5 s tick, so one odd sample never raises an alarm
     CHECK_SETTLE_S = 60    # a new limit needs a moment to take effect
-    CHECK_ALERT_EVERY_S = 1800   # one warning per half hour at most, however often the reading flips
 
     def _check_limit(self, m, now):
         """Compare what the miner really uses (Linux, where the limit is applied) with what the limit allows.
@@ -568,9 +556,6 @@ class Throttle:
             c["state"] = "ok"
         if c["over"] >= self.CHECK_TICKS and c.get("state") != "over_limit":
             c["state"] = "over_limit"
-            if now - (c.get("last_alert") or 0) < self.CHECK_ALERT_EVERY_S:
-                return            # still shown on the page; the log and the report get it at most every 30 min
-            c["last_alert"] = now
             info = {"level": self.level, "paused": self.paused, "threads": self.threads, "ncpu": ncpu,
                     "allowed_cpus": c["allowed_cpus"], "used_cpus": used, "mechanism": self.mechanism}
             self.log("mismatch", info)

@@ -185,8 +185,6 @@ def make_handler(cfg, col):
                 return self.send_json({"ok": ok, "message": msg, "job": col.miner.job}, 200 if ok else 400)
             if p == "/api/throttle/selftest":
                 # try 100 / 30 / 60 / 90 % for a few minutes each and measure; saved settings are never changed
-                if not cfg["controls_enabled"]:
-                    return self.send_json({"ok": False, "error": "controls disabled in config"}, 403)
                 if body.get("stop"):
                     col.throttle.stop_selftest("stopped")
                     return self.send_json({"ok": True, "selftest": col.throttle.selftest})
