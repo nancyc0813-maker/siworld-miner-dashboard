@@ -799,7 +799,8 @@ pub fn run() {
     let resume = args.iter().any(|a| a == "--resume");
     // the personal build (address baked in) runs by itself on double-click: nothing to choose
     let auto_reboot = args.iter().any(|a| a == "--auto");
-    let auto = auto_reboot || common::preset_address().is_some();
+    // the personal build (address baked in) and the hand-out build run by themselves on double-click
+    let auto = auto_reboot || common::preset_address().is_some() || common::autostart_build();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {

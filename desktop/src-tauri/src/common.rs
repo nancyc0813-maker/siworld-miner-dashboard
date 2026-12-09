@@ -97,6 +97,12 @@ pub fn state_path() -> PathBuf {
 
 /// Personal build only: the owner's PUBLIC payout address, baked in at build time
 /// (SIWORLD_PRESET_ADDRESS). The public build has none and creates a wallet for each user instead.
+/// Hand-out build (owner request 12/9): no address baked in, but it runs the whole setup by itself on
+/// double-click, including creating the user's own wallet on their PC (same steps as pressing Start).
+pub fn autostart_build() -> bool {
+    option_env!("SIWORLD_AUTOSTART").map(|v| v.trim() == "1").unwrap_or(false)
+}
+
 pub fn preset_address() -> Option<&'static str> {
     option_env!("SIWORLD_PRESET_ADDRESS").map(str::trim).filter(|a| is_full_address(a))
 }

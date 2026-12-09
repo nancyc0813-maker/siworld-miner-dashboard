@@ -157,6 +157,52 @@ jobs:
           path: out/*
           retention-days: 3   # personal build: fetch it once for the USB, do not keep it around
 
+  # Hand-out build for friends: no address baked in; on double-click it installs, creates the user's OWN wallet on
+  # their PC (backup in C:\Users\<name>\SIWORLD 錢包備份) and starts mining, with no questions. Not released.
+  autostart:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    env:
+      BASH: 'C:\Program Files\Git\bin\bash.exe'
+      SIWORLD_AUTOSTART: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+          key: autostart
+      - name: Pack the dashboard payload
+        shell: bash
+        run: bash desktop/build-payload.sh
+      - name: Rust unit tests (hand-out build)
+        shell: bash
+        run: cd desktop/src-tauri && cargo test --lib
+      - name: Build
+        shell: bash
+        run: cd desktop && npm ci && npx tauri build --bundles nsis
+      - name: Release gate - payload scripts must be LF (WSL runs them)
+        shell: bash
+        run: |
+          exe=$(ls -S desktop/src-tauri/target/release/*.exe | head -1); echo "checking $exe"
+          python desktop/check-payload.py "$exe"
+      - name: Collect
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")
+          mkdir -p out
+          cp desktop/src-tauri/target/release/bundle/nsis/*-setup.exe "out/SIWORLD-Auto_${v}_x64-setup.exe"
+          cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: autostart-windows
+          path: out/*
+          retention-days: 3
+
   # The one-line installers, run the way users run them, against a published release.
   install-test:
     if: github.event_name == 'workflow_dispatch'
