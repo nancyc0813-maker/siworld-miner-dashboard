@@ -48,11 +48,12 @@ while ($true) {
   $s = (Get-Counter $paths -SampleInterval 1).CounterSamples
   $vm = 0
   foreach ($x in $s) {
-    if ($x.Path -like '*processor(_total)*') { $o.cpu_total = $x.CookedValue }
+    # the hypervisor paths also contain "processor(_total)": match them first
+    if ($x.Path -like '*hypervisor logical processor(_total)*') { $o.hv_total = $x.CookedValue }
+    elseif ($x.Path -like '*hypervisor root virtual processor(_total)*') { $o.hv_root = $x.CookedValue }
+    elseif ($x.Path -like '*\processor(_total)*') { $o.cpu_total = $x.CookedValue }
     elseif ($x.Path -like '*available mbytes*') { $o.mem_avail_mb = $x.CookedValue }
     elseif ($x.Path -like '*process(vmmem*') { $vm += $x.CookedValue }
-    elseif ($x.Path -like '*hypervisor logical processor(_total)*') { $o.hv_total = $x.CookedValue }
-    elseif ($x.Path -like '*hypervisor root virtual processor(_total)*') { $o.hv_root = $x.CookedValue }
   }
   $o.vm_cpu = $vm / [math]::Max(1, $ncpu)
   # Same method as Task Manager: add up the processes on EACH engine, then take the busiest engine.
