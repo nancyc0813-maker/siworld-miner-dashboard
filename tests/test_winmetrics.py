@@ -40,3 +40,21 @@ class HyperVTests(unittest.TestCase):
     def test_bad_value_is_ignored(self):
         out = mm({"ncpu": 12, "cpu_total": 27.4, "vm_cpu": 24.2, "hv_total": 900}).snapshot(LINUX)
         self.assertEqual(out["cpu_src"], "windows")
+
+
+class SamplerScriptTests(unittest.TestCase):
+    def test_hypervisor_paths_are_matched_before_the_generic_processor_path(self):
+        # the first 1.1.4 build matched the hypervisor counter with '*processor(_total)*' and lost it
+        from siwdash.winmetrics import PS_LOOP
+        self.assertLess(PS_LOOP.index("hypervisor logical processor(_total)"), PS_LOOP.index("'*\\processor(_total)*'"))
+
+    def test_language_neutral_wmi_class_is_tried_first(self):
+        from siwdash.winmetrics import PS_LOOP
+        self.assertLess(PS_LOOP.index("Win32_PerfFormattedData_HvStats_HyperVHypervisorLogicalProcessor"),
+                        PS_LOOP.index("Get-Counter $hv"))
+
+    def test_miner_stopped_still_shows_the_real_total(self):
+        out = mm({"ncpu": 12, "cpu_total": 3.0, "vm_cpu": 0.5, "hv_total": 6.0}).snapshot({"proc": {}, "cores": [0] * 12, "mem": {}})
+        self.assertEqual(out["cpu_src"], "hyperv")
+        self.assertAlmostEqual(out["cpu_total"], 6.0)
+        self.assertAlmostEqual(out["miner_cpu"], 0.0)

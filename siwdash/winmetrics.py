@@ -28,8 +28,11 @@ $paths = @('\Processor(_Total)\% Processor Time', '\Memory\Available MBytes', '\
 # With WSL2 the PC runs under Hyper-V: Windows' own "\Processor" counters only see the Windows side and miss
 # most of what the Linux VM (the miner) uses. Microsoft's guidance is to measure the real CPU with the
 # hypervisor's Logical Processor counters; they are readable without admin rights. Used when present.
-$hv = @('\Hyper-V Hypervisor Logical Processor(_Total)\% Total Run Time', '\Hyper-V Hypervisor Root Virtual Processor(_Total)\% Total Run Time')
-try { $null = Get-Counter $hv -MaxSamples 1 -ErrorAction Stop; $paths += $hv } catch {}
+# Read through WMI first: its class name is the same on every Windows language (counter paths are translated).
+$hvClass = 'Win32_PerfFormattedData_HvStats_HyperVHypervisorLogicalProcessor'
+$hvCim = $false
+try { $null = Get-CimInstance -ClassName $hvClass -Filter "Name='_Total'" -ErrorAction Stop; $hvCim = $true } catch {}
+if (-not $hvCim) { $hv = '\Hyper-V Hypervisor Logical Processor(_Total)\% Total Run Time'; try { $null = Get-Counter $hv -MaxSamples 1 -ErrorAction Stop; $paths += $hv } catch {} }
 $lhm = $null
 foreach ($ns in 'root/LibreHardwareMonitor','root/OpenHardwareMonitor') { if (Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue | Select-Object -First 1) { $lhm = $ns; break } }
 $acpi = [bool](Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -First 1)
@@ -50,12 +53,12 @@ while ($true) {
   foreach ($x in $s) {
     # the hypervisor paths also contain "processor(_total)": match them first
     if ($x.Path -like '*hypervisor logical processor(_total)*') { $o.hv_total = $x.CookedValue }
-    elseif ($x.Path -like '*hypervisor root virtual processor(_total)*') { $o.hv_root = $x.CookedValue }
     elseif ($x.Path -like '*\processor(_total)*') { $o.cpu_total = $x.CookedValue }
     elseif ($x.Path -like '*available mbytes*') { $o.mem_avail_mb = $x.CookedValue }
     elseif ($x.Path -like '*process(vmmem*') { $vm += $x.CookedValue }
   }
   $o.vm_cpu = $vm / [math]::Max(1, $ncpu)
+  if ($hvCim) { try { $o.hv_total = [double](Get-CimInstance -ClassName $hvClass -Filter "Name='_Total'" -ErrorAction Stop).PercentTotalRunTime } catch {} }
   # Same method as Task Manager: add up the processes on EACH engine, then take the busiest engine.
   # (Summing every instance of every engine/adapter over-counts: two 3D engines or iGPU+dGPU gave >100%.)
   $g = $null; try { $g = (Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage' -ErrorAction Stop).CounterSamples } catch {}
@@ -198,13 +201,13 @@ class MachineMetrics:
             out["miner_cpu"] = w.get("vm_cpu")
             out["cpu_src"] = "windows"
             hv = w.get("hv_total")
-            if isinstance(hv, (int, float)) and 0 <= hv <= 105 and proc.get("cpu_pct") is not None:
+            if isinstance(hv, (int, float)) and 0 <= hv <= 105:
                 # 1.1.4: real whole-PC CPU from the hypervisor (what Microsoft says to use under Hyper-V/WSL2);
                 # the miner's share measured inside Linux, where its limit is applied. Both are % of the PC.
                 lin = len((linux_system or {}).get("cores") or []) or os.cpu_count() or 1
                 win = w.get("ncpu") or lin           # WSL may be given fewer CPUs than Windows has
                 out["cpu_total"] = min(100.0, float(hv))
-                out["miner_cpu"] = min(out["cpu_total"], float(proc.get("cpu_pct")) * lin / max(1, win))
+                out["miner_cpu"] = min(out["cpu_total"], float(proc.get("cpu_pct") or 0.0) * lin / max(1, win))
                 out["cpu_src"] = "hyperv"
                 # other programs = Windows' own busy time minus the Linux VM (as before 1.1.4, so the yield rule
                 # behaves the same); the rest of the whole-PC figure is the VM's own overhead, shown on its own

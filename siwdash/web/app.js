@@ -560,7 +560,7 @@
       (th.resume_in_s != null ? `<span class="chip warn">${esc(t('th_resume_in', { n: th.resume_in_s }))}</span>` : '') +
       (th.reasons || []).map(r => `<span class="chip ${RS_BAD.has(r) ? 'bad' : RS_GOOD.has(r) ? 'good' : 'warn'}">${esc(tf('rs_' + r, r))}</span>`).join('');
     $$('#thProfile button').forEach(b => b.classList.toggle('on', b.dataset.p === th.configured_profile));
-    const src = m.source === 'windows' ? t('src_windows') : m.source === 'demo' ? t('src_demo') : t('src_linux');
+    const src = m.cpu_src === 'hyperv' ? t('src_hyperv') : m.source === 'windows' ? t('src_windows') : m.source === 'demo' ? t('src_demo') : t('src_linux');
     $('#thMeta').textContent = `${src} · ${t('mech')}: ${th.mechanism}${th.profile && th.profile !== th.configured_profile ? ' · ' + t('schedule') + ': ' + tf('p_' + th.profile, th.profile.toUpperCase()) : ''}${th.last_change ? ' · ' + t('last_change') + ' ' + fmtTime(th.last_change) : ''}${th.last_error ? ' · ⚠ ' + th.last_error : ''}${m.windows_error ? ' · ⚠ ' + m.windows_error : ''}`;
     const cfg = (S.cfg && S.cfg.throttle) || {};
     const pct = v => v == null ? NA() : Math.round(v) + '%';
