@@ -37,10 +37,9 @@ export default {
       if (prev && now - prev.ts < (bad ? 30 : interval / 2)) return json({ interval, ignored: true });
       if (!prev) {
         const day = new Date(now * 1000).toISOString().slice(0, 10);
-        const cur = await env.DB.prepare("SELECT n FROM meta WHERE day = ?").bind(day).first();
-        if (cur && cur.n >= newPerDay) return json({ interval, ignored: true, error: "busy" }, 429);   // no write
-        await env.DB.prepare(
-          "INSERT INTO meta (day, n) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET n = n + 1").bind(day).run();
+        const row = await env.DB.prepare(
+          "INSERT INTO meta (day, n) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET n = n + 1 RETURNING n").bind(day).first();
+        if (row && row.n > newPerDay) return json({ interval, ignored: true, error: "busy" }, 429);
       }
       const hist = bad || !prev || now - (prev.hist_ts || 0) >= 3600;
       const dash = String(b.dash || "").slice(0, 16), cpu = String(b.cpu || "").slice(0, 80);
