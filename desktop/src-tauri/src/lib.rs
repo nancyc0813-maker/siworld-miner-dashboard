@@ -4,6 +4,14 @@ mod pool;
 
 /// Setup or repair is running: the periodic self-check must not touch WSL meanwhile.
 static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Releases BUSY when dropped (also when the code holding it panics).
+#[cfg_attr(not(windows), allow(dead_code))]
+struct BusyRelease;
+impl Drop for BusyRelease {
+    fn drop(&mut self) {
+        BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 mod wallet;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -371,17 +379,18 @@ struct DoneMsg {
 
 #[tauri::command]
 fn start_setup(app: AppHandle, rt: tauri::State<Runtime>) -> Result<(), String> {
-    if BUSY.load(std::sync::atomic::Ordering::SeqCst) {
+    // claim BUSY atomically: the dashboard sync and the automatic update use the same flag
+    if BUSY.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_err() {
         return Err("正在更新儀表板，約 1 分鐘，請稍後再按。".into());
     }
     {
         let mut b = rt.busy.lock().unwrap();
         if *b {
+            BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
             return Err("安裝正在進行中".into());
         }
         *b = true;
     }
-    BUSY.store(true, std::sync::atomic::Ordering::SeqCst);
     let app2 = app.clone();
     std::thread::spawn(move || {
         let p = Progress { app: app2.clone() };
@@ -586,16 +595,47 @@ fn installer_fits(name: &str) -> bool {
     name.contains("Nancy") || (st.installed && common::is_full_address(&st.address))
 }
 
-/// The release everyone should run: the newest published (non-draft) release, test releases included
-/// (/releases/latest skips pre-releases). Same choice as install.ps1 / install-mac.sh. An installed app
+/// The release everyone should run, read like 罗宾猫雷达 does: from the release files themselves
+/// (github.com/.../releases/latest/download/SHA256SUMS), not from the GitHub API, which allows only 60 requests
+/// an hour per internet address (an office with several PCs would be refused). The result has the shape of an API
+/// release (tag_name, assets with browser_download_url) so the rest of the update code is unchanged. Falls back to
+/// the API (newest published release, test releases included) only if the files cannot be read. An installed app
 /// updates whenever its version differs from this one, whatever the numbers (owner decision).
 fn latest_release() -> Result<serde_json::Value, String> {
-    let b = common::get_bytes(&format!("https://api.github.com/repos/{REPO}/releases?per_page=15"), 2)?;
-    let v: serde_json::Value = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
-    v.as_array()
-        .and_then(|a| a.iter().find(|r| !r["draft"].as_bool().unwrap_or(false) && r["tag_name"].as_str().unwrap_or("").starts_with('v')))
-        .cloned()
-        .ok_or_else(|| "no desktop release".to_string())
+    let base = format!("https://github.com/{REPO}/releases/latest/download/");
+    match common::get_text(&format!("{base}SHA256SUMS"), 1).ok().and_then(|sums| release_from_sums(&sums, REPO)) {
+        Some(r) => Ok(r),
+        None => {
+            let b = common::get_bytes(&format!("https://api.github.com/repos/{REPO}/releases?per_page=15"), 1)?;
+            let v: serde_json::Value = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
+            v.as_array()
+                .and_then(|a| a.iter().find(|r| !r["draft"].as_bool().unwrap_or(false) && r["tag_name"].as_str().unwrap_or("").starts_with('v')))
+                .cloned()
+                .ok_or_else(|| "no desktop release".to_string())
+        }
+    }
+}
+
+/// Builds a release description from a SHA256SUMS file ("<sha>  <name>" lines). The version comes from the
+/// installer names (SIWORLD-Miner_<version>_x64-setup.exe / _aarch64.dmg); None if no installer is listed.
+fn release_from_sums(sums: &str, repo: &str) -> Option<serde_json::Value> {
+    let names: Vec<String> = sums
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1).map(|n| n.trim_start_matches('*').to_string()))
+        .filter(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
+        .collect();
+    let ver = names.iter().find_map(|n| {
+        let rest = n.strip_prefix("SIWORLD-Miner_")?;
+        let v = rest.split('_').next()?;
+        (!v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.')).then(|| v.to_string())
+    })?;
+    let tag = format!("v{ver}");
+    let mut assets: Vec<serde_json::Value> = names
+        .iter()
+        .map(|n| serde_json::json!({"name": n, "browser_download_url": format!("https://github.com/{repo}/releases/download/{tag}/{n}")}))
+        .collect();
+    assets.push(serde_json::json!({"name": "SHA256SUMS", "browser_download_url": format!("https://github.com/{repo}/releases/download/{tag}/SHA256SUMS")}));
+    Some(serde_json::json!({"tag_name": tag, "draft": false, "body": "", "html_url": format!("https://github.com/{repo}/releases/tag/{tag}"), "assets": assets}))
 }
 
 /// How often an installed PC looks for a newly published release (owner decision: updates reach users promptly).
@@ -855,8 +895,11 @@ pub fn run() {
                     // version differs from it (SHA-256 checked; mining keeps running)
                     let ha = app.handle().clone();
                     std::thread::spawn(move || loop {
-                        std::thread::sleep(std::time::Duration::from_secs(180));
-                        if !BUSY.load(std::sync::atomic::Ordering::SeqCst) {
+                        std::thread::sleep(std::time::Duration::from_secs(180 + jitter_s()));
+                        // hold BUSY from the check until the installer takes over (or the update fails), so the
+                        // dashboard sync never starts an install that the app's exit would cut off
+                        if BUSY.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_ok() {
+                            let _release = BusyRelease;
                             let u = tauri::async_runtime::block_on(check_update());
                             if u.available {
                                 common::log(&format!("auto update: {} -> {}", env!("CARGO_PKG_VERSION"), u.latest));
@@ -865,34 +908,38 @@ pub fn run() {
                                 }
                             }
                         }
-                        std::thread::sleep(std::time::Duration::from_secs(UPDATE_CHECK_S - 180 + jitter_s()));
+                        std::thread::sleep(std::time::Duration::from_secs(UPDATE_CHECK_S - 180));
                     });
                     // The dashboard inside WSL is forced to this app's version: checked at start and every 10
                     // minutes, whatever happened before (a failed refresh, an older app, a manual change). A mismatch
                     // reinstalls it from the payload in this app; a failure is retried by itself.
                     let hr = app.handle().clone();
                     std::thread::spawn(move || {
+                        // give WSL and its systemd a minute after sign-in before the first check
+                        std::thread::sleep(std::time::Duration::from_secs(60));
                         let mut failures: u32 = 0;
+                        let mut last_ok: Option<std::time::Instant> = None;
                         loop {
                             let mut wait = DASHBOARD_SYNC_S;
-                            // never at the same time as an app update or setup
-                            if BUSY.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_ok() {
-                                struct Release;
-                                impl Drop for Release {
-                                    fn drop(&mut self) {
-                                        BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
-                                    }
-                                }
-                                let release = Release;
-                                let st = common::load_state();
-                                let have = win::dashboard_version(&st.distro, &st.user);
-                                if dashboard_needs_refresh(have.as_deref(), &st.version, env!("CARGO_PKG_VERSION")) {
+                            let st = common::load_state();
+                            // read the version without holding BUSY (wsl can take a while)
+                            let have = win::dashboard_version(&st.distro, &st.user);
+                            let recently_ok = last_ok.map(|t| t.elapsed().as_secs() < 24 * 3600).unwrap_or(false);
+                            if dashboard_needs_refresh(have.as_deref(), &st.version, env!("CARGO_PKG_VERSION")) {
+                                if recently_ok {
+                                    // refreshed fine but the version still differs (a packaging mistake): do not
+                                    // reinstall every 10 minutes; try again a day later
+                                    common::log(&format!("dashboard still {} after a successful update to {}: not retrying for 24 h", have.as_deref().unwrap_or("unknown"), env!("CARGO_PKG_VERSION")));
+                                } else if BUSY.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_ok() {
+                                    let release = BusyRelease;
                                     common::log(&format!("dashboard {} -> {}: updating", have.as_deref().unwrap_or("unknown"), env!("CARGO_PKG_VERSION")));
                                     let r = std::panic::catch_unwind(|| win::refresh_dashboard(&st))
                                         .unwrap_or_else(|_| Err("refresh panicked".into()));
+                                    drop(release);
                                     match r {
                                         Ok(()) => {
                                             failures = 0;
+                                            last_ok = Some(std::time::Instant::now());
                                             let mut s = common::load_state();
                                             s.version = env!("CARGO_PKG_VERSION").into();
                                             common::save_state(&s);
@@ -909,10 +956,9 @@ pub fn run() {
                                             common::log(&format!("dashboard update failed (retrying in {wait} s): {e}"));
                                         }
                                     }
+                                } else {
+                                    wait = 30; // an update or setup holds BUSY: look again shortly
                                 }
-                                drop(release);
-                            } else {
-                                wait = 30;
                             }
                             std::thread::sleep(std::time::Duration::from_secs(wait));
                         }
@@ -949,6 +995,19 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn release_is_read_from_the_checksum_file() {
+        let sums = "6add  SIWORLD-Miner_1.1.4_aarch64.dmg\n0965 *SIWORLD-Miner_1.1.4_x64-setup.exe\n";
+        let r = super::release_from_sums(sums, "o/r").unwrap();
+        assert_eq!(r["tag_name"], "v1.1.4");
+        let a = r["assets"].as_array().unwrap();
+        assert!(a.iter().any(|x| x["name"] == "SIWORLD-Miner_1.1.4_x64-setup.exe"
+            && x["browser_download_url"] == "https://github.com/o/r/releases/download/v1.1.4/SIWORLD-Miner_1.1.4_x64-setup.exe"));
+        assert!(a.iter().any(|x| x["name"] == "SHA256SUMS"));
+        assert!(super::release_from_sums("garbage", "o/r").is_none());
+        assert!(super::release_from_sums("ab  ../evil_1.0_x64-setup.exe", "o/r").is_none());
+    }
+
     #[test]
     fn dashboard_is_forced_to_the_app_version() {
         assert!(!super::dashboard_needs_refresh(Some("1.1.3"), "1.1.1", "1.1.3"));

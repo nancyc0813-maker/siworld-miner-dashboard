@@ -300,6 +300,16 @@
 
   <!-- ===== Logs ===== -->
   <section id="logs" class="grid one" data-page="logs">
+    <article class="card" id="updCard">
+      <header><h2 data-i18n="upd_log">更新日誌</h2><button class="btn small" id="updNotes" data-i18n="wn_history">更新紀錄</button></header>
+      <div class="kv3" id="updVers">
+        <div><span data-i18n="upd_app">桌面程式</span><b class="mono" id="updApp">—</b></div>
+        <div><span data-i18n="upd_dash">面板</span><b class="mono" id="updDash">—</b></div>
+        <div><span data-i18n="upd_miner">官方礦工</span><b class="mono" id="updMiner">—</b></div>
+      </div>
+      <ol class="upd-list" id="updList"></ol>
+      <small class="hint" id="updHint"></small>
+    </article>
     <article class="card">
       <header><h2 data-i18n="logs">即時日誌</h2>
         <div class="log-tools">

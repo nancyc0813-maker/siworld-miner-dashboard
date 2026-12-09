@@ -12,7 +12,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .alerts import windows_toast, telegram
-from . import __version__, whatsnew
+from . import __version__, updatelog, whatsnew
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 CSRF = secrets.token_urlsafe(32)
@@ -110,6 +110,10 @@ def make_handler(cfg, col):
                 return self.send_json(col.store.history(rng, min(max(_qint(q, "points", 360), 10), 2000)))
             if p == "/api/events":
                 return self.send_json(col.store.events(min(max(_qint(q, "limit", 300), 1), 2000)))
+            if p == "/api/updates":
+                st_ = getattr(col, "static", None) or {}
+                return self.send_json(updatelog.view(col.store, getattr(getattr(col, "updater", None), "state", None),
+                                                     miner_version_line=(st_.get("version") or {}).get("version")))
             if p == "/api/snapshot":
                 return self.send_json(col.snapshot)
             if p == "/healthz":

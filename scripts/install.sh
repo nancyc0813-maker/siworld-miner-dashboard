@@ -133,7 +133,8 @@ if [ "${SIWDASH_NO_MINER:-0}" != "1" ]; then
   say "looking up the official miner on $SITE/mining.html"
   PAGE="$(curl_get --max-time 30 "$SITE/mining.html" || true)
 $(curl_get --max-time 30 "$SITE/sivault.html" || true)"
-  if ! printf '%s' "$PAGE" | grep -q 'siworld'; then
+  case "$PAGE" in *siworld*) PAGE_OK=1 ;; *) PAGE_OK=0 ;; esac   # no pipe: a large page cannot SIGPIPE a grep -q
+  if [ "$PAGE_OK" != 1 ]; then
     # A dashboard update must not depend on siworld.io being reachable at that moment: keep the miner that is
     # already installed (the dashboard's automatic miner update tries again later). A first install, or a
     # miner-only update, still stops here.
@@ -145,9 +146,17 @@ $(curl_get --max-time 30 "$SITE/sivault.html" || true)"
     fi
   fi
 fi
-if [ "${SIWDASH_NO_MINER:-0}" = "1" ]; then
-  say "skipping miner download (SIWDASH_NO_MINER=1 or $SITE unreachable)"
-else
+# Failures of the network or of the official page skip the miner step when a miner is already installed and
+# this is not a miner-only update: the dashboard update goes on with the installed miner, and the dashboard's
+# automatic miner update tries again later. Integrity failures (any SHA-256 mismatch) always stop the installer.
+miner_soft_fail() {
+  if [ -x "$MINER" ] && [ "${SIWDASH_MINER_ONLY:-0}" != 1 ]; then
+    warn "$1 Keeping the installed miner ($MINER) and continuing."
+  else
+    die "$1"
+  fi
+}
+miner_step() {
   # 0.1.1+: two x86-64 builds. x86-64-v3 (AVX2) when this CPU supports it (the official check: ld.so --help),
   # otherwise the baseline build. Older pages had one archive per arch without a suffix.
   LINKS="$(printf '%s' "$PAGE" | grep -oE "downloads/(linux-miner-[0-9][A-Za-z0-9._-]*/)?siworld-miner-[0-9][A-Za-z0-9._-]*-linux-${ARCH}(_[a-z0-9]+)?\.tar\.gz" | sort -u || true)"
@@ -158,15 +167,15 @@ else
   [ -n "$REL" ] || REL="$(printf '%s\n' "$LINKS" | grep -E "_baseline\.tar\.gz$" | sort -V | tail -1 || true)"
   [ -n "$REL" ] || REL="$(printf '%s\n' "$LINKS" | grep -E -- "-linux-${ARCH}\.tar\.gz$" | sort -V | tail -1 || true)"
   REL="${REL#/}"
-  [ -n "$REL" ] || die "could not find a Linux $ARCH miner archive on the official page (miner links found: $(printf '%s' "$PAGE" | grep -oE 'downloads/siworld-miner[^"'"'"' ]*' | sort -u | tr '\n' ' '))"
+  [ -n "$REL" ] || { miner_soft_fail "could not find a Linux $ARCH miner archive on the official page (miner links found: $(printf '%s' "$PAGE" | grep -oE 'downloads/siworld-miner[^"'"'"' ]*' | sort -u | tr '\n' ' '))"; return 0; }
   URL="$SITE/$REL"; NAME="$(basename "$REL")"
   say "official archive: $NAME (CPU build: $VARIANT)"
   if [ "$CHECK" = "1" ]; then
     say "(check mode) would download $URL and $URL.sha256, verify, install to $MINER"
   else
     TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-    curl_get --max-time 600 -o "$TMP/$NAME" "$URL" || die "download failed: $URL (network or TLS). Re-run this installer; nothing unverified was installed."
-    curl_get --max-time 60 -o "$TMP/$NAME.sha256" "$URL.sha256" || die "cannot fetch the published SHA-256 checksum from $URL.sha256 (network or TLS). Re-run this installer."
+    curl_get --max-time 600 -o "$TMP/$NAME" "$URL" || { miner_soft_fail "download failed: $URL (network or TLS). Re-run this installer; nothing unverified was installed."; return 0; }
+    curl_get --max-time 60 -o "$TMP/$NAME.sha256" "$URL.sha256" || { miner_soft_fail "cannot fetch the published SHA-256 checksum from $URL.sha256 (network or TLS). Re-run this installer."; return 0; }
     WANT="$(awk '{print tolower($1)}' "$TMP/$NAME.sha256" | head -1)"
     GOT="$(sha256sum "$TMP/$NAME" | awk '{print $1}')"
     if [ -n "${SIWDASH_MINER_SHA256:-}" ] && [ "$(printf '%s' "$SIWDASH_MINER_SHA256" | tr 'A-F' 'a-f')" != "$GOT" ]; then die "archive hash does not match the SHA-256 you pinned in SIWDASH_MINER_SHA256 (got $GOT). Refusing to install."; fi
@@ -235,6 +244,11 @@ else
       fi
     fi
   fi
+}
+if [ "${SIWDASH_NO_MINER:-0}" = "1" ]; then
+  say "skipping miner download (SIWDASH_NO_MINER=1 or $SITE unreachable)"
+else
+  miner_step
 fi
 # automatic miner update from the dashboard: the dashboard itself is not reinstalled or restarted
 if [ "${SIWDASH_MINER_ONLY:-0}" = 1 ]; then say "miner-only update finished"; exit 0; fi

@@ -423,6 +423,12 @@ class Collector:
             self.store.add_event("dashboard", "info", {"text": "dashboard started for the first time"})
         else:
             self.store.add_event("dashboard", "info", {"text": "dashboard started"})
+        from . import __version__ as _dv
+        _prev = self.store.kv_get("dash_version")
+        if _prev != _dv:
+            if _prev:   # a fresh install is not an update
+                self.store.add_event("dashboard_update", "success", {"from": _prev, "to": _dv})
+            self.store.kv_set("dash_version", _dv)
         n = 0
         while not self.stop_evt.is_set():
             t0 = time.time()

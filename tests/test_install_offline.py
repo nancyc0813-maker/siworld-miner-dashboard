@@ -36,7 +36,54 @@ def run(with_miner, extra=None):
         shutil.rmtree(home, ignore_errors=True)
 
 
+class _Page:
+    """A local HTTPS server (self-signed, trusted only through CURL_CA_BUNDLE) serving a stand-in official page."""
+
+    def __init__(self, html):
+        import http.server, ssl, threading
+        self.dir = tempfile.mkdtemp()
+        os.chmod(self.dir, 0o755)
+        cert, key = os.path.join(self.dir, "c.pem"), os.path.join(self.dir, "k.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
+                        "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
+                       check=True, capture_output=True)
+        os.chmod(cert, 0o644)
+        body = html.encode()
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(cert, key)
+        self.srv.socket = ctx.wrap_socket(self.srv.socket, server_side=True)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.env = {"SIWDASH_SITE": "https://127.0.0.1:%d" % self.srv.server_address[1], "CURL_CA_BUNDLE": cert}
+
+    def close(self):
+        self.srv.shutdown(); shutil.rmtree(self.dir, ignore_errors=True)
+
+
 class OfflineInstallTests(unittest.TestCase):
+    def test_page_without_miner_links_keeps_installed_miner(self):
+        if not shutil.which("openssl"):
+            self.skipTest("openssl not available")
+        page = _Page("<html>siworld maintenance</html>")
+        try:
+            code, out = run(with_miner=True, extra=page.env)
+            self.assertEqual(code, 0, out)
+            self.assertIn("could not find a Linux", out)
+            self.assertIn("Keeping the installed miner", out)
+            self.assertIn("would install the dashboard", out)
+            code, out = run(with_miner=False, extra=page.env)
+            self.assertNotEqual(code, 0, out)
+        finally:
+            page.close()
+
     def test_update_keeps_installed_miner_and_continues(self):
         code, out = run(with_miner=True)
         self.assertEqual(code, 0, out)

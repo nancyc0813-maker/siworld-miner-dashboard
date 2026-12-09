@@ -499,6 +499,7 @@
     moveInd();
     if (save) { try { localStorage.setItem('siwdash.page', p); } catch (e) { /* storage may be unavailable */ } }
     if (location.hash !== '#/' + p) history.replaceState(null, '', '#/' + p);
+    if (p === 'logs') loadUpdates();
     scrollTo(0, 0);
   }
   $$('#nav [data-page]').forEach(b => b.addEventListener('click', () => showPage(b.dataset.page)));
@@ -639,6 +640,18 @@
   $('#whatsnew').addEventListener('click', e => { if (e.target.id === 'whatsnew') closeWn(); });
   $('#wnHistory').onclick = e => { e.preventDefault(); openWn(S.wnHistory, true); };
 
+  // Update log (Logs page): versions running here and every update attempt with its result
+  async function loadUpdates() {
+    let u; try { u = await (await fetch('/api/updates', { cache: 'no-store' })).json(); } catch (e) { return; }
+    // plain text (setText animates numbers digit by digit, which garbles version strings)
+    $('#updApp').textContent = u.app ? 'v' + u.app : NA(); $('#updDash').textContent = 'v' + u.dashboard; $('#updMiner').textContent = u.miner ? 'v' + String(u.miner).replace(/^v/, '') : NA();
+    const ICON_SRC = { app: '🖥', dashboard: '◆' };
+    $('#updList').innerHTML = (u.entries || []).slice(0, 80).map(e => `<li class="${e.ok ? 'ok' : 'bad'}"><b>${esc(fmtTs(e.ts))}</b><span>${ICON_SRC[e.source] || ''} ${e.ok ? '✓' : '✗'} ${esc(e.text)}</span></li>`).join('') || `<li>${esc(t('upd_empty'))}</li>`;
+    $('#updHint').textContent = u.app_log_found ? '' : t('upd_no_applog');
+    S.wnHistory = u.notes || S.wnHistory;
+  }
+  $('#updNotes').onclick = () => openWn(S.wnHistory, true);
+
   async function boot() {
     FX.init(); FX.seg(); updFx();
     updSound(); setFollow(true);
@@ -655,6 +668,7 @@
     } catch (e) { $('#banner').hidden = false; $('#banner').textContent = 'API: ' + e.message; applyLang(); FX.boot.line('api', 'GET /api/bootstrap', false); }
     setRange(S.range);
     setInterval(loadHistory, 30000);
+    setInterval(() => { if (!$('#logs').hidden) loadUpdates(); }, 60000);
     connect();
   }
   // FX toggle
