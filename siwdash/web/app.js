@@ -601,6 +601,18 @@
     es.addEventListener('alert_delivery', m => { const d = JSON.parse(m.data); for (const [k, v] of Object.entries(d.results || {})) if (!v.ok) toast(`${k} ✗ ${v.detail}`, 'error'); });
   }
 
+  // after an update: what changed and what the user has to do (once per version)
+  function showWhatsNew(list) {
+    if (!list || !list.length) return;
+    const pick = n => n[S.lang] || n.zh;
+    const latest = list[list.length - 1].version;
+    $('#wnTitle').textContent = t('wn_title', { v: latest });
+    $('#wnBody').innerHTML = list.slice().reverse().map(e => { const n = pick(e.notes);
+      return `<section class="wn"><h4>v${esc(e.version)}</h4><b>${esc(t('wn_changes'))}</b><ul>${(n.changes || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` +
+        `<b>${esc(t('wn_todo'))}</b><ul>${(n.todo || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul></section>`; }).join('');
+    $('#whatsnew').hidden = false;
+    $('#wnOk').onclick = async () => { $('#whatsnew').hidden = true; try { await api('/api/whatsnew/seen', {}); } catch (e) { /* shown again next time */ } };
+  }
   async function boot() {
     FX.init(); FX.seg(); updFx();
     updSound(); setFollow(true);
@@ -611,6 +623,7 @@
       applyLang(); fillThrottleForm();
       if (b.snapshot && b.snapshot.ts) render(b.snapshot);
       renderChain(); renderTimeline(); renderLogs(true);
+      showWhatsNew(b.whatsnew);
       const vn = (b.snapshot && b.snapshot.static || {}).verify_network;
       if (vn) FX.boot.line('pins', 'verify genesis + bootstrap pins', !!vn.ok);
     } catch (e) { $('#banner').hidden = false; $('#banner').textContent = 'API: ' + e.message; applyLang(); FX.boot.line('api', 'GET /api/bootstrap', false); }

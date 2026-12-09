@@ -418,6 +418,8 @@ class Collector:
         self.first = False
         if not self.store.kv_get("installed"):
             self.store.kv_set("installed", int(time.time() * 1000))
+            from . import __version__
+            self.store.kv_set("whatsnew_seen", __version__)   # a fresh install has no update to announce
             self.store.add_event("dashboard", "info", {"text": "dashboard started for the first time"})
         else:
             self.store.add_event("dashboard", "info", {"text": "dashboard started"})

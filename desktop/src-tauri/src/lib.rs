@@ -598,6 +598,19 @@ fn latest_release() -> Result<serde_json::Value, String> {
         .ok_or_else(|| "no desktop release".to_string())
 }
 
+/// How often an installed PC looks for a newly published release (owner decision: updates reach users promptly).
+#[cfg_attr(not(windows), allow(dead_code))]
+const UPDATE_CHECK_S: u64 = 600;
+/// How often the dashboard inside WSL is compared with (and forced to) this app's version.
+#[cfg_attr(not(windows), allow(dead_code))]
+const DASHBOARD_SYNC_S: u64 = 600;
+
+/// The dashboard must run exactly this app's version; an unreadable version counts as different.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn dashboard_needs_refresh(installed: Option<&str>, app: &str) -> bool {
+    installed.map(|v| v.trim() != app).unwrap_or(true)
+}
+
 /// Seconds to wait before the next dashboard refresh attempt: quick retries first, then every 10 minutes.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn refresh_retry_delay_s(attempt: u32) -> u64 {
@@ -825,8 +838,9 @@ pub fn run() {
                 if st.installed && !st.distro.is_empty() {
                     // also repairs the sign-in entry after an update or a moved install
                     win::register_autostart();
-                    // automatic updates (owner decision): 3 minutes after start, then every 6 hours, install the
-                    // published release if this app's version differs from it (SHA-256 checked; mining keeps running)
+                    // automatic updates (owner decision: every published update reaches every PC promptly):
+                    // 3 minutes after start, then every 10 minutes, install the published release if this app's
+                    // version differs from it (SHA-256 checked; mining keeps running)
                     let ha = app.handle().clone();
                     std::thread::spawn(move || loop {
                         std::thread::sleep(std::time::Duration::from_secs(180));
@@ -839,22 +853,18 @@ pub fn run() {
                                 }
                             }
                         }
-                        std::thread::sleep(std::time::Duration::from_secs(6 * 3600 - 180));
+                        std::thread::sleep(std::time::Duration::from_secs(UPDATE_CHECK_S - 180));
                     });
-                    if st.version != env!("CARGO_PKG_VERSION") {
-                        // the app changed version: bring the dashboard inside WSL to the same version and the official
-                        // miner to the latest verified one (official upgrade steps)
-                        let hr = app.handle().clone();
-                        std::thread::spawn(move || {
-                            // Keep trying until the dashboard inside WSL matches this app: a failure (network blip,
-                            // WSL still starting) is retried by itself, nobody has to reopen the app.
-                            let mut attempt: u32 = 0;
-                            loop {
-                                // claim BUSY only if nothing else holds it (an update or setup); else try again shortly
-                                if BUSY.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_err() {
-                                    std::thread::sleep(std::time::Duration::from_secs(30));
-                                    continue;
-                                }
+                    // The dashboard inside WSL is forced to this app's version: checked at start and every 10
+                    // minutes, whatever happened before (a failed refresh, an older app, a manual change). A mismatch
+                    // reinstalls it from the payload in this app; a failure is retried by itself.
+                    let hr = app.handle().clone();
+                    std::thread::spawn(move || {
+                        let mut failures: u32 = 0;
+                        loop {
+                            let mut wait = DASHBOARD_SYNC_S;
+                            // never at the same time as an app update or setup
+                            if BUSY.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_ok() {
                                 struct Release;
                                 impl Drop for Release {
                                     fn drop(&mut self) {
@@ -862,32 +872,39 @@ pub fn run() {
                                     }
                                 }
                                 let release = Release;
-                                let r = std::panic::catch_unwind(|| win::refresh_dashboard(&common::load_state()))
-                                    .unwrap_or_else(|_| Err("refresh panicked".into()));
-                                drop(release);
-                                match r {
-                                    Ok(()) => {
-                                        let mut s = common::load_state();
-                                        s.version = env!("CARGO_PKG_VERSION").into();
-                                        common::save_state(&s);
-                                        // a window opened before the refresh still shows the old page
-                                        if let Some(w) = hr.get_webview_window("main") {
-                                            if w.url().map(|u| u.host_str() == Some("127.0.0.1")).unwrap_or(false) {
-                                                let _ = w.eval("location.reload()");
+                                let st = common::load_state();
+                                let have = win::dashboard_version(&st.distro, &st.user);
+                                if dashboard_needs_refresh(have.as_deref(), env!("CARGO_PKG_VERSION")) {
+                                    common::log(&format!("dashboard {} -> {}: updating", have.as_deref().unwrap_or("unknown"), env!("CARGO_PKG_VERSION")));
+                                    let r = std::panic::catch_unwind(|| win::refresh_dashboard(&st))
+                                        .unwrap_or_else(|_| Err("refresh panicked".into()));
+                                    match r {
+                                        Ok(()) => {
+                                            failures = 0;
+                                            let mut s = common::load_state();
+                                            s.version = env!("CARGO_PKG_VERSION").into();
+                                            common::save_state(&s);
+                                            // a window opened before the refresh still shows the old page
+                                            if let Some(w) = hr.get_webview_window("main") {
+                                                if w.url().map(|u| u.host_str() == Some("127.0.0.1")).unwrap_or(false) {
+                                                    let _ = w.eval("location.reload()");
+                                                }
                                             }
                                         }
-                                        break;
-                                    }
-                                    Err(e) => {
-                                        let wait = refresh_retry_delay_s(attempt);
-                                        common::log(&format!("dashboard refresh failed (retrying in {wait} s): {e}"));
-                                        attempt += 1;
-                                        std::thread::sleep(std::time::Duration::from_secs(wait));
+                                        Err(e) => {
+                                            wait = refresh_retry_delay_s(failures);
+                                            failures += 1;
+                                            common::log(&format!("dashboard update failed (retrying in {wait} s): {e}"));
+                                        }
                                     }
                                 }
+                                drop(release);
+                            } else {
+                                wait = 30;
                             }
-                        });
-                    }
+                            std::thread::sleep(std::time::Duration::from_secs(wait));
+                        }
+                    });
                     let h = app.handle().clone();
                     std::thread::spawn(move || {
                         let rt = h.state::<Runtime>();
@@ -920,6 +937,17 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dashboard_is_forced_to_the_app_version() {
+        assert!(!super::dashboard_needs_refresh(Some("1.1.3"), "1.1.3"));
+        assert!(!super::dashboard_needs_refresh(Some(" 1.1.3\n"), "1.1.3"));
+        assert!(super::dashboard_needs_refresh(Some("1.1.1"), "1.1.3"));
+        assert!(super::dashboard_needs_refresh(Some("2.1.7"), "1.1.3")); // any difference, not only older
+        assert!(super::dashboard_needs_refresh(None, "1.1.3"));
+        assert_eq!(super::UPDATE_CHECK_S, 600);
+        assert_eq!(super::DASHBOARD_SYNC_S, 600);
+    }
+
     #[test]
     fn dashboard_refresh_keeps_retrying_every_ten_minutes() {
         let d: Vec<u64> = (0..7).map(super::refresh_retry_delay_s).collect();

@@ -546,6 +546,20 @@ fn prepare(p: &Progress, distro: &str, user: &str) -> Result<String, String> {
 /// official miner to the latest verified version (install.sh follows the official upgrade steps: stop, keep the
 /// previous executable and a data backup, replace, start; nothing happens if it is already current). The
 /// miner's config, address and the dashboard config are kept.
+/// Version of the dashboard installed inside WSL (its siwdash/__init__.py), or None if it cannot be read.
+pub fn dashboard_version(distro: &str, user: &str) -> Option<String> {
+    if distro.is_empty() || user.is_empty() {
+        return None;
+    }
+    let o = wsl_as(distro, user, &["sh", "-c", "sed -n 's/^__version__ = \"\\(.*\\)\"$/\\1/p' \"${XDG_DATA_HOME:-$HOME/.local/share}/siworld-dashboard/app/siwdash/__init__.py\""], 60);
+    let v = o.text.trim();
+    if o.code == 0 && !v.is_empty() && v.len() < 32 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        Some(v.to_string())
+    } else {
+        None
+    }
+}
+
 pub fn refresh_dashboard(st: &common::State) -> Result<(), String> {
     if st.distro.is_empty() || st.user.is_empty() {
         return Err("not installed".into());

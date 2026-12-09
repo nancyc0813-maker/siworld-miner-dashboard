@@ -12,6 +12,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .alerts import windows_toast, telegram
+from . import __version__, whatsnew
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 CSRF = secrets.token_urlsafe(32)
@@ -101,7 +102,8 @@ def make_handler(cfg, col):
                 return self.send_json({
                     "csrf": CSRF, "config": cfg.public_view(), "snapshot": col.snapshot,
                     "logs": list(col.logs)[-1500:], "events": col.store.events(300),
-                    "chain": col.public_view(), "server_time": int(time.time() * 1000)})
+                    "chain": col.public_view(), "server_time": int(time.time() * 1000),
+                    "whatsnew": whatsnew.unseen(col.store.kv_get("whatsnew_seen"))})
             if p == "/api/history":
                 rng = min(max(_qint(q, "range", 3600), 300), 30 * 86400)
                 return self.send_json(col.store.history(rng, min(max(_qint(q, "points", 360), 10), 2000)))
@@ -203,6 +205,9 @@ def make_handler(cfg, col):
             if p == "/api/wallet/open":
                 ok, msg, st = col.wallet_open()
                 return self.send_json({"ok": ok, "message": msg, "wallet": st}, 200 if ok else 502)
+            if p == "/api/whatsnew/seen":
+                col.store.kv_set("whatsnew_seen", __version__)
+                return self.send_json({"ok": True})
             if p == "/api/setup/dismiss":
                 cfg.data["setup_done"] = True
                 cfg.save()
