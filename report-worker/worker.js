@@ -54,6 +54,20 @@ export default {
       await env.DB.batch(stmts);
       return json({ interval });
     }
+    if (req.method === "GET" && url.pathname === "/v1/summary") {
+      // aggregate only (no install ids, no bodies): for the owner's daily check of how the tool behaves
+      const now = Math.floor(Date.now() / 1000), day = now - 86400;
+      const [tot, vers, probs, over] = await Promise.all([
+        env.DB.prepare("SELECT count(*) n, sum(ts > ?) active24h, sum(bad) bad FROM latest").bind(day).first(),
+        env.DB.prepare("SELECT dash, count(*) n FROM latest WHERE ts > ? GROUP BY dash ORDER BY n DESC LIMIT 20").bind(day).all(),
+        env.DB.prepare("SELECT json_extract(p.value, '$.code') code, count(*) n FROM reports, json_each(reports.body, '$.problems') p " +
+          "WHERE reports.ts > ? GROUP BY code ORDER BY n DESC LIMIT 20").bind(day).all(),
+        env.DB.prepare("SELECT cpu, json_extract(body,'$.threads') threads, json_extract(body,'$.th.level') level, " +
+          "json_extract(body,'$.check.allowed') allowed, json_extract(body,'$.check.used') used, json_extract(body,'$.hr10') hr10, " +
+          "json_extract(body,'$.pc.cpu_total') pc_total, json_extract(body,'$.pc.src') src FROM latest WHERE ts > ? AND bad = 1 LIMIT 50").bind(day).all(),
+      ]);
+      return json({ ts: now, interval, installs: tot, versions24h: vers.results, problems24h: probs.results, bad_now: over.results });
+    }
     if (req.method === "GET" && url.pathname === "/") return new Response("siwdash report receiver\n");
     return json({ error: "not_found" }, 404);
   },
