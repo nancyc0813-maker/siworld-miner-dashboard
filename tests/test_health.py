@@ -26,13 +26,25 @@ class Health(unittest.TestCase):
 
     def test_stuck_at_zero_alerts_after_30_minutes(self):
         c = self.mk()
-        st = {"running": True, "threads": 14, "hardware": {"recommended_threads": 14}}
+        st = {"running": True, "phase": "waiting_for_current_peer_tip", "threads": 14, "hardware": {"recommended_threads": 14}}
         h = c.health_view(st, 0, 836)
         self.assertFalse(h["stuck_h0"]["alert"])
-        c.store.d["h0_since"] = int(time.time()) - 31 * 60
+        c.store.d["h0_since"] = int(time.time()) - 61 * 60
         self.assertTrue(c.health_view(st, 0, 836)["stuck_h0"]["alert"])
         self.assertNotIn("stuck_h0", c.health_view(st, 12, 836))   # syncing again: cleared
         self.assertEqual(c.store.d["h0_since"], 0)
+
+    def test_timer_restarts_on_phase_change_and_when_stopped(self):
+        c = self.mk()
+        st = {"running": True, "phase": "a", "threads": 1, "hardware": {}}
+        c.health_view(st, 0, 836)
+        c.store.d["h0_since"] = int(time.time()) - 90 * 60
+        self.assertTrue(c.health_view(st, 0, 836)["stuck_h0"]["alert"])
+        self.assertFalse(c.health_view(dict(st, phase="b"), 0, 836)["stuck_h0"]["alert"])   # new phase: timer restarts
+        c.store.d["h0_since"] = int(time.time()) - 90 * 60
+        self.assertNotIn("stuck_h0", c.health_view(dict(st, phase="b", running=False), 0, 836))
+        self.assertEqual(c.store.d["h0_since"], 0)
+        self.assertNotIn("stuck_h0", c.health_view(dict(st, phase="b"), None, 836))   # no height reported is not "stuck"
 
     def test_threads_far_below_recommendation(self):
         c = self.mk()

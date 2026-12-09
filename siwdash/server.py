@@ -198,7 +198,7 @@ def make_handler(cfg, col):
             if p == "/api/setup/apply":
                 if not cfg["controls_enabled"]:
                     return self.send_json({"ok": False, "error": "controls disabled in config"}, 403)
-                ok, msg = col.setup_apply(str(body.get("address", "")).strip(), str(body.get("profile", "smart")), bool(body.get("start")))
+                ok, msg = col.setup_apply(str(body.get("address", "")).strip(), str(body.get("profile", "official")), bool(body.get("start")))
                 return self.send_json({"ok": ok, "message": msg, "job": col.miner.job}, 200 if ok else 400)
             if p == "/api/wallet/open":
                 ok, msg, st = col.wallet_open()

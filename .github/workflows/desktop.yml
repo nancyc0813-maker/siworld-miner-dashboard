@@ -111,7 +111,8 @@ jobs:
 
   # Nancy's personal Windows build: her PUBLIC payout address baked in (she provided it; it is not a
   # secret), starts mining by itself on double-click. Uploaded only as a workflow artifact, never
-  # attached to the public release, and it only ever updates to another personal installer.
+  # attached to the public release. Once a PC is set up (address saved), it updates to the newest public
+  # release (the address stays in state.json and in the miner config).
   personal:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest

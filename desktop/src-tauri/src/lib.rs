@@ -896,7 +896,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn update_never_swaps_public_and_personal() {
+    fn public_build_never_takes_the_personal_installer() {
         let public = "SIWORLD-Miner_2.2.0_x64-setup.exe";
         let personal = "SIWORLD-Nancy_2.2.0_x64-setup.exe";
         if crate::common::preset_address().is_some() {

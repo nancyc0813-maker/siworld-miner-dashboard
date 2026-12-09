@@ -24,9 +24,14 @@
 #   SIWDASH_MINER_SHA256=<hex>      optional: pin the exact miner archive hash you trust (refuse anything else)
 #   SIWDASH_PRESET_ADDRESS=sivf1... preset PUBLIC payout address (skips the wizard; never a seed/key)
 #   SIWDASH_PRESET_ADDRESS_FILE=f   same, read from a file containing only the address
-#   SIWDASH_PROFILE=smart|eco|balanced|max   throttle profile for a preset install (default smart)
+#   SIWDASH_PROFILE=official|smart|eco|balanced|max   CPU limit for a preset install (default official = none)
+#   SIWDASH_MINER_ONLY=1            update only the official miner (used by the dashboard's automatic update)
 #   SIWDASH_AUTOSTART=1             with a preset address: enable + start the miner (also at boot)
 set -euo pipefail
+# one installer at a time (desktop app refresh and the dashboard's automatic miner update could overlap)
+mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/siworld-dashboard"
+exec 9>"${XDG_DATA_HOME:-$HOME/.local/share}/siworld-dashboard/.install.lock"
+if command -v flock >/dev/null 2>&1; then flock -w 900 9 || { echo "another SIWORLD install is still running; try again later" >&2; exit 1; }; fi
 # systemctl --user needs XDG_RUNTIME_DIR; "wsl --exec" and some sudo/su shells do not set it.
 if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then XDG_RUNTIME_DIR="/run/user/$(id -u)"; export XDG_RUNTIME_DIR; fi
 
@@ -174,15 +179,17 @@ else
       if [ -x "$MINER" ]; then
         # official upgrade steps: keep the verified previous executable and a backup of the stopped data
         # directory until the new version has opened it (roll back = stop, restore both, start)
-        OLDV="$("$MINER" --version 2>/dev/null | awk '{print $2}')"; OLDV="${OLDV:-old}"
+        OLDV="$("$MINER" --version 2>/dev/null | awk '{print $2}' || true)"; OLDV="${OLDV:-old}"
         cp -p "$MINER" "$MINER.prev-$OLDV" && say "kept the previous executable: $MINER.prev-$OLDV"
         DATA_DIR="${SIWORLD_MINER_HOME:-$HOME/.local/share/siworld-miner}"
         if [ -d "$DATA_DIR" ] && ! systemctl --user is-active --quiet siworld-miner.service 2>/dev/null; then
           BK="$DATA_DIR.backup-$OLDV"
-          NEED_K="$(du -sk "$DATA_DIR" 2>/dev/null | awk '{print $1}')"; FREE_K="$(df -Pk "$(dirname "$DATA_DIR")" | awk 'NR==2{print $4}')"
+          NEED_K="$(du -sk "$DATA_DIR" 2>/dev/null | awk '{print $1}' || true)"; FREE_K="$(df -Pk "$(dirname "$DATA_DIR")" 2>/dev/null | awk 'NR==2{print $4}' || true)"
           if [ -e "$BK" ]; then
             say "data backup already exists: $BK"
           elif [ -n "$NEED_K" ] && [ -n "$FREE_K" ] && [ "$FREE_K" -gt $((NEED_K * 2 + 1048576)) ]; then
+            # keep only the newest upgrade backup (each one is a full copy of the chain data)
+            for old in "$DATA_DIR".backup-*; do [ -d "$old" ] && rm -rf "$old" && say "removed older backup $old"; done
             cp -a --reflink=auto "$DATA_DIR" "$BK" && say "backed up the stopped data directory: $BK" || warn "data backup failed (continuing; the data directory itself is untouched)"
           else
             warn "not enough free disk space to back up $DATA_DIR (needs about $((NEED_K / 1024)) MiB); continuing without a backup"
@@ -213,6 +220,8 @@ else
     fi
   fi
 fi
+# automatic miner update from the dashboard: the dashboard itself is not reinstalled or restarted
+if [ "${SIWDASH_MINER_ONLY:-0}" = 1 ]; then say "miner-only update finished"; exit 0; fi
 
 # ---------- 3. dashboard ----------
 if [ "$CHECK" = "1" ]; then
@@ -319,7 +328,7 @@ UNIT
   OKH=0
   for _ in $(seq 1 30); do curl -fsS --max-time 2 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && { OKH=1; break; }; sleep 1; done
   if [ "$OKH" = 1 ]; then say "dashboard healthy: http://127.0.0.1:$PORT/healthz -> 200"; else warn "dashboard did not answer on port $PORT (journalctl --user -u siworld-dashboard -n 50)"; fi
-  say "open http://127.0.0.1:$PORT/   $( [ -z "$PRESET" ] && echo '(first-run wizard: paste your own sivf1 address, pick ECO, Start)')"
+  say "open http://127.0.0.1:$PORT/   $( [ -z "$PRESET" ] && echo '(first-run wizard: paste your own sivf1 address, Start)')"
   if grep -qi microsoft /proc/version 2>/dev/null; then
     say "Windows desktop shortcut: $APP/windows/install-shortcut.ps1 (the Windows installer does this for you)"
   fi

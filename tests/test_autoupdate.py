@@ -13,7 +13,12 @@ PAGE = ('<a href="/downloads/linux-miner-0.1.1/siworld-miner-0.1.1-linux-x86_64_
 
 class AutoUpdate(unittest.TestCase):
     def test_reads_the_official_page(self):
-        self.assertEqual(latest_published(PAGE, "x86_64"), "0.1.1")
+        self.assertEqual(latest_published(PAGE, "x86_64", "v3"), "0.1.1")
+        self.assertEqual(latest_published(PAGE, "x86_64", "baseline"), "0.1.1")
+        # a newer v3-only build must not look new to a baseline machine (install.sh would not install it)
+        page = PAGE + '<a href="/downloads/linux-miner-0.1.2/siworld-miner-0.1.2-linux-x86_64_v3.tar.gz">'
+        self.assertEqual(latest_published(page, "x86_64", "baseline"), "0.1.1")
+        self.assertEqual(latest_published(page, "x86_64", "v3"), "0.1.2")
         self.assertEqual(latest_published(PAGE, "aarch64"), "0.1.1")
         self.assertIsNone(latest_published("<html></html>", "x86_64"))
 

@@ -24,11 +24,28 @@ def _vt(v):
     return tuple(int(x) for x in re.findall(r"\d+", v or "")[:3]) or (0,)
 
 
-def latest_published(page_html, arch=None):
-    """Highest official Linux miner version linked on the download page, for this CPU architecture."""
+def cpu_variant():
+    """The build install.sh picks: x86-64-v3 when the official loader check says so, else baseline."""
+    try:
+        out = subprocess.run(["/lib64/ld-linux-x86-64.so.2", "--help"], capture_output=True, text=True, timeout=10).stdout
+        return "v3" if "x86-64-v3 (supported" in out else "baseline"
+    except (OSError, subprocess.SubprocessError):
+        return "baseline"
+
+
+def latest_published(page_html, arch=None, variant=None):
+    """Highest official Linux miner version linked on the download page for THIS machine's build, chosen
+    exactly like install.sh (arch, then _v3/_baseline suffix, else an unsuffixed archive)."""
     arch = arch or platform.machine() or "x86_64"
-    found = re.findall(r"siworld-miner-(\d+\.\d+\.\d+)-linux-%s" % re.escape(arch), page_html)
-    return max(found, key=_vt) if found else None
+    rx = r"siworld-miner-(\d+\.\d+\.\d+)-linux-%s(_[a-z0-9]+)?\.tar\.gz" % re.escape(arch)
+    found = re.findall(rx, page_html)
+    if arch == "x86_64":
+        variant = variant or cpu_variant()
+        pick = [v for v, suf in found if suf == "_" + variant] or [v for v, suf in found if suf == "_baseline"] \
+            or [v for v, suf in found if not suf]
+    else:
+        pick = [v for v, _ in found]
+    return max(pick, key=_vt) if pick else None
 
 
 def installed_version(version_line):
@@ -73,6 +90,11 @@ class MinerUpdater:
             return False
         if self.miner.job and self.miner.job.get("state") == "running":
             return False   # a control action is running: try again at the next check
+        # one try per version per day: a failed or no-op install must not repeat every check
+        tried = self.store.kv_get("miner_update_tried") or ""
+        if tried.startswith(pub + "@") and time.time() - float(tried.split("@", 1)[1]) < 86400:
+            return False
+        self.store.kv_set("miner_update_tried", "%s@%d" % (pub, int(time.time())))
         return self.launch(cur, pub)
 
     def launch(self, cur, pub):
@@ -87,6 +109,7 @@ class MinerUpdater:
         unit = "siworld-miner-update-%d" % int(time.time())
         argv = ["systemd-run", "--user", "--unit=" + unit, "--collect",
                 "--setenv=SIWDASH_LOCAL_SRC=" + src, "--setenv=SIWDASH_PORT=%s" % self.cfg["port"],
+                "--setenv=SIWDASH_MINER_ONLY=1",
                 "--property=StandardOutput=append:" + log, "--property=StandardError=append:" + log,
                 "/bin/bash", os.path.join(src, "scripts", "install.sh")]
         p = subprocess.run(argv, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)

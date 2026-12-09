@@ -9,6 +9,7 @@ if command -v systemctl >/dev/null; then
   systemctl --user disable --now siworld-dashboard.service 2>/dev/null || true
 fi
 rm -f "$UNIT"
+rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/siworld-miner.service.d"   # the dashboard's drop-in (not the miner)
 command -v systemctl >/dev/null && systemctl --user daemon-reload 2>/dev/null || true
 rm -rf "$DATA/app"
 if [ "${1:-}" = "--purge" ]; then

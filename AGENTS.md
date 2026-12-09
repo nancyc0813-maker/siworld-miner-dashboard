@@ -1,6 +1,6 @@
 # AGENTS.md — instructions for AI coding/assistant agents
 
-> Installs are open again (2026-12-09, app 2.1.6, official Linux Miner 0.1.1).
+> Installs are open again (2026-12-09, app 1.1.0, official Linux Miner 0.1.1). Users of an older 2.x app must run the install command once; from 1.1.0 on, updates are automatic.
 
 
 This file tells an AI agent (Claude, ChatGPT, Cursor, Codex, Gemini, …) how to install the **SIWORLD Miner

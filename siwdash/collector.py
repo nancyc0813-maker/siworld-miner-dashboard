@@ -287,16 +287,20 @@ class Collector:
         out = {}
         running = bool(st and st.get("running"))
         # official known limitation: an old data directory can stay at height 0 after an upgrade
-        if running and not local_h and tip and tip > 50:
+        phase = (st or {}).get("phase")
+        if self.store.kv_get("h0_phase") != phase:   # any phase change restarts the timer
+            self.store.kv_set("h0_phase", phase)
+            self.store.kv_set("h0_since", 0)
+        if running and local_h == 0 and tip and tip > 50:
             since = self.store.kv_get("h0_since")
             if not since:
                 since = int(now)
                 self.store.kv_set("h0_since", since)
             mins = int((now - int(since)) / 60)
-            out["stuck_h0"] = {"minutes": mins, "tip": tip, "alert": mins >= 30}
-        elif local_h:
-            if self.store.kv_get("h0_since"):
-                self.store.kv_set("h0_since", 0)
+            # first sync after a fresh start can legitimately sit at 0 for 30-40 minutes: alert after 60
+            out["stuck_h0"] = {"minutes": mins, "tip": tip, "alert": mins >= 60}
+        elif self.store.kv_get("h0_since"):
+            self.store.kv_set("h0_since", 0)   # height moved, or the miner is not running
         th = (st or {}).get("threads")
         rec = ((st or {}).get("hardware") or {}).get("recommended_threads")
         if running and th and rec and th < max(1, rec // 2):
