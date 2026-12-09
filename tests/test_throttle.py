@@ -6,7 +6,8 @@ from siwdash.throttle import decide, schedule_profile
 
 
 def tc(**kw):
-    d = dict(DEFAULTS["throttle"])
+    # the throttle's own behaviour, with the feature switched on (a new install has it off)
+    d = dict(DEFAULTS["throttle"], enabled=True, verify_boost=True, low_priority=True)
     d.update(kw)
     return d
 
@@ -270,6 +271,14 @@ class ScheduleCap(unittest.TestCase):
         at = lambda hh: time.mktime((2026, 12, 9, hh, 0, 0, 0, 0, -1))
         self.assertLessEqual(decide(c, {"idle_s": 999, "ncpu": 12}, {"others_ema": 0.0}, at(5))[0], 80)
         self.assertGreater(decide(c, {"idle_s": 999, "ncpu": 12}, {"others_ema": 0.0}, at(14))[0], 80)
+
+
+class NewInstallDefaults(unittest.TestCase):
+    def test_tool_features_start_off(self):
+        t = DEFAULTS["throttle"]
+        self.assertFalse(t["enabled"])
+        self.assertFalse(t["verify_boost"])
+        self.assertFalse(t["low_priority"])
 
 
 class DropIn(unittest.TestCase):

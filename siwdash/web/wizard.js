@@ -4,7 +4,7 @@
   'use strict';
   const { api, t, toast, S, $, $$, esc, onLang, onSnap } = window.SIW;
   const ADDR_RE = /^sivf1[a-z2-7]{2037}$/;
-  const W = { open: false, step: 0, tab: 'paste', addr: '', profile: 'smart', ck: [false, false, false], walletOpening: false, walletErr: '', applying: false, result: null };
+  const W = { open: false, step: 0, tab: 'paste', addr: '', profile: 'official', ck: [false, false, false], walletOpening: false, walletErr: '', applying: false, result: null };
   let host;
 
   function validate(a) {
@@ -77,7 +77,7 @@
 
   function s2() {
     const card = (k) => `<button class="wz-prof ${W.profile === k ? 'on' : ''}" data-prof="${k}"><b>${t('wz_p_' + k)}</b><span>${t('wz_p_' + k + '_d')}</span></button>`;
-    return `<h3 id="wzTitle">${t('wz_s2_t')}</h3><p>${t('wz_s2_b')}</p><div class="wz-profs">${card('smart')}${card('eco')}${card('balanced')}${card('max')}</div>`;
+    return `<h3 id="wzTitle">${t('wz_s2_t')}</h3><p>${t('wz_s2_b')}</p><div class="wz-profs">${card('official')}${card('smart')}${card('eco')}${card('balanced')}</div>`;
   }
 
   function s3() {

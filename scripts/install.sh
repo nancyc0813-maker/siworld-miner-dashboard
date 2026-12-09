@@ -45,7 +45,8 @@ UNIT="$UNIT_DIR/siworld-dashboard.service"
 MINER_UNIT="$UNIT_DIR/siworld-miner.service"
 BIN_DIR="$HOME/.local/bin"
 # smart needs the Windows input idle time (WSL); plain Linux cannot see it, so eco there
-if grep -qi microsoft /proc/version 2>/dev/null; then PROFILE="${SIWDASH_PROFILE:-smart}"; else PROFILE="${SIWDASH_PROFILE:-eco}"; fi
+# Owner decision: the miner runs with the official settings; a CPU-limit profile only if asked for explicitly.
+PROFILE="${SIWDASH_PROFILE:-official}"
 
 say()  { printf '\033[36m[siworld]\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m[siworld] WARNING: %s\033[0m\n' "$*" >&2; }
@@ -115,7 +116,7 @@ if [ -n "${SIWDASH_PRESET_ADDRESS_FILE:-}" ]; then PRESET="$(tr -d ' \t\r\n' < "
 [ -z "${SIWDASH_PRESET_ADDRESS:-}" ] || PRESET="$(printf '%s' "$SIWDASH_PRESET_ADDRESS" | tr -d ' \t\r\n')"
 if [ -n "$PRESET" ]; then
   printf '%s' "$PRESET" | grep -Eq '^sivf1[a-z2-7]{2037}$' || die "the preset address is not a full public sivf1 address (it looks wrong). Never pass recovery words or keys here."
-  case "$PROFILE" in smart|eco|balanced|max) ;; *) die "SIWDASH_PROFILE must be smart, eco, balanced or max" ;; esac
+  case "$PROFILE" in official|smart|eco|balanced|max) ;; *) die "SIWDASH_PROFILE must be official, smart, eco, balanced or max" ;; esac
   say "preset payout address accepted (${PRESET:0:10}…${PRESET: -6}), profile=$PROFILE"
 fi
 
@@ -261,19 +262,22 @@ except Exception: print('unknown')")
     if [ "$CONFIGURED" = "no" ]; then
       if [ "$HAS_SYSTEMD" = 1 ] && systemctl --user is-active --quiet siworld-miner.service; then systemctl --user stop siworld-miner.service; fi
       if "$MINER" config init "$PRESET" --reward-mode voyager >/dev/null; then say "miner configured with the preset payout address (Voyager reward mode)"; else die "miner rejected the preset address"; fi
-      # explicit thread count (the official default CPUs - 2): "auto" would shrink under the smart throttle's CPU quota
-      NT=$(( $(nproc) > 2 ? $(nproc) - 2 : 1 ))
-      if "$MINER" config threads "$NT" >/dev/null 2>&1; then say "miner threads: $NT"; else warn "could not set miner threads to $NT (kept the miner's default)"; fi
+      # threads: the official default (no change here)
     else
       warn "the miner is already configured; leaving its mining config untouched"
     fi
     python3 - "$CONF" "$PROFILE" <<'PY'
 import json, sys
 p, prof = sys.argv[1], sys.argv[2]
-d = json.load(open(p)); d.setdefault("throttle", {})["profile"] = prof; d["throttle"]["enabled"] = True; d["setup_done"] = True
+d = json.load(open(p)); t = d.setdefault("throttle", {})
+if prof == "official":
+    t["enabled"] = False
+else:
+    t["profile"] = prof; t["enabled"] = True
+d["setup_done"] = True
 json.dump(d, open(p, "w"), indent=2)
 PY
-    say "smart throttle: enabled, profile=$PROFILE"
+    say "CPU limit: $( [ "$PROFILE" = official ] && echo "off (official settings)" || echo "$PROFILE")"
   fi
 
   # official web wallet files for the wizard's "create wallet" (hash-verified, optional)

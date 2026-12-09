@@ -34,14 +34,17 @@ DEFAULTS = {
     "public_stats": {"enabled": True, "base_url": "https://siworld.io", "interval_seconds": 60},
     "controls_enabled": True,
     # Smart auto-throttle (智慧讓位). Percentages are of the WHOLE machine (all logical CPUs).
+    # Owner decision (2026-12-09): a new install runs the miner exactly with the official settings; every tool
+    # feature that changes how the miner runs (CPU limits, schedule, boost, priority) is off until the user
+    # turns it on. Saved configs keep what their user chose.
     "throttle": {
-        "enabled": True,
+        "enabled": False,
         "profile": "smart",            # smart (auto) | max (95%) | balanced (75%) | eco (55%) | custom | pause
         "custom_cap": 60,
         # smart: share of the whole machine while the user is at the PC / after it has been idle a while
         # (same idea as XMRig pause-on-active and NiceHash MinIdleSeconds, but keeps mining while active)
         "smart_active_cap": 40,
-        "verify_boost": True,          # give block verification ~4 CPUs so the miner resumes hashing sooner
+        "verify_boost": False,         # give block verification ~4 CPUs so the miner resumes hashing sooner
         "huge_pages": False,           # opt-in: transparent huge pages for the RandomX dataset (applies on next miner start)
         "smart_idle_cap": 90,
         "smart_idle_s": 60,
@@ -64,7 +67,7 @@ DEFAULTS = {
         "up_interval_s": 90,
         "resume_after_s": 60,
         "hysteresis": 8,
-        "low_priority": True,          # Nice=19 + CPUWeight=1 for the miner
+        "low_priority": False,         # Nice=19 + CPUWeight=1 for the miner
         "windows_metrics": True,
         "policy_version": 2,
     },

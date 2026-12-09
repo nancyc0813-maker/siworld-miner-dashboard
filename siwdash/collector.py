@@ -323,7 +323,9 @@ class Collector:
         tc = self.cfg["throttle"]
         if profile in ("smart", "max", "balanced", "eco"):
             tc["profile"] = profile
-        tc["enabled"] = True
+            tc["enabled"] = True
+        else:                       # "official": no tool limit (default)
+            tc["enabled"] = False
         self.cfg.data["setup_done"] = True
         self.cfg.save()
         if start:
