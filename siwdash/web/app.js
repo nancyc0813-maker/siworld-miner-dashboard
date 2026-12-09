@@ -568,6 +568,7 @@
       ['m_total', pct(m.cpu_total), m.cpu_total, false],
       ['m_others', pct(th.others_ema ?? m.others_cpu), th.others_ema ?? m.others_cpu, (th.reasons || []).includes('heavy_apps')],
       ['m_miner', pct(m.miner_cpu), m.miner_cpu, false],
+      ...(m.vm_overhead_cpu != null ? [['m_vmover', pct(m.vm_overhead_cpu), m.vm_overhead_cpu, false]] : []),
       ['m_measured', (th.check && th.check.measured_pct != null) ? th.check.measured_pct + '%' : NA(), th.check ? th.check.measured_pct : null, !!(th.check && th.check.state === 'over_limit')],
       ['m_gpu', pct(m.gpu), m.gpu, (th.reasons || []).includes('gpu_busy')],
       ['m_ctemp', m.cpu_temp == null ? NA() : m.cpu_temp.toFixed(0) + ' °C', m.cpu_temp == null ? null : m.cpu_temp / 1.1, (th.reasons || []).includes('cpu_hot')],
