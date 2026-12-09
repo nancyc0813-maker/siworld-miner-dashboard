@@ -25,6 +25,14 @@ public static class SiwIdle {
 $ncpu = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
 $totalMB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
 $paths = @('\Processor(_Total)\% Processor Time', '\Memory\Available MBytes', '\Process(vmmem*)\% Processor Time')
+# With WSL2 the PC runs under Hyper-V: Windows' own "\Processor" counters only see the Windows side and miss
+# most of what the Linux VM (the miner) uses. Microsoft's guidance is to measure the real CPU with the
+# hypervisor's Logical Processor counters; they are readable without admin rights. Used when present.
+# Read through WMI first: its class name is the same on every Windows language (counter paths are translated).
+$hvClass = 'Win32_PerfFormattedData_HvStats_HyperVHypervisorLogicalProcessor'
+$hvCim = $false
+try { $null = Get-CimInstance -ClassName $hvClass -Filter "Name='_Total'" -ErrorAction Stop; $hvCim = $true } catch {}
+if (-not $hvCim) { $hv = '\Hyper-V Hypervisor Logical Processor(_Total)\% Total Run Time'; try { $null = Get-Counter $hv -MaxSamples 1 -ErrorAction Stop; $paths += $hv } catch {} }
 $lhm = $null
 foreach ($ns in 'root/LibreHardwareMonitor','root/OpenHardwareMonitor') { if (Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue | Select-Object -First 1) { $lhm = $ns; break } }
 $acpi = [bool](Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -First 1)
@@ -43,11 +51,14 @@ while ($true) {
   $s = (Get-Counter $paths -SampleInterval 1).CounterSamples
   $vm = 0
   foreach ($x in $s) {
-    if ($x.Path -like '*processor(_total)*') { $o.cpu_total = $x.CookedValue }
+    # the hypervisor paths also contain "processor(_total)": match them first
+    if ($x.Path -like '*hypervisor logical processor(_total)*') { $o.hv_total = $x.CookedValue }
+    elseif ($x.Path -like '*\processor(_total)*') { $o.cpu_total = $x.CookedValue }
     elseif ($x.Path -like '*available mbytes*') { $o.mem_avail_mb = $x.CookedValue }
     elseif ($x.Path -like '*process(vmmem*') { $vm += $x.CookedValue }
   }
   $o.vm_cpu = $vm / [math]::Max(1, $ncpu)
+  if ($hvCim) { try { $o.hv_total = [double](Get-CimInstance -ClassName $hvClass -Filter "Name='_Total'" -ErrorAction Stop).PercentTotalRunTime } catch {} }
   # Same method as Task Manager: add up the processes on EACH engine, then take the busiest engine.
   # (Summing every instance of every engine/adapter over-counts: two 3D engines or iGPU+dGPU gave >100%.)
   $g = $null; try { $g = (Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage' -ErrorAction Stop).CounterSamples } catch {}
@@ -188,6 +199,21 @@ class MachineMetrics:
         if w:
             out["cpu_total"] = w.get("cpu_total")
             out["miner_cpu"] = w.get("vm_cpu")
+            out["cpu_src"] = "windows"
+            hv = w.get("hv_total")
+            if isinstance(hv, (int, float)) and 0 <= hv <= 105:
+                # 1.1.4: real whole-PC CPU from the hypervisor (what Microsoft says to use under Hyper-V/WSL2);
+                # the miner's share measured inside Linux, where its limit is applied. Both are % of the PC.
+                lin = len((linux_system or {}).get("cores") or []) or os.cpu_count() or 1
+                win = w.get("ncpu") or lin           # WSL may be given fewer CPUs than Windows has
+                out["cpu_total"] = min(100.0, float(hv))
+                out["miner_cpu"] = min(out["cpu_total"], float(proc.get("cpu_pct") or 0.0) * lin / max(1, win))
+                out["cpu_src"] = "hyperv"
+                # other programs = Windows' own busy time minus the Linux VM (as before 1.1.4, so the yield rule
+                # behaves the same); the rest of the whole-PC figure is the VM's own overhead, shown on its own
+                if w.get("cpu_total") is not None:
+                    out["others_cpu"] = max(0.0, float(w["cpu_total"]) - float(w.get("vm_cpu") or 0.0))
+                    out["vm_overhead_cpu"] = max(0.0, out["cpu_total"] - out["miner_cpu"] - out["others_cpu"])
             out["mem_avail_bytes"] = (w.get("mem_avail_mb") or 0) * 1024 * 1024 if w.get("mem_avail_mb") is not None else None
             out["mem_total_bytes"] = (w.get("mem_total_mb") or 0) * 1024 * 1024 if w.get("mem_total_mb") else None
             out["idle_s"] = w.get("idle_s")
@@ -203,8 +229,11 @@ class MachineMetrics:
             out["mem_total_bytes"] = mem.get("total")
             out["idle_s"] = None
             out["gpu"] = None
+            out["cpu_src"] = "linux"
             out["ncpu"] = len((linux_system or {}).get("cores") or []) or os.cpu_count()
-        if out.get("cpu_total") is not None:
+        if "others_cpu" in out:
+            pass
+        elif out.get("cpu_total") is not None:
             out["others_cpu"] = max(0.0, out["cpu_total"] - (out.get("miner_cpu") or 0.0))
         else:
             out["others_cpu"] = None
@@ -216,4 +245,7 @@ class MachineMetrics:
             out["gpu_temp"] = self.gpu["temp"]
             out["gpu_name"] = self.gpu["name"]
         out["cpu_temp"] = (w or {}).get("cpu_temp") if (w or {}).get("cpu_temp") is not None else (linux_system or {}).get("temp_c")
+        # measured inside Linux, where the CPU limit is applied: used to check that the limit really holds
+        out["miner_proc_pct"] = proc.get("cpu_pct")
+        out["linux_ncpu"] = len((linux_system or {}).get("cores") or []) or os.cpu_count()
         return out

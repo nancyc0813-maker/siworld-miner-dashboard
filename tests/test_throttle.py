@@ -14,6 +14,7 @@ def tc(**kw):
 
 class DecideTests(unittest.TestCase):
     def test_eco_budget(self):
+        # all threads mining (threads unknown = all CPUs): exactly the pre-1.1.4 rule, ECO 55 - others 15
         level, pause, reasons, prof = decide(tc(profile="eco"), {}, {"others_ema": 15.0}, time.time())
         self.assertEqual((level, pause, prof), (40, None, "eco"))
 
@@ -29,6 +30,7 @@ class DecideTests(unittest.TestCase):
         return out
 
     def test_busy_programs_lower_share_but_never_pause(self):
+        # unchanged from before 1.1.4 (review finding): other programs at 45 % leave ECO only the floor
         level, pause, reasons, _ = decide(tc(profile="eco"), {}, {"others_ema": 45.0}, time.time())
         self.assertIsNone(pause)
         self.assertEqual(level, 15)
@@ -169,6 +171,8 @@ class SmartTickTests(unittest.TestCase):
         th.last_change, th.clear_since, th.state = 0.0, None, {"others_ema": None}
         th.duty, th.reasons, th.status, th.profile, th.last_metrics = None, [], "standby", None, {}
         th.threads, th.applied = None, []
+        th.check = {"state": None, "over": 0, "used_cpus": None, "allowed_cpus": None, "measured_pct": None}
+        th.on_mismatch, th.override, th.selftest, th.mechanism, th.dry = None, None, None, "cgroup", False
         th.tc = lambda: cfg["throttle"]
         th._set_quota = lambda level: (True, "test")
         th.log = lambda *a, **k: None
@@ -246,8 +250,9 @@ class SmartReviewFixTests(unittest.TestCase):
 
 class VerifyBoostTests(unittest.TestCase):
     def test_verification_gets_four_cpus(self):
-        level, _, reasons, _ = decide(tc(profile="smart"), {"idle_s": 1, "phase": "awaiting_validated_parent_state", "ncpu": 12}, {"others_ema": 5.0}, time.time())
-        self.assertEqual(level, 36)
+        # 6 hashing threads on 12 CPUs: 4 CPUs = 67 % of the miner, capped at the smart cap + 10 while the user is active
+        level, _, reasons, _ = decide(tc(profile="smart"), {"idle_s": 1, "phase": "awaiting_validated_parent_state", "ncpu": 12, "threads": 6}, {"others_ema": 5.0}, time.time())
+        self.assertEqual(level, 50)
         self.assertIn("verify_boost", reasons)
 
     def test_no_boost_when_other_programs_are_busy(self):
@@ -319,3 +324,202 @@ class SyncingDetection(unittest.TestCase):
         self.assertFalse(syncing({"running": True, "phase": "searching", "local_height": 864, "tip": 864}))
         self.assertFalse(syncing({"running": False, "phase": "starting"}))
         self.assertFalse(syncing(None))
+
+
+class MinerRelativeQuotaTests(unittest.TestCase):
+    """1.1.4: a cap is % of the miner's OWN full speed, so it works on every PC and thread count."""
+
+    def test_quota_follows_the_miner_threads(self):
+        from siwdash.throttle import quota_percent
+        self.assertEqual(quota_percent(60, 6, 12), 360)      # 60 % of 6 CPUs = 3.6 CPUs
+        self.assertEqual(quota_percent(100, 6, 12), 600)
+        self.assertEqual(quota_percent(30, 6, 12), 180)
+        self.assertEqual(quota_percent(60, None, 4), 240)    # unknown threads: all CPUs
+        self.assertEqual(quota_percent(500, 6, 12), 1200)    # never more than the whole machine
+        self.assertEqual(quota_percent(0, 6, 12), 1)
+
+    def test_the_1_1_3_bug_is_gone(self):
+        # Nancy's PC: 6 threads on 12 CPUs. 1.1.3 turned a 65 % cap into 7.8 CPUs (no limit at all).
+        from siwdash.throttle import quota_percent
+        self.assertLess(quota_percent(65, 6, 12), 600)
+        for cap in (90, 80, 65, 55, 30):
+            self.assertLess(quota_percent(cap, 6, 12), 600, cap)
+
+    def test_other_programs_keep_the_old_protection(self):
+        # miner + others within the cap of the whole machine, miner within the cap of its own full speed
+        m = {"ncpu": 12, "threads": 6}
+        d = lambda o: decide(tc(profile="eco"), m, {"others_ema": o}, time.time())
+        self.assertEqual(d(10.0)[0], 55)     # ECO 55 % of 6 CPUs = 27.5 % of the machine: room enough
+        self.assertEqual(d(30.0)[0], 50)     # (55 - 30) % of 12 CPUs = 3 CPUs = 50 % of the miner
+        self.assertEqual(d(40.0)[0], 30)
+        level, pause, reasons = d(50.0)[:3]
+        self.assertEqual((level, pause), (15, None))      # busy: the floor, never a stop
+        self.assertIn("others_busy", reasons)
+        # all threads mining: identical to the old rule (55 - 15 = 40)
+        self.assertEqual(decide(tc(profile="eco"), {"ncpu": 12, "threads": 12}, {"others_ema": 15.0}, time.time())[0], 40)
+
+    def test_nancys_schedule_cap_is_what_she_gets(self):
+        # 6 of 12 threads, schedule window custom 65 %, light background load: the level is her number
+        win = {"enabled": True, "start": "00:00", "end": "00:00", "profile": "custom", "cap": 65, "days": list(range(7))}
+        level = decide(tc(profile="smart", schedule=[win]), {"ncpu": 12, "threads": 6}, {"others_ema": 4.4}, time.time())[0]
+        self.assertEqual(level, 65)
+
+    def test_failure_control_old_room_rule_would_be_caught(self):
+        # the review found 1.1.4's first draft let the miner use 6.6 CPUs next to busy programs; this is the guard
+        m = {"ncpu": 12, "threads": 12}
+        level = decide(tc(profile="smart"), dict(m, idle_s=3), {"others_ema": 40.0}, time.time())[0]
+        self.assertLessEqual(level, 15)
+
+    def test_custom_schedule_cap_is_used_as_is(self):
+        win = {"enabled": True, "start": "00:00", "end": "00:00", "profile": "custom", "cap": 65, "days": list(range(7))}
+        level, _, _, prof = decide(tc(profile="smart", schedule=[win]), {"ncpu": 12, "threads": 6}, {"others_ema": 0.0}, time.time())
+        self.assertEqual((level, prof), (65, "custom"))
+
+    def test_verification_boost_can_go_past_the_mining_threads(self):
+        # 2 mining threads on 12 CPUs, idle: verification gets about 4 CPUs (> 100 % of the miner)
+        from siwdash.throttle import quota_percent
+        lvl = decide(tc(profile="eco"), {"ncpu": 12, "threads": 2, "phase": "awaiting_validated_parent_state"},
+                     {"others_ema": 0.0}, time.time())[0]
+        self.assertGreaterEqual(quota_percent(lvl, 2, 12), 400)
+        self.assertLessEqual(quota_percent(lvl, 2, 12), 1140)    # never over 95 % of the machine
+
+
+class LimitCheckTests(unittest.TestCase):
+    """The dashboard checks by itself that the limit really holds (setting vs what the miner uses)."""
+
+    def make(self):
+        th = SmartTickTests.make(SmartTickTests())
+        th.cfg["throttle"].update(profile="custom", custom_cap=30)
+        th.found = []
+        th.on_mismatch = th.found.append
+        return th
+
+    def m(self, used_pct):
+        return {"idle_s": 999, "others_cpu": 0.0, "phase": "mining", "linux_ncpu": 12, "ncpu": 12, "miner_proc_pct": used_pct}
+
+    def test_limit_that_holds_is_ok(self):
+        th = self.make()
+        th.tick(self.m(15.0), True, True, 6)          # 30 % of 6 threads = 1.8 CPUs allowed
+        th.last_change = 0
+        for _ in range(8):
+            th.tick(self.m(14.0), True, True, 6)       # 1.68 CPUs used
+        self.assertEqual(th.check["state"], "ok")
+        self.assertEqual(th.check["allowed_cpus"], 1.8)
+        self.assertEqual(th.check["measured_pct"], 28)
+        self.assertEqual(th.found, [])
+
+    def test_limit_that_does_not_hold_is_reported_once(self):
+        th = self.make()
+        th.tick(self.m(50.0), True, True, 6)
+        th.last_change = 0
+        for _ in range(10):
+            th.tick(self.m(50.0), True, True, 6)       # 6 CPUs used, 1.8 allowed: the 1.1.3 bug
+        self.assertEqual(th.check["state"], "over_limit")
+        self.assertEqual(len(th.found), 1)
+        self.assertEqual(th.found[0]["kind"], "limit_not_holding")
+
+    def test_one_odd_sample_is_not_an_alarm(self):
+        th = self.make()
+        th.tick(self.m(15.0), True, True, 6)
+        th.last_change = 0
+        for v in (14.0, 50.0, 14.0, 50.0, 14.0, 50.0, 14.0):
+            th.tick(self.m(v), True, True, 6)
+        self.assertNotEqual(th.check["state"], "over_limit")
+        self.assertEqual(th.found, [])
+
+    def test_no_check_right_after_a_change_or_while_verifying(self):
+        th = self.make()
+        for _ in range(10):
+            th.tick(self.m(50.0), True, True, 6)       # last_change is "now": the new limit needs a moment
+        self.assertIsNone(th.check["state"])
+        th.last_change = 0
+        for _ in range(10):
+            th.tick(dict(self.m(50.0), phase="awaiting_validated_parent_state"), True, True, 6)
+        self.assertNotEqual(th.check["state"], "over_limit")
+
+
+class SelfTestTests(unittest.TestCase):
+    """Self-test: 100/30/60/90 %, measured, then back to normal; the saved settings never change."""
+
+    def test_runs_measures_and_restores(self):
+        import copy
+        from unittest import mock
+        th = SmartTickTests.make(SmartTickTests())
+        th.cfg["throttle"].update(profile="custom", custom_cap=65)
+        saved = copy.deepcopy(th.cfg["throttle"])
+        clock = [1000.0]
+        full_hr = 1300.0
+        with mock.patch("siwdash.throttle.time.time", side_effect=lambda: clock[0]):
+            ok, _ = th.start_selftest(step_s=120)
+            self.assertTrue(ok)
+            for _ in range(int(4 * 120 / 5) + 10):
+                lvl = th.level
+                share = 1.0 if lvl is None else lvl / 100.0
+                th.tick({"idle_s": 999, "others_cpu": 0.0, "phase": "mining", "linux_ncpu": 12, "ncpu": 12,
+                         "miner_proc_pct": 50.0 * share, "hashrate": full_hr * share}, True, True, 6)
+                clock[0] += 5
+        t = th.selftest
+        self.assertEqual(t["state"], "done")
+        self.assertTrue(t["pass"], t["results"])
+        self.assertEqual([r["level"] for r in t["results"]], [None, 30, 60, 90])
+        self.assertEqual(th.cfg["throttle"], saved)       # never touches the saved settings
+        self.assertIsNone(th.override)
+
+    def test_a_limit_that_does_not_hold_fails_the_self_test(self):
+        from unittest import mock
+        th = SmartTickTests.make(SmartTickTests())
+        clock = [1000.0]
+        with mock.patch("siwdash.throttle.time.time", side_effect=lambda: clock[0]):
+            th.start_selftest(step_s=120)
+            for _ in range(int(4 * 120 / 5) + 10):
+                th.tick({"idle_s": 999, "others_cpu": 0.0, "phase": "mining", "linux_ncpu": 12, "ncpu": 12,
+                         "miner_proc_pct": 50.0, "hashrate": 1300.0}, True, True, 6)   # always full speed
+                clock[0] += 5
+        self.assertEqual(th.selftest["state"], "done")
+        self.assertFalse(th.selftest["pass"])
+
+
+class ReviewFixes114Tests(unittest.TestCase):
+    """Fixes from the in-project AI review of 1.1.4 (each test fails on the first 1.1.4 draft)."""
+
+    def m(self, **kw):
+        d = {"idle_s": 999, "others_cpu": 0.0, "phase": "mining", "linux_ncpu": 12, "ncpu": 12,
+             "miner_proc_pct": 50.0, "hashrate": 1300.0}
+        d.update(kw)
+        return d
+
+    def test_self_test_stops_when_the_cpu_overheats(self):
+        from unittest import mock
+        th = SmartTickTests.make(SmartTickTests())
+        th.cfg["throttle"].update(max_temp_c=85)
+        clock = [1000.0]
+        with mock.patch("siwdash.throttle.time.time", side_effect=lambda: clock[0]):
+            th.start_selftest(step_s=120)
+            for _ in range(6):
+                th.tick(self.m(cpu_temp=97), True, True, 6)
+                clock[0] += 5
+        self.assertNotEqual(th.selftest["state"], "running")
+        self.assertIn("cpu_hot", th.selftest["state"])
+        self.assertIsNone(th.override)
+        self.assertTrue(th.paused)                         # the normal safety pause took over
+
+    def test_self_test_stops_when_the_miner_stops(self):
+        th = SmartTickTests.make(SmartTickTests())
+        th.start_selftest(step_s=120)
+        th.tick(self.m(), True, True, 6)
+        th.tick(self.m(), False, False, 6)
+        self.assertNotEqual(th.selftest["state"], "running")
+        self.assertIsNone(th.override)
+
+    def test_mismatch_warning_at_most_every_half_hour(self):
+        from unittest import mock
+        th = LimitCheckTests.make(LimitCheckTests())
+        clock = [1000.0]
+        with mock.patch("siwdash.throttle.time.time", side_effect=lambda: clock[0]):
+            th.tick(LimitCheckTests.m(LimitCheckTests(), 50.0), True, True, 6)
+            th.last_change = 0
+            for i in range(720):                           # one hour, the reading flipping all the time
+                th.tick(LimitCheckTests.m(LimitCheckTests(), 50.0 if i % 7 else 14.0), True, True, 6)
+                clock[0] += 5
+        self.assertLessEqual(len(th.found), 2)
+        self.assertGreaterEqual(len(th.found), 1)
