@@ -60,7 +60,7 @@
 
   // ---------- API ----------
   async function api(path, body, retried) {
-    const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF': S.csrf }, body: JSON.stringify(body) } : {});
+    const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF': S.csrf, 'X-Siwdash-Source': 'panel' }, body: JSON.stringify(body) } : {});
     const j = await r.json().catch(() => ({}));
     if (r.status === 403 && body && !retried && /csrf/i.test(j.error || '')) {
       // the dashboard restarted (update or reboot): take its new token and send the same request again
@@ -454,13 +454,15 @@
         (f.length ? `<div class="row-between">${f.map(x => `<small>${x === 'percent' ? '<' : '≥'} <input type="number" data-k="${x}" value="${esc(r[x])}" min="1"> ${esc(t(x))}</small>`).join('')}</div>` : '') + '</div>'; }).join('');
     $('#toastOn').checked = !!a.windows_toast; $('#tgOn').checked = !!a.telegram.enabled; $('#tgChat').value = a.telegram.chat_id || '';
     $('#tgToken').value = ''; $('#tgState').textContent = a.telegram.bot_token_set ? t('tg_set') : t('tg_unset'); $('#cooldown').value = a.cooldown_minutes;
+    $('#repOn').checked = !S.cfg.report || S.cfg.report.enabled !== false;
   }
   const openDrawer = v => { $('#drawer').classList.toggle('open', v); $('#drawer').setAttribute('aria-hidden', !v); };
   $('#alertsBtn').onclick = () => openDrawer(true); $('#drawerClose').onclick = () => openDrawer(false);
   $('#saveAlerts').onclick = async () => {
     const rules = {}; $$('.rule').forEach(el => { const r = {}; el.querySelectorAll('[data-k]').forEach(i => r[i.dataset.k] = i.type === 'checkbox' ? i.checked : +i.value); rules[el.dataset.rule] = r; });
     try { const r = await api('/api/alerts/config', { rules, windows_toast: $('#toastOn').checked, cooldown_minutes: +$('#cooldown').value,
-      telegram: { enabled: $('#tgOn').checked, chat_id: $('#tgChat').value, bot_token: $('#tgToken').value } });
+      telegram: { enabled: $('#tgOn').checked, chat_id: $('#tgChat').value, bot_token: $('#tgToken').value },
+      report: { enabled: $('#repOn').checked } });
       S.cfg = r.config; renderRules(); toast('✓ ' + t('saved'), 'success'); } catch (e) { toast('✗ ' + e.message, 'error'); }
   };
   $$('[data-test]').forEach(b => b.onclick = async () => { $('#testResult').textContent = '…';
@@ -521,7 +523,20 @@
   $('#thLegend').innerHTML = '<span><i style="background:#22e5ff"></i><b data-i18n="th_cpu_series"></b></span><span><i style="background:#ff9b3d"></i><b data-i18n="th_others_series"></b></span><span><i style="background:#3dff9e"></i><b data-i18n="th_level_series"></b></span>';
   const RS_BAD = new Set(['cpu_hot', 'gpu_hot', 'ram_low']);
   const RS_GOOD = new Set(['full_power', 'cap', 'idle_boost', 'user_active_share', 'verify_boost']);
+  const CFG_LBL = { custom_cap: 'f_custom_cap', smart_active_cap: 'f_smart_active', smart_idle_cap: 'f_smart_idle', smart_idle_s: 'f_smart_idle_s',
+    verify_boost: 'f_verify_boost', huge_pages: 'f_huge', enabled: 'enabled', profile: 'sched_profile', schedule: 'schedule' };
+  function cfgVal(k, v) {
+    if (v === true) return '✓'; if (v === false) return '✗'; if (v == null) return '—';
+    if (k === 'profile') return tf('p_' + v, String(v).toUpperCase());
+    if (k === 'schedule') return (v || []).filter(w => w.enabled).map(w => `${w.start}-${w.end} ${w.cap != null ? w.cap + '%' : tf('p_' + w.profile, w.profile)}`).join('、') || '—';
+    return /cap$/.test(k) ? v + '%' : String(v);
+  }
   function thEvText(d) {
+    if (d.action === 'mismatch') return t('a_mismatch') + ' · ' + t('mm_text', { a: d.allowed_cpus, u: d.used_cpus });
+    if (d.action === 'config' && Array.isArray(d.changes)) {
+      const ch = d.changes.map(c => t('cfg_from', { k: tf(CFG_LBL[c.key] || ('f_' + c.key), c.key), from: cfgVal(c.key, c.from), to: cfgVal(c.key, c.to) }));
+      return t('a_config') + (ch.length ? ' · ' + ch.join('；') : '') + ' · ' + t(d.source === 'panel' ? 'src_panel' : 'src_api');
+    }
     const a = tf('a_' + d.action, d.action);
     const r = (d.reason || '').split(',').filter(Boolean).map(x => tf('rs_' + x, x)).join(' · ');
     const lvl = d.to === undefined ? '' : (d.to === null ? ' → ' + t('unlimited') : ' → ' + d.to + '%');
@@ -540,7 +555,9 @@
     const cores = (S.snap && S.snap.system && S.snap.system.cores) || [];
     FX.cores($('#thCores'), cores, t('core_grid'));
     const known = cores.filter(v => v != null); $('#ccAvg').textContent = known.length ? Math.round(known.reduce((a, b) => a + b, 0) / known.length) + '%' : '';
-    $('#thReasons').innerHTML = (th.resume_in_s != null ? `<span class="chip warn">${esc(t('th_resume_in', { n: th.resume_in_s }))}</span>` : '') +
+    const ck = th.check || {};
+    $('#thReasons').innerHTML = (ck.state === 'over_limit' ? `<span class="chip bad">${esc(t('chk_over', { a: ck.allowed_cpus, u: ck.used_cpus }))}</span>` : ck.state === 'ok' ? `<span class="chip good">${esc(t('chk_ok'))}</span>` : '') +
+      (th.resume_in_s != null ? `<span class="chip warn">${esc(t('th_resume_in', { n: th.resume_in_s }))}</span>` : '') +
       (th.reasons || []).map(r => `<span class="chip ${RS_BAD.has(r) ? 'bad' : RS_GOOD.has(r) ? 'good' : 'warn'}">${esc(tf('rs_' + r, r))}</span>`).join('');
     $$('#thProfile button').forEach(b => b.classList.toggle('on', b.dataset.p === th.configured_profile));
     const src = m.source === 'windows' ? t('src_windows') : m.source === 'demo' ? t('src_demo') : t('src_linux');
@@ -551,6 +568,7 @@
       ['m_total', pct(m.cpu_total), m.cpu_total, false],
       ['m_others', pct(th.others_ema ?? m.others_cpu), th.others_ema ?? m.others_cpu, (th.reasons || []).includes('heavy_apps')],
       ['m_miner', pct(m.miner_cpu), m.miner_cpu, false],
+      ['m_measured', (th.check && th.check.measured_pct != null) ? th.check.measured_pct + '%' : NA(), th.check ? th.check.measured_pct : null, !!(th.check && th.check.state === 'over_limit')],
       ['m_gpu', pct(m.gpu), m.gpu, (th.reasons || []).includes('gpu_busy')],
       ['m_ctemp', m.cpu_temp == null ? NA() : m.cpu_temp.toFixed(0) + ' °C', m.cpu_temp == null ? null : m.cpu_temp / 1.1, (th.reasons || []).includes('cpu_hot')],
       ['m_gtemp', m.gpu_temp == null ? NA() : m.gpu_temp.toFixed(0) + ' °C', m.gpu_temp == null ? null : m.gpu_temp / 1.1, (th.reasons || []).includes('gpu_hot')],
@@ -628,6 +646,7 @@
     if (v && !v.history) { try { await api('/api/whatsnew/seen', {}); } catch (e) { /* shown again next time */ } }
   }
   function goTo(where) {
+    if (where === 'throttle') { showPage('throttle'); return; }
     if (where === 'huge_pages') {
       showPage('throttle');
       const d = $('.th-adv'); if (d) d.open = true;

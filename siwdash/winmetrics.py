@@ -216,4 +216,7 @@ class MachineMetrics:
             out["gpu_temp"] = self.gpu["temp"]
             out["gpu_name"] = self.gpu["name"]
         out["cpu_temp"] = (w or {}).get("cpu_temp") if (w or {}).get("cpu_temp") is not None else (linux_system or {}).get("temp_c")
+        # measured inside Linux, where the CPU limit is applied: used to check that the limit really holds
+        out["miner_proc_pct"] = proc.get("cpu_pct")
+        out["linux_ncpu"] = len((linux_system or {}).get("cores") or []) or os.cpu_count()
         return out

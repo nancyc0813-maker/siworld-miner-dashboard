@@ -28,7 +28,10 @@ class WhatsNewTests(unittest.TestCase):
 
     def test_go_targets_are_known(self):
         for v, n in whatsnew.NOTES:
-            self.assertIn(n.get("go"), (None, "huge_pages"), v)
+            self.assertIn(n.get("go"), (None, "huge_pages", "throttle"), v)
+        app = open(os.path.join(os.path.dirname(__file__), "..", "siwdash", "web", "app.js"), encoding="utf-8").read()
+        for target in ("huge_pages", "throttle"):
+            self.assertIn("where === '%s'" % target, app)
 
     def test_dashboard_shows_it_and_records_it(self):
         with open(os.path.join(WEB, "app.js"), encoding="utf-8") as f:

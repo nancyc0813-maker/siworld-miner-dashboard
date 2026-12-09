@@ -183,6 +183,17 @@ def make_handler(cfg, col):
                     return self.send_json({"ok": False, "error": "controls disabled in config"}, 403)
                 ok, msg = col.control(str(body.get("action", "")), None if body.get("value") is None else str(body["value"]))
                 return self.send_json({"ok": ok, "message": msg, "job": col.miner.job}, 200 if ok else 400)
+            if p == "/api/throttle/selftest":
+                # try 100 / 30 / 60 / 90 % for a few minutes each and measure; saved settings are never changed
+                if body.get("stop"):
+                    col.throttle.stop_selftest("stopped")
+                    return self.send_json({"ok": True, "selftest": col.throttle.selftest})
+                try:
+                    step = max(60, min(900, int(body.get("step_s") or col.throttle.SELFTEST_STEP_S)))
+                except (TypeError, ValueError):
+                    step = col.throttle.SELFTEST_STEP_S
+                ok, msg = col.throttle.start_selftest(step)
+                return self.send_json({"ok": ok, "message": msg, "selftest": col.throttle.selftest}, 200 if ok else 409)
             if p == "/api/alerts/config":
                 return self.save_alerts(body)
             if p == "/api/alerts/test":
@@ -270,7 +281,13 @@ def make_handler(cfg, col):
                 col.throttle.write_dropin()   # e.g. huge pages on/off: applies on the miner's next start
             except OSError:
                 pass
-            col.broadcast("event", col.store.add_event("throttle", "info", {"action": "config", "profile": tc["profile"], "enabled": tc["enabled"]}))
+            # what changed, from what to what, and from where (the dashboard page marks its own requests;
+            # anything else, e.g. a script, shows as "api") - so a setting can always be traced back
+            changes = [{"key": k, "from": live.get(k), "to": tc.get(k)}
+                       for k in sorted(set(live) | set(tc)) if live.get(k) != tc.get(k)]
+            src = "panel" if self.headers.get("X-Siwdash-Source") == "panel" else "api"
+            col.broadcast("event", col.store.add_event("throttle", "info", {"action": "config", "profile": tc["profile"],
+                                                                               "enabled": tc["enabled"], "changes": changes, "source": src}))
             return self.send_json({"ok": True, "config": cfg.public_view()})
 
         def save_alerts(self, body):
@@ -299,6 +316,9 @@ def make_handler(cfg, col):
                         a["telegram"]["bot_token"] = str(tg["bot_token"]).strip()[:128]
                     if tg.get("clear_token"):
                         a["telegram"]["bot_token"] = ""
+                rp = body.get("report")          # anonymous problem reports on/off (1.1.4)
+                if isinstance(rp, dict) and "enabled" in rp:
+                    cfg.data.setdefault("report", {})["enabled"] = bool(rp["enabled"])
             except (TypeError, ValueError) as e:
                 return self.send_json({"ok": False, "error": str(e)}, 400)
             cfg.save()
