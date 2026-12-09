@@ -118,14 +118,17 @@ powershell -ExecutionPolicy Bypass -File \\wsl$\Ubuntu\home\<你的使用者>\.l
 設定檔：`~/.config/siworld-dashboard/config.json`（權限 600，首次啟動自動建立；範例見 [`config.example.json`](config.example.json)）。
 所有路徑都可改：`miner_bin`、`miner_home`（同 `SIWORLD_MINER_HOME`）、`service`、`package_dir`（含 BUILD.json / NETWORK.json 的安裝包資料夾，留空自動尋找）、`address_file`（選填，只能包含公開 `sivf1`/`si1p` 地址）、`port`。
 
-### 智慧讓位（預設：智能）
+### 智慧讓位（選用，預設關閉）
+
+新安裝一律照官方設定挖礦，工具不限制 CPU、不改執行緒。要限速（例如怕風扇吵）再到「讓位」頁打開 `enabled`。官方礦工會自動照官方升級步驟更新到 siworld.io 發布的最新版（`auto_update_miner`，預設開）；桌面程式也會自動更新到 GitHub 上發布的最新版。
 
 | 設定 | 預設 | 說明 |
 |---|---|---|
+| `enabled` | 關 | 打開才會限制礦工 CPU（以下各項都要先打開這個） |
 | `profile` | `smart` | `smart`（智能，見下）/ `max`（不限）/ `balanced`（75%）/ `eco`（55%）/ `custom` / `pause` |
 | `smart_active_cap` | 40 | 智能：你在用電腦（或讀不到閒置時間、顯示卡在忙）時，礦工最多用整機 40% |
 | `smart_idle_cap` / `smart_idle_s` | 90 / 60 | 智能：滑鼠鍵盤 60 秒沒動就加到 90%；常被打斷時等待時間會自動拉長（最多 300 秒） |
-| `verify_boost` | 開 | 礦工驗證新區塊那幾秒暫時加速（你在用電腦時最多比上限多 10%；其他程式忙時不加速） |
+| `verify_boost` | 關 | 礦工驗證新區塊那幾秒暫時加速（你在用電腦時最多比上限多 10%；其他程式忙時不加速） |
 | `heavy_app_percent` | 0（關） | 其他程式用掉整機 CPU 超過此值 → 暫停挖礦 |
 | `pause_gpu_percent` | 0（關） | GPU 忙碌超過此值 → 暫停 |
 | `max_temp_c` / `max_gpu_temp_c` | 95 / 0（關） | 讀得到溫度時，超過即暫停（Windows CPU 溫度需 LibreHardwareMonitor 或系統允許的 ACPI 感測器，否則顯示 n/a） |
@@ -133,7 +136,7 @@ powershell -ExecutionPolicy Bypass -File \\wsl$\Ubuntu\home\<你的使用者>\.l
 | `idle_only` / `idle_minutes` | 關 / 5 | 只在電腦閒置 N 分鐘後挖礦 |
 | `schedule` | 兩組範例（停用） | 例如夜間 00:00–08:00 MAX、平日白天 ECO；起訖相同（00:00→00:00）＝整天 |
 | `pause_method` | `quota` | `quota`：限流到 1%，節點保持連線；`stop`：停止服務釋放記憶體（只會重新啟動自己停掉的礦工） |
-| `low_priority` | 開 | 挖礦執行緒（`eng2-pow-*`）nice 19、服務 `CPUWeight=1`；節點與驗證執行緒維持一般優先權 |
+| `low_priority` | 關 | 挖礦執行緒（`eng2-pow-*`）nice 19、服務 `CPUWeight=1`；節點與驗證執行緒維持一般優先權 |
 
 運作方式：每 3 秒取樣，用 `systemctl --user set-property --runtime <service> CPUQuota=…` 即時調整（cgroup v2，不需重啟礦工）；降速 15 秒內、升速至少間隔 90 秒、暫停後需穩定 60 秒才恢復，避免忽快忽慢。cgroup 不可用時退回 SIGSTOP/SIGCONT 工作週期。**它永遠不會啟動你手動停止的礦工。**
 
@@ -211,7 +214,7 @@ curl -fsSL https://raw.githubusercontent.com/nancyc0813-maker/siworld-miner-dash
 
 Open <http://127.0.0.1:8787/>. A `systemd --user` service `siworld-dashboard.service` is created (enable lingering to keep it running without a terminal). On Windows run `windows/install-shortcut.ps1` (path printed by the installer) for Desktop and Start Menu shortcuts named SIWORLD 礦機 that open a standalone Edge/Chrome app window. Uninstall with `scripts/uninstall.sh [--purge]` and `windows/uninstall-shortcut.ps1`. Try it without a miner: `python3 -m siwdash --demo --port 8799`.
 
-**Configuration** lives in `~/.config/siworld-dashboard/config.json` (mode 600; see [`config.example.json`](config.example.json)). Every path, the service name and the port are configurable. Throttle defaults to **smart**: the miner uses at most 40% of the whole machine while you use the PC (or when idle time cannot be read, or the GPU is busy) and up to 90% after 60 idle seconds; it pauses above 95 °C CPU. The other pause rules (busy apps, GPU load, low RAM) are off by default and can be turned on. Changes are applied with `systemctl --user set-property --runtime … CPUQuota=` (no miner restart), with hysteresis (down within 15 s, up at most every 90 s, 60 s stable before resuming). It never starts a miner you stopped yourself. Note: inside WSL2 `nice` only affects Linux processes; the CPU quota is what actually yields to Windows apps.
+**Configuration** lives in `~/.config/siworld-dashboard/config.json` (mode 600; see [`config.example.json`](config.example.json)). Every path, the service name and the port are configurable. The throttle is **off** on a new install (the miner runs with the official settings); turn it on with `throttle.enabled`. When on, the default profile is **smart**: at most 40% of the whole machine while you use the PC and up to 90% after 60 idle seconds. Every miner start first removes the throttle's runtime CPU quota (the official miner checks its thread count against the CPUs it may use at start); the limit is applied again afterwards. It never starts a miner you stopped yourself. Note: inside WSL2 `nice` only affects Linux processes; the CPU quota is what actually yields to Windows apps.
 
 **Privacy & security** — the dashboard itself never connects to a wallet; no key, seed-phrase or password handling; no transfer or signing features (the optional “Create wallet” is the unmodified official web wallet on its own `127.0.0.1:8788` origin under a no-network CSP; the dashboard only receives the public address). AI agents are forbidden from reading or printing seeds, passwords or wallet files (`AGENTS.md`). The installers use HTTPS + SHA-256/SRI verification only, enable no telemetry, never touch the firewall / Defender / UAC, add no antivirus exclusions, open no inbound ports, and have no auto-update that runs unverified code. Only the miner's public payout address is displayed. Only `miner.log`, `session.json`, `node/service-status.json` and `node/native-block-events-*.jsonl` are read from the miner home (never `*.secret` or wallet files). Only whitelisted, validated argv commands are executed (no shell). Binds to 127.0.0.1 by default with Host-header checks, CSRF tokens and a strict CSP; LAN access is opt-in with a random token. Telegram tokens stay in the local config file and are never sent back to the browser. Public builds preset no payout address; the only address in this repository is the owner's own public payout address in the personal-build workflow (`.github/workflows/desktop.yml`). No IPs, usernames or machine paths; test fixtures are anonymised.
 

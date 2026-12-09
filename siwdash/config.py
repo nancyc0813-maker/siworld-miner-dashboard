@@ -33,6 +33,8 @@ DEFAULTS = {
     "history_days": 14,
     "public_stats": {"enabled": True, "base_url": "https://siworld.io", "interval_seconds": 60},
     "controls_enabled": True,
+    # keep the OFFICIAL miner on the newest version siworld.io publishes (official upgrade steps)
+    "auto_update_miner": True,
     # Smart auto-throttle (智慧讓位). Percentages are of the WHOLE machine (all logical CPUs).
     # Owner decision (2026-12-09): a new install runs the miner exactly with the official settings; every tool
     # feature that changes how the miner runs (CPU limits, schedule, boost, priority) is off until the user

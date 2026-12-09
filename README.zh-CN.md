@@ -118,14 +118,17 @@ powershell -ExecutionPolicy Bypass -File \\wsl$\Ubuntu\home\<你的使用者>\.l
 配置文件：`~/.config/siworld-dashboard/config.json`（权限 600，首次启动自动建立；范例见 [`config.example.json`](config.example.json)）。
 所有路径都可改：`miner_bin`、`miner_home`（同 `SIWORLD_MINER_HOME`）、`service`、`package_dir`（含 BUILD.json / NETWORK.json 的安装包文件夹，留空自动寻找）、`address_file`（选填，只能包含公开 `sivf1`/`si1p` 地址）、`port`。
 
-### 智能让位（默认：智能）
+### 智能让位（选用，默认关闭）
+
+新安装一律按官方设置挖矿，工具不限制 CPU、不改线程。要限速（例如怕风扇吵）再到「让位」页打开 `enabled`。官方矿工会自动按官方升级步骤更新到 siworld.io 发布的最新版（`auto_update_miner`，默认开）；桌面程序也会自动更新到 GitHub 上发布的最新版。
 
 | 设置 | 默认 | 说明 |
 |---|---|---|
+| `enabled` | 关 | 打开才会限制矿工 CPU（以下各项都要先打开这个） |
 | `profile` | `smart` | `smart`（智能，见下）/ `max`（不限）/ `balanced`（75%）/ `eco`（55%）/ `custom` / `pause` |
 | `smart_active_cap` | 40 | 智能：你在用电脑（或读不到闲置时间、显卡在忙）时，矿工最多用整机 40% |
 | `smart_idle_cap` / `smart_idle_s` | 90 / 60 | 智能：鼠标键盘 60 秒没动就加到 90%；常被打断时等待时间会自动拉长（最多 300 秒） |
-| `verify_boost` | 开 | 矿工验证新区块那几秒暂时加速（你在用电脑时最多比上限多 10%；其他程序忙时不加速） |
+| `verify_boost` | 关 | 矿工验证新区块那几秒暂时加速（你在用电脑时最多比上限多 10%；其他程序忙时不加速） |
 | `heavy_app_percent` | 0（关） | 其他程序用掉整机 CPU 超过此值 → 暂停挖矿 |
 | `pause_gpu_percent` | 0（关） | GPU 忙碌超过此值 → 暂停 |
 | `max_temp_c` / `max_gpu_temp_c` | 95 / 0（关） | 读得到温度时，超过即暂停（Windows CPU 温度需 LibreHardwareMonitor 或系统允许的 ACPI 感测器，否则显示 n/a） |
@@ -133,7 +136,7 @@ powershell -ExecutionPolicy Bypass -File \\wsl$\Ubuntu\home\<你的使用者>\.l
 | `idle_only` / `idle_minutes` | 关 / 5 | 只在电脑闲置 N 分钟后挖矿 |
 | `schedule` | 两组范例（停用） | 例如夜间 00:00–08:00 MAX、平日白天 ECO；起止相同（00:00→00:00）＝整天 |
 | `pause_method` | `quota` | `quota`：限流到 1%，节点保持连接；`stop`：停止服务释放内存（只会重新启动自己停掉的矿工） |
-| `low_priority` | 开 | 挖矿线程（`eng2-pow-*`）nice 19、服务 `CPUWeight=1`；节点与验证线程维持一般优先级 |
+| `low_priority` | 关 | 挖矿线程（`eng2-pow-*`）nice 19、服务 `CPUWeight=1`；节点与验证线程维持一般优先级 |
 
 运作方式：每 3 秒取样，用 `systemctl --user set-property --runtime <service> CPUQuota=…` 即时调整（cgroup v2，不需重启矿工）；降速 15 秒内、升速至少间隔 90 秒、暂停后需稳定 60 秒才恢复，避免忽快忽慢。cgroup 不可用时退回 SIGSTOP/SIGCONT 工作周期。**它永远不会启动你手动停止的矿工。**
 

@@ -570,26 +570,36 @@ struct UpdateInfo {
     page: String,
 }
 
-fn ver_tuple(v: &str) -> (u32, u32, u32) {
-    let n: Vec<u32> = v.trim_start_matches('v').split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect();
-    (n.first().copied().unwrap_or(0), n.get(1).copied().unwrap_or(0), n.get(2).copied().unwrap_or(0))
-}
 
-/// The personal build (address baked in) only ever updates to a personal installer ("Nancy" in the
-/// name), and the public build never picks one up, so an update can't swap one for the other.
+/// The public build never picks up a personal installer ("Nancy" in the name). The personal build takes a
+/// personal installer if a release has one, else the public one, but only once this PC is set up: then the
+/// owner's address is saved in state.json and in the miner's own config, and the public build keeps using it
+/// (it creates a wallet only when no address exists).
 fn installer_fits(name: &str) -> bool {
-    name.ends_with("-setup.exe") && (name.contains("Nancy") == common::preset_address().is_some())
+    if !name.ends_with("-setup.exe") {
+        return false;
+    }
+    if common::preset_address().is_none() {
+        return !name.contains("Nancy");
+    }
+    let st = common::load_state();
+    name.contains("Nancy") || (st.installed && common::is_full_address(&st.address))
 }
 
-/// Newest desktop (v2.x) release, test releases included: /releases/latest skips pre-releases and would
-/// point at the withdrawn v1 installers. Same choice as install.ps1 / install-mac.sh.
+/// The release everyone should run: the newest published (non-draft) release, test releases included
+/// (/releases/latest skips pre-releases). Same choice as install.ps1 / install-mac.sh. An installed app
+/// updates whenever its version differs from this one, whatever the numbers (owner decision).
 fn latest_release() -> Result<serde_json::Value, String> {
     let b = common::get_bytes(&format!("https://api.github.com/repos/{REPO}/releases?per_page=15"), 2)?;
     let v: serde_json::Value = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
     v.as_array()
-        .and_then(|a| a.iter().find(|r| !r["draft"].as_bool().unwrap_or(false) && r["tag_name"].as_str().unwrap_or("").starts_with("v2.")))
+        .and_then(|a| a.iter().find(|r| !r["draft"].as_bool().unwrap_or(false) && r["tag_name"].as_str().unwrap_or("").starts_with('v')))
         .cloned()
         .ok_or_else(|| "no desktop release".to_string())
+}
+
+fn same_version(tag: &str) -> bool {
+    tag.trim().trim_start_matches('v') == env!("CARGO_PKG_VERSION")
 }
 
 #[tauri::command]
@@ -604,9 +614,11 @@ async fn check_update() -> UpdateInfo {
         };
         let tag = r["tag_name"].as_str().unwrap_or("").to_string();
         let notes = r["body"].as_str().unwrap_or("").to_string();
-        let has_installer = r["assets"].as_array().map_or(false, |a| a.iter().any(|x| installer_fits(x["name"].as_str().unwrap_or(""))));
+        let has_installer = r["assets"].as_array().map_or(false, |a| {
+            a.iter().any(|x| installer_fits(x["name"].as_str().unwrap_or(""))) && a.iter().any(|x| x["name"].as_str() == Some("SHA256SUMS"))
+        });
         UpdateInfo {
-            available: has_installer && ver_tuple(&tag) > ver_tuple(env!("CARGO_PKG_VERSION")),
+            available: has_installer && !tag.is_empty() && !same_version(&tag),
             critical: notes.contains("[critical]"),
             notes: notes.lines().take(8).collect::<Vec<_>>().join("\n"),
             page: r["html_url"].as_str().unwrap_or("").to_string(),
@@ -631,9 +643,10 @@ async fn do_update(app: AppHandle) -> Result<(), String> {
                     (a["name"].as_str().unwrap_or("").to_string(), a["browser_download_url"].as_str().unwrap_or("").to_string())
                 })
             };
-            let (name, url) = find(&|n: &str| installer_fits(n) && n.contains("x64"))
+            let (name, url) = find(&|n: &str| installer_fits(n) && n.contains("Nancy") && n.contains("x64"))
+                .or_else(|| find(&|n: &str| installer_fits(n) && n.contains("x64")))
                 .or_else(|| find(&|n: &str| installer_fits(n)))
-                .ok_or(if common::preset_address().is_some() { "新版沒有個人版安裝檔（個人版不會換成公開版）" } else { "新版沒有 Windows 安裝檔" })?;
+                .ok_or("新版沒有可用的 Windows 安裝檔")?;
             let (_, sums_url) = find(&|n: &str| n == "SHA256SUMS").ok_or("新版沒有 SHA256SUMS")?;
             let sums = common::get_text(&sums_url, 3)?;
             let want = common::sum_for(&sums, &name).ok_or("SHA256SUMS 裡沒有安裝檔")?;
@@ -800,8 +813,25 @@ pub fn run() {
                 if st.installed && !st.distro.is_empty() {
                     // also repairs the sign-in entry after an update or a moved install
                     win::register_autostart();
-                    if ver_tuple(env!("CARGO_PKG_VERSION")) > ver_tuple(&st.version) {
-                        // the app was updated: bring the dashboard inside WSL to the same version (miner untouched)
+                    // automatic updates (owner decision): 3 minutes after start, then every 6 hours, install the
+                    // published release if this app's version differs from it (SHA-256 checked; mining keeps running)
+                    let ha = app.handle().clone();
+                    std::thread::spawn(move || loop {
+                        std::thread::sleep(std::time::Duration::from_secs(180));
+                        if !BUSY.load(std::sync::atomic::Ordering::SeqCst) {
+                            let u = tauri::async_runtime::block_on(check_update());
+                            if u.available {
+                                common::log(&format!("auto update: {} -> {}", env!("CARGO_PKG_VERSION"), u.latest));
+                                if let Err(e) = tauri::async_runtime::block_on(do_update(ha.clone())) {
+                                    common::log(&format!("auto update failed (retried later): {e}"));
+                                }
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(6 * 3600 - 180));
+                    });
+                    if st.version != env!("CARGO_PKG_VERSION") {
+                        // the app changed version: bring the dashboard inside WSL to the same version and the official
+                        // miner to the latest verified one (official upgrade steps)
                         let hr = app.handle().clone();
                         std::thread::spawn(move || {
                             // claim BUSY only if nothing else holds it; released even if the refresh panics
@@ -879,9 +909,9 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert!(super::ver_tuple("v2.0.1") > super::ver_tuple("2.0.0"));
-        assert!(super::ver_tuple("v2.0.0") == super::ver_tuple("2.0.0"));
-        assert!(super::ver_tuple("v1.1.3") < super::ver_tuple("2.0.0"));
+        let me = env!("CARGO_PKG_VERSION");
+        assert!(super::same_version(&format!("v{me}")) && super::same_version(me));
+        assert!(!super::same_version("v0.0.1"));
     }
 }
 

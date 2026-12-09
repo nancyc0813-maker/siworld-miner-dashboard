@@ -277,6 +277,7 @@ class Collector:
             "throttle": self.throttle.view(),
             "setup": self.setup_view(st, svc),
             "health": self.health_view(st, local_h, tip),
+            "miner_update": self.updater.view() if getattr(self, "updater", None) else None,
         }
         return snap
 
@@ -391,6 +392,9 @@ class Collector:
             except OSError as e:
                 self.throttle.last_error = "drop-in: %s" % e
         threading.Thread(target=self.public_loop, daemon=True).start()
+        from .autoupdate import MinerUpdater
+        self.updater = MinerUpdater(self.cfg, self.miner, self.store, self.broadcast, self.stop_evt)
+        threading.Thread(target=self.updater.loop, daemon=True).start()
         self.first = True
         self.poll_logs()
         self.first = False
