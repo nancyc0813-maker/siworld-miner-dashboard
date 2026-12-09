@@ -1,6 +1,6 @@
 [package]
 name = "siworld-miner-app"
-version = "2.1.7"
+version = "2.1.8"
 description = "SIWORLD 礦機 — one-click desktop app for the official SIWORLD CPU miner"
 edition = "2021"
 license = "MIT"

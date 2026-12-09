@@ -345,10 +345,18 @@ class Throttle:
                 self.stopped_by_throttle = False
         if not running_ok:
             self.status, self.reasons = "standby", ["miner_stopped"]
+            if self.level is not None or self.paused or not self.__dict__.get("_lifted"):
+                # The miner checks its thread count against the CPUs it may use WHEN IT STARTS, and a CPU
+                # quota counts as fewer CPUs ("threads must be 1..4"). Lift our quota while it is not running
+                # so a start or watchdog restart never fails; the limit is applied again once it runs.
+                ok, how = self._set_quota(None)
+                self.log("level", {"from": self.level, "to": None, "reason": "miner_not_running", "how": how})
+                self._lifted = True
             self.level, self.paused = None, False
             if self.duty:
                 self._duty(None)
             return
+        self._lifted = False
         target, pause, reasons, profile = decide(tc, m, self.state, now)
         self.profile, self.reasons = profile, reasons
         hyst = tc.get("hysteresis", 8)

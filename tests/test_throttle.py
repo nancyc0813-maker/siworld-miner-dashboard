@@ -176,6 +176,18 @@ class SmartTickTests(unittest.TestCase):
         th._apply = apply
         return th
 
+    def test_quota_lifted_while_miner_not_running(self):
+        th = self.make()
+        lifted = []
+        th._set_quota = lambda level: (lifted.append(level), (True, "test"))[1]
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 40)
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, False)   # miner restarting: no quota, so start never fails
+        self.assertEqual(lifted, [None])
+        self.assertIsNone(th.level)
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, False)   # only once
+        self.assertEqual(lifted, [None])
+
     def test_back_to_pc_drops_immediately(self):
         th = self.make()
         th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
