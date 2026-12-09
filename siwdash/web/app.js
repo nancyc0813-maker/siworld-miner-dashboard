@@ -244,6 +244,7 @@
     C.donut($('#memDonut'), [{ v: rss || 0, c: '#22e5ff', glow: true }, { v: Math.max(0, (used || 0) - (rss || 0)), c: '#b14dff' }, { v: mem.available || 0, c: 'rgba(255,255,255,.14)' }]);
     setText('#rss', bytes(rss)); setText('#memOther', used != null ? bytes(Math.max(0, used - (rss || 0))) : NA()); setText('#memAvail', bytes(mem.available));
     setText('#fastNeed', bytes(hw.fast_memory_bytes));
+    setText('#hugeMem', (sys.proc || {}).huge_pages_bytes == null ? NA() : bytes(sys.proc.huge_pages_bytes));
     const rx = $('#rxTag'); rx.textContent = st.randomx_mode ? 'RandomX ' + st.randomx_mode.toUpperCase() + (st.randomx_preference ? ' · pref ' + st.randomx_preference : '') : NA(); rx.className = 'tag ' + (st.randomx_mode === 'fast' ? 'good' : st.randomx_mode ? 'warn' : '');
     setText('#threads', st.threads == null ? NA() : st.threads + (hw.maximum_threads ? ' / ' + hw.maximum_threads : ''));
     setText('#uptime', dur(s.uptime_ms != null ? s.uptime_ms / 1000 : null));
@@ -578,7 +579,10 @@
       body.schedule = $$('#thSched .sched').map(r => ({ enabled: r.querySelector('[data-s=enabled]').checked, start: r.querySelector('[data-s=start]').value,
         end: r.querySelector('[data-s=end]').value, profile: r.querySelector('[data-s=profile]').value, cap: r.querySelector('[data-s=cap]').value || null, days: $$('#thSched .sched[data-n="' + r.dataset.n + '"] .days button.on').map(b => +b.dataset.d) }));
     }
-    try { const r = await api('/api/throttle/config', body); S.cfg = r.config; fillThrottleForm(); if (body.profile) $$('#thProfile button').forEach(b => b.classList.toggle('on', b.dataset.p === body.profile)); toast('✓ ' + t('saved'), 'success', 2000); }
+    const hugeBefore = !!(S.cfg && S.cfg.throttle && S.cfg.throttle.huge_pages);
+    try { const r = await api('/api/throttle/config', body); S.cfg = r.config; fillThrottleForm(); if (body.profile) $$('#thProfile button').forEach(b => b.classList.toggle('on', b.dataset.p === body.profile)); toast('✓ ' + t('saved'), 'success', 2000);
+      // huge pages apply on the miner's next start: offer the restart, never do it without asking
+      if ('huge_pages' in body && !!body.huge_pages !== hugeBefore) control('service', 'restart', t('huge_restart'), t('huge_restart_b')); }
     catch (e) { toast('✗ ' + e.message, 'error'); }
   }
   $('#thEnabled').onchange = e => saveThrottle({ enabled: e.target.checked });
