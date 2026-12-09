@@ -156,6 +156,9 @@ else
     [ "$BHASH" = "$(sha256sum "$TMP/x/bin/siworld-miner" | awk '{print $1}')" ] || die "binary hash differs from BUILD.json. Refusing to install."
     say "miner binary SHA-256 verified against SHA256SUMS + BUILD.json: $BHASH"
     mkdir -p "$BIN_DIR"
+    # keep the verified official build metadata so the dashboard can show version and integrity (BUILD.json etc.)
+    PKGMETA="$DATA/miner-package"
+    mkdir -p "$PKGMETA" && cp -f "$TMP/x/BUILD.json" "$TMP/x/NETWORK.json" "$TMP/x/SHA256SUMS" "$PKGMETA/" 2>/dev/null || true
     RESTART_MINER=0
     if [ -x "$MINER" ] && [ "$(sha256sum "$MINER" | awk '{print $1}')" = "$BHASH" ]; then
       say "miner already installed and identical: $MINER"

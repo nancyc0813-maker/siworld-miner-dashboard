@@ -19,7 +19,12 @@ DROPIN_NAME = "50-siwdash-priority.conf"
 # The miner's own block verification (ZK proofs, 4 rayon threads) must not be starved: only the hashing
 # threads (named eng2-pow-*) are niced at run time, so the unit itself no longer sets Nice=19.
 # Nice/CPUWeight only rank processes inside the WSL VM; Windows programs are protected by the CPU quota.
-DROPIN = "# Written by SIWORLD Miner Dashboard.\n[Service]\nCPUWeight=1\n"
+DROPIN = "# Written by SIWORLD Miner Dashboard.\n[Service]\n"
+# The official miner checks its thread count against the CPUs it may use WHEN IT STARTS, and a cgroup CPU quota
+# counts as fewer CPUs ("Search threads must be 1..4"): every start (ours, systemd's automatic restart, a reboot,
+# the desktop app) first removes the dashboard's runtime quota; the dashboard applies its limit again afterwards.
+DROPIN_LIFT = "ExecStartPre=-/bin/sh -c 'systemctl --user set-property --runtime %n CPUQuota= || true'\n"
+DROPIN_LOW = "CPUWeight=1\n"
 # Optional: let glibc back the RandomX dataset with transparent huge pages (no root, no reserved memory).
 DROPIN_THP = "Environment=GLIBC_TUNABLES=glibc.malloc.hugetlb=1\n"
 # Phases where the miner is not hashing but verifying/preparing: give it room so it gets back to hashing sooner.
@@ -27,7 +32,8 @@ VERIFY_PHASES = ("awaiting_validated_parent_state", "preparing", "refilling")
 
 
 def dropin_text(tc):
-    return DROPIN + (DROPIN_THP if tc.get("huge_pages") else "")
+    return (DROPIN + DROPIN_LIFT + (DROPIN_LOW if tc.get("low_priority", True) else "")
+            + (DROPIN_THP if tc.get("huge_pages") else ""))
 
 
 def _run(argv, timeout=20):
@@ -293,9 +299,8 @@ class Throttle:
             self.log("low_priority", {"pid": pid, "reniced": n})
 
     def write_dropin(self):
-        """Persist CPUWeight=1 (and optional huge pages) for future starts. Does not start or restart anything."""
-        if not self.tc().get("low_priority", True):
-            return False
+        """Persist the start-time quota lift, CPUWeight=1 and optional huge pages for future starts.
+        Does not start or restart anything."""
         d = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "systemd", "user", self.unit + ".d")
         p = os.path.join(d, DROPIN_NAME)
         want = dropin_text(self.tc())
@@ -357,6 +362,10 @@ class Throttle:
                 self._duty(None)
             return
         self._lifted = False
+        if (self.level is not None or self.paused) and not self.stopped_by_throttle and now - self.__dict__.get("_asserted", 0) >= 60:
+            # a quick restart (missed by this loop) removed the limit at start: put it back without logging
+            self._set_quota(self.level if not self.paused else tc.get("pause_level", 1))
+            self._asserted = now
         target, pause, reasons, profile = decide(tc, m, self.state, now)
         self.profile, self.reasons = profile, reasons
         hyst = tc.get("hysteresis", 8)

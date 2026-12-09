@@ -271,5 +271,15 @@ class ScheduleCap(unittest.TestCase):
         self.assertLessEqual(decide(c, {"idle_s": 999, "ncpu": 12}, {"others_ema": 0.0}, at(5))[0], 80)
         self.assertGreater(decide(c, {"idle_s": 999, "ncpu": 12}, {"others_ema": 0.0}, at(14))[0], 80)
 
+
+class DropIn(unittest.TestCase):
+    def test_every_start_lifts_the_quota(self):
+        from siwdash.throttle import dropin_text
+        t = dropin_text({"low_priority": False})
+        self.assertIn("ExecStartPre=-", t)
+        self.assertIn("CPUQuota=", t)
+        self.assertNotIn("CPUWeight", t)
+        self.assertIn("CPUWeight=1", dropin_text({}))
+
 if __name__ == "__main__":
     unittest.main()

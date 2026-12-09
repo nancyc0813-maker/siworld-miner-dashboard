@@ -57,11 +57,19 @@
   }
 
   // ---------- API ----------
-  async function api(path, body) {
+  async function api(path, body, retried) {
     const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF': S.csrf }, body: JSON.stringify(body) } : {});
     const j = await r.json().catch(() => ({}));
+    if (r.status === 403 && body && !retried && /csrf/i.test(j.error || '')) {
+      // the dashboard restarted (update or reboot): take its new token and send the same request again
+      await refreshToken();
+      return api(path, body, true);
+    }
     if (!r.ok) throw new Error(j.error || j.message || r.status);
     return j;
+  }
+  async function refreshToken() {
+    try { const b = await (await fetch('/api/bootstrap', { cache: 'no-store' })).json(); if (b.csrf) S.csrf = b.csrf; return b; } catch (e) { return null; }
   }
 
   function toast(msg, kind = 'info', ms = 4500) {
@@ -137,6 +145,10 @@
   }
 
   function render(s) {
+    // the dashboard was updated underneath this page: load the new page (code and token) by itself
+    const dv = (s.static || {}).dashboard_version;
+    if (dv && S.pageVer && dv !== S.pageVer && !S.reloading) { S.reloading = true; setTimeout(() => location.reload(), 300); }
+    if (dv && !S.pageVer) S.pageVer = dv;
     S.snap = s;
     const st = s.status || {}, hw = st.hardware || {}, hr = st.hashrate || {}, sys = s.system || {}, node = s.node || {}, net = s.network || {}, pub = s.public || {}, eco = s.economics || {}, stc = s.static || {};
     // header
@@ -576,8 +588,8 @@
   // ---------- live stream ----------
   function connect() {
     const es = new EventSource('/api/stream');
-    es.onopen = () => { S.connected = true; $('#live').classList.add('on'); $('#liveText').textContent = 'LIVE'; FX.boot.line('sse', 'open event stream /api/stream', true); FX.boot.finish(); };
-    es.onerror = () => { S.connected = false; $('#live').classList.remove('on'); $('#liveText').textContent = 'OFFLINE'; FX.boot.line('sse', 'open event stream /api/stream', false); FX.boot.finish(); };
+    es.onopen = () => { if (S.wasOffline) { S.wasOffline = false; refreshToken(); } S.connected = true; $('#live').classList.add('on'); $('#liveText').textContent = 'LIVE'; FX.boot.line('sse', 'open event stream /api/stream', true); FX.boot.finish(); };
+    es.onerror = () => { S.wasOffline = true; S.connected = false; $('#live').classList.remove('on'); $('#liveText').textContent = 'OFFLINE'; FX.boot.line('sse', 'open event stream /api/stream', false); FX.boot.finish(); };
     es.addEventListener('snapshot', m => render(JSON.parse(m.data)));
     es.addEventListener('log', m => addLog(JSON.parse(m.data)));
     es.addEventListener('chain', m => { S.chain = JSON.parse(m.data); renderChain(); });

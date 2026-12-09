@@ -182,6 +182,7 @@ class RealMiner:
         if self.cfg.get("package_dir"):
             cands.append(os.path.expanduser(self.cfg["package_dir"]))
         home = os.path.expanduser("~")
+        cands.append(os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local/share"), "siworld-dashboard", "miner-package"))   # install.sh
         cands += sorted(glob.glob(os.path.join(home, "siworld-miner-*")) + glob.glob(os.path.join(home, "*", "siworld-miner-*")), reverse=True)
         for d in cands:
             b, n = os.path.join(d, "BUILD.json"), os.path.join(d, "NETWORK.json")
