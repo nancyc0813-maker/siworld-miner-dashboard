@@ -605,10 +605,22 @@ const UPDATE_CHECK_S: u64 = 600;
 #[cfg_attr(not(windows), allow(dead_code))]
 const DASHBOARD_SYNC_S: u64 = 600;
 
-/// The dashboard must run exactly this app's version; an unreadable version counts as different.
+/// The dashboard must run exactly this app's version. If its version cannot be read, refresh only when this app
+/// has not already brought it up to date (otherwise an unreadable file would reinstall it every 10 minutes).
 #[cfg_attr(not(windows), allow(dead_code))]
-fn dashboard_needs_refresh(installed: Option<&str>, app: &str) -> bool {
-    installed.map(|v| v.trim() != app).unwrap_or(true)
+fn dashboard_needs_refresh(installed: Option<&str>, recorded: &str, app: &str) -> bool {
+    match installed {
+        Some(v) => v.trim() != app,
+        None => recorded.trim() != app,
+    }
+}
+
+/// A few seconds to a couple of minutes, different on every PC, so PCs behind one internet address do not all
+/// ask GitHub at the same moment.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn jitter_s() -> u64 {
+    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    (n as u64 ^ std::process::id() as u64) % 120
 }
 
 /// Seconds to wait before the next dashboard refresh attempt: quick retries first, then every 10 minutes.
@@ -853,7 +865,7 @@ pub fn run() {
                                 }
                             }
                         }
-                        std::thread::sleep(std::time::Duration::from_secs(UPDATE_CHECK_S - 180));
+                        std::thread::sleep(std::time::Duration::from_secs(UPDATE_CHECK_S - 180 + jitter_s()));
                     });
                     // The dashboard inside WSL is forced to this app's version: checked at start and every 10
                     // minutes, whatever happened before (a failed refresh, an older app, a manual change). A mismatch
@@ -874,7 +886,7 @@ pub fn run() {
                                 let release = Release;
                                 let st = common::load_state();
                                 let have = win::dashboard_version(&st.distro, &st.user);
-                                if dashboard_needs_refresh(have.as_deref(), env!("CARGO_PKG_VERSION")) {
+                                if dashboard_needs_refresh(have.as_deref(), &st.version, env!("CARGO_PKG_VERSION")) {
                                     common::log(&format!("dashboard {} -> {}: updating", have.as_deref().unwrap_or("unknown"), env!("CARGO_PKG_VERSION")));
                                     let r = std::panic::catch_unwind(|| win::refresh_dashboard(&st))
                                         .unwrap_or_else(|_| Err("refresh panicked".into()));
@@ -939,11 +951,13 @@ pub fn run() {
 mod tests {
     #[test]
     fn dashboard_is_forced_to_the_app_version() {
-        assert!(!super::dashboard_needs_refresh(Some("1.1.3"), "1.1.3"));
-        assert!(!super::dashboard_needs_refresh(Some(" 1.1.3\n"), "1.1.3"));
-        assert!(super::dashboard_needs_refresh(Some("1.1.1"), "1.1.3"));
-        assert!(super::dashboard_needs_refresh(Some("2.1.7"), "1.1.3")); // any difference, not only older
-        assert!(super::dashboard_needs_refresh(None, "1.1.3"));
+        assert!(!super::dashboard_needs_refresh(Some("1.1.3"), "1.1.1", "1.1.3"));
+        assert!(!super::dashboard_needs_refresh(Some(" 1.1.3\n"), "1.1.3", "1.1.3"));
+        assert!(super::dashboard_needs_refresh(Some("1.1.1"), "1.1.3", "1.1.3")); // the file wins over the record
+        assert!(super::dashboard_needs_refresh(Some("2.1.7"), "1.1.3", "1.1.3")); // any difference, not only older
+        assert!(super::dashboard_needs_refresh(None, "1.1.1", "1.1.3"));
+        assert!(!super::dashboard_needs_refresh(None, "1.1.3", "1.1.3")); // unreadable, already refreshed: no loop
+        assert!(super::jitter_s() < 120);
         assert_eq!(super::UPDATE_CHECK_S, 600);
         assert_eq!(super::DASHBOARD_SYNC_S, 600);
     }

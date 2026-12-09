@@ -103,7 +103,8 @@ def make_handler(cfg, col):
                     "csrf": CSRF, "config": cfg.public_view(), "snapshot": col.snapshot,
                     "logs": list(col.logs)[-1500:], "events": col.store.events(300),
                     "chain": col.public_view(), "server_time": int(time.time() * 1000),
-                    "whatsnew": whatsnew.unseen(col.store.kv_get("whatsnew_seen"))})
+                    "whatsnew": whatsnew.unseen(col.store.kv_get("whatsnew_seen")),
+                    "whatsnew_history": whatsnew.history()})
             if p == "/api/history":
                 rng = min(max(_qint(q, "range", 3600), 300), 30 * 86400)
                 return self.send_json(col.store.history(rng, min(max(_qint(q, "points", 360), 10), 2000)))

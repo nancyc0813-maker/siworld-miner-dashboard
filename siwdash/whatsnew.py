@@ -8,6 +8,7 @@ from . import __version__
 # oldest first
 NOTES = [
     ("1.1.2", {
+        "go": "huge_pages",   # optional: a button that takes the user straight to the setting
         "zh": {"changes": ["「讓位 → 進階設定」新增「大分頁記憶體（可加速）」開關，預設關閉。",
                            "「挖礦 → 記憶體」多一行「大分頁使用」，看得到礦工實際用了多少大分頁記憶體。"],
                "todo": ["不用做任何事。",
@@ -52,3 +53,8 @@ def unseen(seen, current=__version__):
     """Entries newer than the version the user last acknowledged, up to the running one (oldest first)."""
     base = _vt(seen or BASELINE)
     return [{"version": v, "notes": n} for v, n in NOTES if base < _vt(v) <= _vt(current)]
+
+
+def history(current=__version__):
+    """Every release note up to the running version (oldest first), for the "update history" view."""
+    return [{"version": v, "notes": n} for v, n in NOTES if _vt(v) <= _vt(current)]

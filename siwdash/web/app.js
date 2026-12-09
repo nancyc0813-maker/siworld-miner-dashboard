@@ -28,10 +28,12 @@
   const t = (k, v) => { let s = (I18N[S.lang] || I18N.zh)[k] ?? I18N.zh[k] ?? k; if (v) for (const [a, b] of Object.entries(v)) s = s.split('{' + a + '}').join(b); return s; };
   function applyLang() {
     document.documentElement.lang = LANG_HTML[S.lang] || 'en';
+    if (S.wnView) setTimeout(renderWn, 0);
     $$('[data-i18n]').forEach(e => e.textContent = t(e.dataset.i18n));
     $$('[data-i18n-ph]').forEach(e => e.placeholder = t(e.dataset.i18nPh));
     $$('[data-i18n-title]').forEach(e => e.title = t(e.dataset.i18nTitle));
     $('#langBtn').textContent = LANG_BTN[S.lang] || 'EN'; $('#langBtn').setAttribute('aria-label', t('k_lang'));
+    $('#wnLang').textContent = LANG_BTN[S.lang] || 'EN'; $('#wnLang').setAttribute('aria-label', t('k_lang'));
     renderRules(); fillThrottleForm(); if (S.snap) render(S.snap); renderTimeline(); renderLogs(true); if (S.chain) renderChain();
     updFx(); (window.SIW ? SIW.onLang : []).forEach(f => f()); moveInd();
   }
@@ -472,7 +474,7 @@
   $('#helpClose').onclick = () => $('#help').hidden = true;
   document.addEventListener('keydown', e => {
     if (e.target.matches('input,select,textarea')) { if (e.key === 'Escape') e.target.blur(); return; }
-    if (e.key === 'Escape') { $('#help').hidden = true; $('#modal').hidden = true; openDrawer(false); }
+    if (e.key === 'Escape') { $('#help').hidden = true; $('#modal').hidden = true; openDrawer(false); closeWn(); }
     else if (e.key === '?') $('#help').hidden = false;
     else if (e.key === '/') { e.preventDefault(); showPage('logs'); $('#logSearch').focus(); }
     else if ('1234'.includes(e.key) && e.key.length === 1) setRange([3600, 21600, 86400, 604800][+e.key - 1]);
@@ -601,18 +603,42 @@
     es.addEventListener('alert_delivery', m => { const d = JSON.parse(m.data); for (const [k, v] of Object.entries(d.results || {})) if (!v.ok) toast(`${k} ✗ ${v.detail}`, 'error'); });
   }
 
-  // after an update: what changed and what the user has to do (once per version)
-  function showWhatsNew(list) {
-    if (!list || !list.length) return;
+  // After an update: what changed and what the user has to do. Shown once per version ("Got it", Esc or a
+  // "take me there" button all count as read); the footer link shows the whole history again at any time.
+  function renderWn() {
+    const v = S.wnView; if (!v) return;
     const pick = n => n[S.lang] || n.zh;
-    const latest = list[list.length - 1].version;
-    $('#wnTitle').textContent = t('wn_title', { v: latest });
-    $('#wnBody').innerHTML = list.slice().reverse().map(e => { const n = pick(e.notes);
+    $('#wnTitle').textContent = v.history ? t('wn_history') : t('wn_title', { v: v.list[v.list.length - 1].version });
+    $('#wnBody').innerHTML = v.list.slice().reverse().map(e => { const n = pick(e.notes);
       return `<section class="wn"><h4>v${esc(e.version)}</h4><b>${esc(t('wn_changes'))}</b><ul>${(n.changes || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` +
-        `<b>${esc(t('wn_todo'))}</b><ul>${(n.todo || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul></section>`; }).join('');
-    $('#whatsnew').hidden = false;
-    $('#wnOk').onclick = async () => { $('#whatsnew').hidden = true; try { await api('/api/whatsnew/seen', {}); } catch (e) { /* shown again next time */ } };
+        `<b>${esc(t('wn_todo'))}</b><ul>${(n.todo || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` +
+        (e.notes.go ? `<button type="button" class="btn ghost wn-go" data-go="${esc(e.notes.go)}">${esc(t('wn_go'))}</button>` : '') + '</section>'; }).join('');
+    $$('#wnBody [data-go]').forEach(b => b.onclick = () => { closeWn(); goTo(b.dataset.go); });
   }
+  function openWn(list, history) {
+    if (!list || !list.length) return;
+    S.wnView = { list, history: !!history }; renderWn();
+    $('#whatsnew').hidden = false; $('#wnOk').focus();
+  }
+  async function closeWn() {
+    if ($('#whatsnew').hidden) return;
+    $('#whatsnew').hidden = true;
+    const v = S.wnView; S.wnView = null;
+    if (v && !v.history) { try { await api('/api/whatsnew/seen', {}); } catch (e) { /* shown again next time */ } }
+  }
+  function goTo(where) {
+    if (where === 'huge_pages') {
+      showPage('throttle');
+      const d = $('.th-adv'); if (d) d.open = true;
+      const sw = $('#thForm [data-k="huge_pages"]'); const lab = sw && sw.closest('label');
+      if (lab) { lab.scrollIntoView({ block: 'center' }); lab.classList.add('flash'); setTimeout(() => lab.classList.remove('flash'), 4000); }
+    }
+  }
+  $('#wnOk').onclick = closeWn;
+  $('#wnLang').onclick = () => $('#langBtn').click();
+  $('#whatsnew').addEventListener('click', e => { if (e.target.id === 'whatsnew') closeWn(); });
+  $('#wnHistory').onclick = e => { e.preventDefault(); openWn(S.wnHistory, true); };
+
   async function boot() {
     FX.init(); FX.seg(); updFx();
     updSound(); setFollow(true);
@@ -623,7 +649,7 @@
       applyLang(); fillThrottleForm();
       if (b.snapshot && b.snapshot.ts) render(b.snapshot);
       renderChain(); renderTimeline(); renderLogs(true);
-      showWhatsNew(b.whatsnew);
+      S.wnHistory = b.whatsnew_history || []; openWn(b.whatsnew);
       const vn = (b.snapshot && b.snapshot.static || {}).verify_network;
       if (vn) FX.boot.line('pins', 'verify genesis + bootstrap pins', !!vn.ok);
     } catch (e) { $('#banner').hidden = false; $('#banner').textContent = 'API: ' + e.message; applyLang(); FX.boot.line('api', 'GET /api/bootstrap', false); }

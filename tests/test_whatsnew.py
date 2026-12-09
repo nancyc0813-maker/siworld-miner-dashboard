@@ -23,17 +23,24 @@ class WhatsNewTests(unittest.TestCase):
         self.assertEqual(whatsnew.unseen("1.1.3", "1.1.3"), [])
         self.assertEqual([e["version"] for e in whatsnew.unseen(None, "1.1.2")], ["1.1.2"])
 
+    def test_history_has_every_release_up_to_now(self):
+        self.assertEqual([e["version"] for e in whatsnew.history("1.1.3")], ["1.1.2", "1.1.3"])
+
+    def test_go_targets_are_known(self):
+        for v, n in whatsnew.NOTES:
+            self.assertIn(n.get("go"), (None, "huge_pages"), v)
+
     def test_dashboard_shows_it_and_records_it(self):
         with open(os.path.join(WEB, "app.js"), encoding="utf-8") as f:
             app = f.read()
         with open(os.path.join(WEB, "index.html"), encoding="utf-8") as f:
             html = f.read()
         self.assertIn('id="whatsnew"', html)
-        self.assertIn("showWhatsNew(b.whatsnew)", app)
+        self.assertIn("openWn(b.whatsnew)", app)
         self.assertIn("/api/whatsnew/seen", app)
         with open(os.path.join(WEB, "i18n.js"), encoding="utf-8") as f:
             i18n = f.read()
-        for k in ("wn_title", "wn_changes", "wn_todo", "wn_ok"):
+        for k in ("wn_title", "wn_changes", "wn_todo", "wn_ok", "wn_go", "wn_history"):
             self.assertEqual(len(re.findall(r'(?:^|[\s{,])%s:"' % k, i18n)), 3, k)
 
 
