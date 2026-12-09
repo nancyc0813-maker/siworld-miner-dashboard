@@ -127,14 +127,27 @@ fi
 
 # ---------- 2. official miner ----------
 MINER="$BIN_DIR/siworld-miner"
-if [ "${SIWDASH_NO_MINER:-0}" = "1" ]; then
-  say "skipping miner download (SIWDASH_NO_MINER=1)"
-else
+PAGE=""
+if [ "${SIWDASH_NO_MINER:-0}" != "1" ]; then
   # the official Linux miner moved from sivault.html to mining.html (2026-12-09); read both
   say "looking up the official miner on $SITE/mining.html"
   PAGE="$(curl_get --max-time 30 "$SITE/mining.html" || true)
 $(curl_get --max-time 30 "$SITE/sivault.html" || true)"
-  printf '%s' "$PAGE" | grep -q 'siworld' || die "cannot reach $SITE (network or TLS). Re-run when the network is back."
+  if ! printf '%s' "$PAGE" | grep -q 'siworld'; then
+    # A dashboard update must not depend on siworld.io being reachable at that moment: keep the miner that is
+    # already installed (the dashboard's automatic miner update tries again later). A first install, or a
+    # miner-only update, still stops here.
+    if [ -x "$MINER" ] && [ "${SIWDASH_MINER_ONLY:-0}" != 1 ]; then
+      warn "cannot reach $SITE right now: keeping the installed miner ($MINER) and updating the dashboard only"
+      SIWDASH_NO_MINER=1
+    else
+      die "cannot reach $SITE (network or TLS). Re-run when the network is back."
+    fi
+  fi
+fi
+if [ "${SIWDASH_NO_MINER:-0}" = "1" ]; then
+  say "skipping miner download (SIWDASH_NO_MINER=1 or $SITE unreachable)"
+else
   # 0.1.1+: two x86-64 builds. x86-64-v3 (AVX2) when this CPU supports it (the official check: ld.so --help),
   # otherwise the baseline build. Older pages had one archive per arch without a suffix.
   LINKS="$(printf '%s' "$PAGE" | grep -oE "downloads/(linux-miner-[0-9][A-Za-z0-9._-]*/)?siworld-miner-[0-9][A-Za-z0-9._-]*-linux-${ARCH}(_[a-z0-9]+)?\.tar\.gz" | sort -u || true)"

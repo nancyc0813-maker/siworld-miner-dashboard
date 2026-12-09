@@ -598,6 +598,18 @@ fn latest_release() -> Result<serde_json::Value, String> {
         .ok_or_else(|| "no desktop release".to_string())
 }
 
+/// Seconds to wait before the next dashboard refresh attempt: quick retries first, then every 10 minutes.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn refresh_retry_delay_s(attempt: u32) -> u64 {
+    match attempt {
+        0 => 30,
+        1 => 60,
+        2 => 120,
+        3 => 300,
+        _ => 600,
+    }
+}
+
 fn same_version(tag: &str) -> bool {
     tag.trim().trim_start_matches('v') == env!("CARGO_PKG_VERSION")
 }
@@ -834,32 +846,45 @@ pub fn run() {
                         // miner to the latest verified one (official upgrade steps)
                         let hr = app.handle().clone();
                         std::thread::spawn(move || {
-                            // claim BUSY only if nothing else holds it; released even if the refresh panics
-                            if BUSY.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_err() {
-                                return;
-                            }
-                            struct Release;
-                            impl Drop for Release {
-                                fn drop(&mut self) {
-                                    BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+                            // Keep trying until the dashboard inside WSL matches this app: a failure (network blip,
+                            // WSL still starting) is retried by itself, nobody has to reopen the app.
+                            let mut attempt: u32 = 0;
+                            loop {
+                                // claim BUSY only if nothing else holds it (an update or setup); else try again shortly
+                                if BUSY.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_err() {
+                                    std::thread::sleep(std::time::Duration::from_secs(30));
+                                    continue;
                                 }
-                            }
-                            let _release = Release;
-                            let mut s = common::load_state();
-                            let r = win::refresh_dashboard(&s);
-                            match r {
-                                Ok(()) => {
-                                    s = common::load_state();
-                                    s.version = env!("CARGO_PKG_VERSION").into();
-                                    common::save_state(&s);
-                                    // a window opened before the refresh still shows the old page
-                                    if let Some(w) = hr.get_webview_window("main") {
-                                        if w.url().map(|u| u.host_str() == Some("127.0.0.1")).unwrap_or(false) {
-                                            let _ = w.eval("location.reload()");
-                                        }
+                                struct Release;
+                                impl Drop for Release {
+                                    fn drop(&mut self) {
+                                        BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
                                     }
                                 }
-                                Err(e) => common::log(&format!("dashboard refresh failed (retried next start): {e}")),
+                                let release = Release;
+                                let r = std::panic::catch_unwind(|| win::refresh_dashboard(&common::load_state()))
+                                    .unwrap_or_else(|_| Err("refresh panicked".into()));
+                                drop(release);
+                                match r {
+                                    Ok(()) => {
+                                        let mut s = common::load_state();
+                                        s.version = env!("CARGO_PKG_VERSION").into();
+                                        common::save_state(&s);
+                                        // a window opened before the refresh still shows the old page
+                                        if let Some(w) = hr.get_webview_window("main") {
+                                            if w.url().map(|u| u.host_str() == Some("127.0.0.1")).unwrap_or(false) {
+                                                let _ = w.eval("location.reload()");
+                                            }
+                                        }
+                                        break;
+                                    }
+                                    Err(e) => {
+                                        let wait = refresh_retry_delay_s(attempt);
+                                        common::log(&format!("dashboard refresh failed (retrying in {wait} s): {e}"));
+                                        attempt += 1;
+                                        std::thread::sleep(std::time::Duration::from_secs(wait));
+                                    }
+                                }
                             }
                         });
                     }
@@ -895,6 +920,13 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dashboard_refresh_keeps_retrying_every_ten_minutes() {
+        let d: Vec<u64> = (0..7).map(super::refresh_retry_delay_s).collect();
+        assert_eq!(d, vec![30, 60, 120, 300, 600, 600, 600]);
+        assert_eq!(super::refresh_retry_delay_s(u32::MAX), 600);
+    }
+
     #[test]
     fn public_build_never_takes_the_personal_installer() {
         let public = "SIWORLD-Miner_2.2.0_x64-setup.exe";
