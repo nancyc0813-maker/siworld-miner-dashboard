@@ -542,9 +542,10 @@ fn prepare(p: &Progress, distro: &str, user: &str) -> Result<String, String> {
     Err("Ubuntu 的背景服務（systemd）沒有啟動。請按「重試」；如果一直失敗，請重開機後再打開本工具。".into())
 }
 
-/// After an app update: replace only the dashboard inside WSL with the copy built into this app.
-/// SIWDASH_NO_MINER=1 leaves the official miner, its config and its service untouched (no restart of mining);
-/// install.sh keeps the dashboard config and port and only restarts the dashboard service.
+/// After an app update: replace the dashboard inside WSL with the copy built into this app, and bring the
+/// official miner to the latest verified version (install.sh follows the official upgrade steps: stop, keep the
+/// previous executable and a data backup, replace, start; nothing happens if it is already current). The
+/// miner's config, address and the dashboard config are kept.
 pub fn refresh_dashboard(st: &common::State) -> Result<(), String> {
     if st.distro.is_empty() || st.user.is_empty() {
         return Err("not installed".into());
@@ -559,13 +560,13 @@ pub fn refresh_dashboard(st: &common::State) -> Result<(), String> {
     let script = r#"set -e
 SRC="$HOME/.cache/siworld-dashboard-src-refresh"
 rm -rf "$SRC"; mkdir -p "$SRC"; tar xzf "$1" -C "$SRC"
-export SIWDASH_LOCAL_SRC="$SRC" SIWDASH_NO_MINER=1
+export SIWDASH_LOCAL_SRC="$SRC"
 [ -n "$2" ] && [ "$2" != 0 ] && export SIWDASH_PORT="$2"
 bash "$SRC/scripts/install.sh"
 "#;
     let port_s = st.port.to_string();
     let a = vec!["-d", st.distro.as_str(), "-u", st.user.as_str(), "--cd", "~", "--exec", "bash", "-s", "--", lin.text.trim(), port_s.as_str()];
-    let o = run("wsl.exe", &a, Some(script.as_bytes()), &[], 600);
+    let o = run("wsl.exe", &a, Some(script.as_bytes()), &[], 2400);
     let _ = std::fs::remove_file(&tmp);
     log(&format!("dashboard refresh exit {}:\n{}", o.code, o.text));
     if o.code != 0 {

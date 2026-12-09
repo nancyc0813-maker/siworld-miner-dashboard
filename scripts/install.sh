@@ -201,6 +201,9 @@ else
       fi
       systemctl --user daemon-reload || true
       if [ "$RESTART_MINER" = 1 ]; then
+        # the miner checks its threads against the CPUs it may use at start; a throttle CPU quota left on the
+        # unit counts as fewer CPUs and makes the start fail. The dashboard re-applies its limit afterwards.
+        systemctl --user set-property --runtime siworld-miner.service CPUQuota= 2>/dev/null || true
         if systemctl --user start siworld-miner.service; then say "miner restarted on the new version"; RESTART_MINER=0; else warn "could not restart the miner: systemctl --user start siworld-miner.service"; fi
       fi
     fi
