@@ -35,13 +35,7 @@ DEFAULTS = {
     "controls_enabled": True,
     # keep the OFFICIAL miner on the newest version siworld.io publishes (official upgrade steps)
     "auto_update_miner": True,
-    # Problem reports (1.1.4, owner decision 2026-12-10): every few minutes a short, anonymous report goes to the
-    # project's own Cloudflare Worker so problems on any PC are seen and fixed (setting vs what the PC really
-    # does, errors). Never the address, wallet, keys, file names or IP. Users can switch it off ("enabled").
-    # The Worker answers with the next interval, so the rate can change without a new release.
-    # "url" empty = the project's own receiver (report.DEFAULT_URL); only set it to send somewhere else.
-    "report": {"enabled": True, "url": "", "interval_s": 300},
-    # Smart auto-throttle (智慧讓位). Percentages (1.1.4+) are of the MINER'S OWN full speed (its threads).
+    # Smart auto-throttle (智慧讓位). Percentages are of the WHOLE machine (all logical CPUs).
     # Owner decision (2026-12-09): a new install runs the miner exactly with the official settings; every tool
     # feature that changes how the miner runs (CPU limits, schedule, boost, priority) is off until the user
     # turns it on. Saved configs keep what their user chose.

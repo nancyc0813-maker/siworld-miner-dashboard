@@ -224,8 +224,6 @@ class Collector:
         machine = self.metrics.snapshot(system)
         machine["phase"] = (st or {}).get("phase")
         machine["syncing"] = syncing(st)
-        hr = (st or {}).get("hashrate") or {}
-        machine["hashrate"] = hr.get("current") if hr.get("current") is not None else hr.get("m1")
         active = (svc or {}).get("active_state") in ("active", "activating") if svc else bool(st and st.get("running"))
         try:
             self.throttle.tick(machine, active, bool(st and st.get("running")), (st or {}).get("threads"))
@@ -294,7 +292,6 @@ class Collector:
             "setup": self.setup_view(st, svc),
             "health": self.health_view(st, local_h, tip),
             "miner_update": self.updater.view() if getattr(self, "updater", None) else None,
-            "report": self.reporter.view() if getattr(self, "reporter", None) else None,
         }
         return snap
 
@@ -416,11 +413,6 @@ class Collector:
         from .autoupdate import MinerUpdater
         self.updater = MinerUpdater(self.cfg, self.miner, self.store, self.broadcast, self.stop_evt)
         threading.Thread(target=self.updater.loop, daemon=True).start()
-        if not self.miner.demo:
-            from .report import Reporter
-            self.reporter = Reporter(self.cfg, self.store, lambda: self.snapshot, self.stop_evt)
-            self.throttle.on_mismatch = lambda info: self.reporter.problem("limit_not_holding", **info)
-            threading.Thread(target=self.reporter.loop, daemon=True).start()
         self.first = True
         self.poll_logs()
         self.first = False

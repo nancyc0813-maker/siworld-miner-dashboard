@@ -1,11 +1,8 @@
 """Smart auto-throttle (智慧讓位): keep the whole machine responsive while mining.
 
 Mechanism (no miner restarts needed):
-  * level  = share of the MINER'S OWN full speed (0-100 % of the CPUs its threads can use). A user's
-             "60 %" means the miner runs at about 60 % of what it does unlimited, on any PC and any thread count.
-  * apply  = `systemctl --user set-property --runtime <unit> CPUQuota=<level*threads>%` (cgroup v2; systemd's
-             CPUQuota is relative to ONE CPU, so 100 % = one CPU and N*100 % = N CPUs). Before 1.1.4 the quota
-             was level*ALL_CPUS, so on a PC where the miner uses half the CPUs every cap above 50 % did nothing.
+  * level  = share of the whole machine the miner may use (0-100 %).
+  * apply  = `systemctl --user set-property --runtime <unit> CPUQuota=<level*ncpu>%` (cgroup v2).
   * pause  = a tiny CPUQuota (the node stays connected) or, if configured, `systemctl --user stop`
              (frees RAM). A paused-by-stop miner is only restarted by the throttle itself.
   * fallback when cgroup quotas are unavailable: SIGSTOP/SIGCONT duty-cycling of the miner process.
@@ -37,23 +34,6 @@ VERIFY_PHASES = ("awaiting_validated_parent_state", "preparing", "refilling")
 def dropin_text(tc):
     return (DROPIN + DROPIN_LIFT + (DROPIN_LOW if tc.get("low_priority", True) else "")
             + (DROPIN_THP if tc.get("huge_pages") else ""))
-
-
-def miner_cpus(threads, ncpu):
-    """CPUs the miner's hashing threads can use: its thread count (1..ncpu); all CPUs when unknown."""
-    ncpu = max(1, int(ncpu or 1))
-    try:
-        t = int(threads)
-    except (TypeError, ValueError):
-        t = 0
-    return ncpu if t <= 0 else min(t, ncpu)
-
-
-def quota_percent(level, threads, ncpu):
-    """systemd CPUQuota value for a level in % of the miner's own full speed (may exceed 100 for the
-    verification boost, never more than the whole machine)."""
-    ncpu = max(1, int(ncpu or 1))
-    return max(1, min(ncpu * 100, int(round(level / 100.0 * miner_cpus(threads, ncpu) * 100))))
 
 
 def _run(argv, timeout=20):
@@ -189,24 +169,21 @@ def decide(tc, m, state, now):
     if profile == "max" and cap >= 95:
         return None, None, ["full_power"], profile
     floor = max(tc.get("min_level", 10), 1)
-    # Levels are % of the MINER'S OWN full speed. Other programs are protected by never letting
-    # miner + other programs go over the whole machine: room left by them, converted to miner %.
-    ncpu = max(1, int(m.get("ncpu") or os.cpu_count() or 4))
-    mcpu = miner_cpus(m.get("threads"), ncpu)
-    room = (100.0 - (others or 0.0)) * ncpu / mcpu
+    budget = cap - (others or 0.0)
     tag = [smart_reason] if smart_reason else ["cap"]
-    level = min(float(cap), 100.0, room)
-    if level < floor:
+    if budget < floor:
         # other programs are busy: keep mining at the floor instead of stopping
         level, tag = floor, tag + ["others_busy"]
-    level = int(round(level))
+    else:
+        level = round(min(100.0, budget))
     # verifying a new block uses 4 threads; under a low quota that step took longer and nothing was mined meanwhile
     # Never when other programs are busy; while the user is at the PC at most 10 points over the smart cap.
     if m.get("phase") in VERIFY_PHASES and tc.get("verify_boost", True) and "others_busy" not in tag:
-        need = min(int(100 * ncpu / mcpu), -(-400 // mcpu) + 2)   # about 4 CPUs, never more than the machine
+        ncpu = m.get("ncpu") or os.cpu_count() or 4
+        need = min(95, -(-400 // max(1, int(ncpu))) + 2)   # about 4 CPUs worth of the machine
         if state.get("smart_mode") == "active":
-            need = min(need, int(cap) + 10)
-        need = min(need, int(tc.get("smart_idle_cap", 90)))
+            need = min(need, cap + 10)
+        need = min(need, tc.get("smart_idle_cap", 90))
         if level < need:
             level, tag = need, tag + ["verify_boost"]
     return level, None, tag, profile
@@ -234,13 +211,6 @@ class Throttle:
         self.history = []
         self.threads = None
         self.dry = False
-        # live check that the applied limit really holds (setting vs what the miner actually uses)
-        self.check = {"state": None, "over": 0, "used_cpus": None, "allowed_cpus": None, "measured_pct": None}
-        self.on_mismatch = None    # callback(dict) when the limit does not hold; set by the collector
-        # self-test: try a few limits for a few minutes each, measure, then go back to normal. It never
-        # touches the saved settings (they stay exactly as the user left them).
-        self.override = None       # {"level": int|None, "until": ts}
-        self.selftest = None
 
     @property
     def unit(self):
@@ -255,7 +225,7 @@ class Throttle:
         if level is None:
             val = "CPUQuota="
         else:
-            val = "CPUQuota=%d%%" % quota_percent(level, self.threads, ncpu)
+            val = "CPUQuota=%d%%" % max(1, round(level / 100.0 * ncpu * 100))
         if self.dry:
             return True, val + " (demo)"
         if self.mechanism == "cgroup":
@@ -280,9 +250,11 @@ class Throttle:
 
     def _duty_loop(self, d):
         period = 0.25
+        ncpu = os.cpu_count() or 1
         while not d["stop"]:
             pid = self.pid_fn()
-            frac = min(1.0, d["frac"])  # level is already % of the miner's own full speed
+            st = self.threads or ncpu
+            frac = min(1.0, d["frac"] * ncpu / max(1, st))  # quota is of the machine, the miner uses `threads` CPUs
             if not pid or frac >= 0.99:
                 time.sleep(period)
                 continue
@@ -346,7 +318,7 @@ class Throttle:
 
     # ---------- loop ----------
     def log(self, kind, data):
-        ev = self.store.add_event("throttle", "warning" if kind in ("pause", "mismatch") else "info", dict(data, action=kind))
+        ev = self.store.add_event("throttle", "info" if kind != "pause" else "warning", dict(data, action=kind))
         self.history.insert(0, ev)
         del self.history[60:]
         self.broadcast("event", ev)
@@ -362,28 +334,10 @@ class Throttle:
         now = time.time()
         self.last_metrics = m
         self.threads = threads
-        if threads:
-            m["threads"] = threads
         o = m.get("others_cpu")
         if o is not None:
             ema = self.state["others_ema"]
             self.state["others_ema"] = o if ema is None else ema + 0.35 * (o - ema)
-        if self.selftest and self.selftest.get("state") == "running" and \
-                now - self.selftest["started"] > len(self.selftest["levels"]) * self.selftest["step_s"] * 2 + 300:
-            self.stop_selftest("timeout")     # the miner was not mining long enough: give up, normal rules again
-        if self.selftest and self.selftest.get("state") == "running":
-            if svc_active and miner_running and not m.get("syncing"):
-                self._selftest_step(m, now)
-            if self.override and now < self.override["until"]:
-                lvl = self.override["level"]
-                if self.paused and not self.stopped_by_throttle:
-                    self._resume(lvl, ["selftest"])
-                elif lvl != self.level:
-                    self._apply(lvl, ["selftest"])
-                self.status = "full" if self.level is None else "throttled"
-                self.reasons = ["selftest"]
-                self._check_limit(m, now)
-                return
         if not tc.get("enabled"):
             self.release("disabled")
             self.status, self.reasons = "off", []
@@ -453,117 +407,6 @@ class Throttle:
                 elif target is None and self.level is not None and since >= tc.get("up_interval_s", 90):
                     self._apply(None, reasons)
         self.status = "paused" if self.paused else ("full" if self.level is None else "throttled")
-        self._check_limit(m, now)
-
-    # ---------- self-test ----------
-    SELFTEST_LEVELS = (None, 30, 60, 90)   # None = unlimited (the miner's full speed, the reference)
-    SELFTEST_STEP_S = 300
-    SELFTEST_SKIP_S = 60                   # the first minute of each step is not measured
-
-    def start_selftest(self, step_s=None, levels=None):
-        if self.selftest and self.selftest.get("state") == "running":
-            return False, "already running"
-        step = int(step_s or self.SELFTEST_STEP_S)
-        lv = list(levels) if levels else list(self.SELFTEST_LEVELS)
-        self.selftest = {"state": "running", "started": time.time(), "step_s": step, "levels": lv, "i": -1, "results": []}
-        self.log("selftest", {"text": "start %s" % ",".join("full" if x is None else "%d%%" % x for x in lv)})
-        return True, "started"
-
-    def stop_selftest(self, why="stopped"):
-        if self.selftest and self.selftest.get("state") == "running":
-            self.selftest["state"] = why
-            self.override = None
-            self.last_change = 0          # let the normal rules apply again right away
-            self.log("selftest", {"text": why})
-
-    def _selftest_step(self, m, now):
-        t = self.selftest
-        if not t or t.get("state") != "running":
-            return
-        if t["i"] >= 0:
-            r = t["results"][t["i"]]
-            if now - r["start"] >= self.SELFTEST_SKIP_S and m.get("phase") == "mining":
-                c = self.check
-                if c.get("used_cpus") is not None:
-                    r["used"].append(c["used_cpus"])
-                if m.get("hashrate"):
-                    r["hr"].append(float(m["hashrate"]))
-        if t["i"] < 0 or now - t["results"][t["i"]]["start"] >= t["step_s"]:
-            if t["i"] >= 0:
-                self._selftest_close(t["results"][t["i"]])
-            t["i"] += 1
-            if t["i"] >= len(t["levels"]):
-                self._selftest_finish(t)
-                return
-            lvl = t["levels"][t["i"]]
-            t["results"].append({"level": lvl, "start": now, "used": [], "hr": []})
-            self.override = {"level": lvl, "until": now + t["step_s"] + 30}
-
-    def _selftest_close(self, r):
-        ncpu = max(1, int((self.last_metrics or {}).get("linux_ncpu") or os.cpu_count() or 1))
-        r["allowed_cpus"] = None if r["level"] is None else round(quota_percent(r["level"], self.threads, ncpu) / 100.0, 2)
-        r["used_cpus"] = round(sum(r["used"]) / len(r["used"]), 2) if r["used"] else None
-        r["hashrate"] = round(sum(r["hr"]) / len(r["hr"]), 1) if r["hr"] else None
-        r["samples"] = len(r["hr"])
-        r.pop("used"), r.pop("hr")
-
-    def _selftest_finish(self, t):
-        self.override = None
-        self.last_change = 0
-        full = next((r for r in t["results"] if r["level"] is None and r.get("hashrate")), None)
-        ok = bool(full)
-        for r in t["results"]:
-            if r["level"] is None:
-                r["pass"] = r.get("hashrate") is not None
-                continue
-            r["speed_pct"] = round(100.0 * r["hashrate"] / full["hashrate"], 1) if (full and r.get("hashrate")) else None
-            holds = r.get("used_cpus") is not None and r["used_cpus"] <= r["allowed_cpus"] * 1.10 + 0.25
-            close = r.get("speed_pct") is not None and abs(r["speed_pct"] - r["level"]) <= 10
-            r["pass"] = bool(holds and close)
-            ok = ok and r["pass"]
-        t["state"], t["finished"], t["pass"] = "done", time.time(), ok
-        self.log("selftest", {"text": "done: %s" % ("PASS" if ok else "FAIL"), "results": t["results"]})
-
-    # ---------- setting vs reality ----------
-    CHECK_TICKS = 6        # about 30 s at a 5 s tick, so one odd sample never raises an alarm
-    CHECK_SETTLE_S = 60    # a new limit needs a moment to take effect
-
-    def _check_limit(self, m, now):
-        """Compare what the miner really uses (Linux, where the limit is applied) with what the limit allows.
-        measured_pct = the miner's speed share as % of its own full speed (what the user's % means)."""
-        c = self.check
-        ncpu = max(1, int(m.get("linux_ncpu") or os.cpu_count() or 1))
-        mcpu = miner_cpus(self.threads, ncpu)
-        pct = m.get("miner_proc_pct")
-        used = None if pct is None else round(pct / 100.0 * ncpu, 2)
-        c["used_cpus"] = used
-        c["measured_pct"] = None if used is None else int(round(min(100.0, used / mcpu * 100)))
-        if self.paused:
-            c["allowed_cpus"] = round(quota_percent(self.tc().get("pause_level", 1), self.threads, ncpu) / 100.0, 2)
-        elif self.level is None:
-            c["allowed_cpus"] = None
-        else:
-            c["allowed_cpus"] = round(quota_percent(self.level, self.threads, ncpu) / 100.0, 2)
-        steady = (m.get("phase") == "mining" and self.mechanism == "cgroup" and not self.dry
-                  and now - self.last_change >= self.CHECK_SETTLE_S and c["allowed_cpus"] is not None)
-        if not steady or used is None:
-            c["over"], c["state"] = 0, None
-            return
-        if used > c["allowed_cpus"] * 1.10 + 0.25:
-            c["over"] += 1
-        else:
-            c["over"] = 0
-            c["state"] = "ok"
-        if c["over"] >= self.CHECK_TICKS and c.get("state") != "over_limit":
-            c["state"] = "over_limit"
-            info = {"level": self.level, "paused": self.paused, "threads": self.threads, "ncpu": ncpu,
-                    "allowed_cpus": c["allowed_cpus"], "used_cpus": used, "mechanism": self.mechanism}
-            self.log("mismatch", info)
-            if self.on_mismatch:
-                try:
-                    self.on_mismatch(dict(info, kind="limit_not_holding"))
-                except Exception:  # noqa: BLE001
-                    pass
 
     def _apply(self, level, reasons):
         ok, how = self._set_quota(level)
@@ -598,7 +441,6 @@ class Throttle:
                 "others_ema": self.state.get("others_ema"), "metrics": self.last_metrics,
                 "stopped_by_throttle": self.stopped_by_throttle, "cap": self._cap_view(tc),
                 "smart_need_idle_s": self.state.get("smart_need"),
-                "unit": "miner", "threads": self.threads, "check": dict(self.check), "selftest": self.selftest,
                 "resume_in_s": (max(0, int(tc.get("resume_after_s", 60) - (time.time() - self.clear_since)))
                                 if self.paused and self.clear_since else None)}
 
