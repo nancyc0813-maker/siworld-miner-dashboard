@@ -57,7 +57,8 @@ def build(snapshot, install_id, problems):
                   "measured_pct": ck.get("measured_pct")},
         "pc": {"cpu_total": _num(met.get("cpu_total")), "miner_cpu": _num(met.get("miner_cpu")),
                "others": _num(met.get("others_cpu")), "cpu_temp": _num(met.get("cpu_temp")), "gpu_temp": _num(met.get("gpu_temp")),
-               "vm_over": _num(met.get("vm_overhead_cpu")), "src": met.get("cpu_src") or met.get("source")},
+               "vm_over": _num(met.get("vm_overhead_cpu")), "src": met.get("cpu_src") or met.get("source"),
+               "win_cpu": _num(met.get("win_cpu_total")), "util": _num(met.get("win_util"))},
         "problems": problems[:10],
     }
     raw = json.dumps(body, separators=(",", ":"))

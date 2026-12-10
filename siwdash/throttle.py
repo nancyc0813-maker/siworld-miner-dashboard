@@ -237,7 +237,7 @@ class Throttle:
         self.threads = None
         self.dry = False
         # live check that the applied limit really holds (setting vs what the miner actually uses)
-        self.check = {"state": None, "over": 0, "used_cpus": None, "allowed_cpus": None, "measured_pct": None}
+        self.check = {"state": None, "over": 0, "under": 0, "used_cpus": None, "allowed_cpus": None, "measured_pct": None}
         self.on_mismatch = None    # callback(dict) when the limit does not hold; set by the collector
         # self-test: try a few limits for a few minutes each, measure, then go back to normal. It never
         # touches the saved settings (they stay exactly as the user left them).
@@ -559,12 +559,19 @@ class Throttle:
         steady = (m.get("phase") == "mining" and self.mechanism == "cgroup" and not self.dry
                   and now - self.last_change >= self.CHECK_SETTLE_S and c["allowed_cpus"] is not None)
         if not steady or used is None:
-            c["over"], c["state"] = 0, None
+            c["over"], c["under"], c["state"] = 0, 0, None
             return
         if used > c["allowed_cpus"] * 1.10 + 0.25:
             c["over"] += 1
-        else:
+            c["under"] = 0
+        elif used < c["allowed_cpus"] * 0.85 - 0.25:
+            # the miner uses clearly LESS than allowed (other programs busy, a slow or hot PC): not "matches"
             c["over"] = 0
+            c["under"] = c.get("under", 0) + 1
+            if c["under"] >= self.CHECK_TICKS:
+                c["state"] = "under"
+        else:
+            c["over"], c["under"] = 0, 0
             c["state"] = "ok"
         if c["over"] >= self.CHECK_TICKS and c.get("state") != "over_limit":
             c["state"] = "over_limit"

@@ -32,6 +32,7 @@ $paths = @('\Processor(_Total)\% Processor Time', '\Memory\Available MBytes', '\
 $hvClass = 'Win32_PerfFormattedData_HvStats_HyperVHypervisorLogicalProcessor'
 $hvCim = $false
 try { $null = Get-CimInstance -ClassName $hvClass -Filter "Name='_Total'" -ErrorAction Stop; $hvCim = $true } catch {}
+$utilOk = $true
 if (-not $hvCim) { $hv = '\Hyper-V Hypervisor Logical Processor(_Total)\% Total Run Time'; try { $null = Get-Counter $hv -MaxSamples 1 -ErrorAction Stop; $paths += $hv } catch {} }
 $lhm = $null
 foreach ($ns in 'root/LibreHardwareMonitor','root/OpenHardwareMonitor') { if (Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue | Select-Object -First 1) { $lhm = $ns; break } }
@@ -59,6 +60,8 @@ while ($true) {
   }
   $o.vm_cpu = $vm / [math]::Max(1, $ncpu)
   if ($hvCim) { try { $o.hv_total = [double](Get-CimInstance -ClassName $hvClass -Filter "Name='_Total'" -ErrorAction Stop).PercentTotalRunTime } catch {} }
+  # what Task Manager shows (frequency-scaled "utility"), for comparison in reports only
+  if ($utilOk) { try { $o.util = [double](Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'" -ErrorAction Stop).PercentProcessorUtility } catch { $utilOk = $false } }
   # Same method as Task Manager: add up the processes on EACH engine, then take the busiest engine.
   # (Summing every instance of every engine/adapter over-counts: two 3D engines or iGPU+dGPU gave >100%.)
   $g = $null; try { $g = (Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage' -ErrorAction Stop).CounterSamples } catch {}
@@ -200,6 +203,8 @@ class MachineMetrics:
             out["cpu_total"] = w.get("cpu_total")
             out["miner_cpu"] = w.get("vm_cpu")
             out["cpu_src"] = "windows"
+            out["win_cpu_total"] = w.get("cpu_total")
+            out["win_util"] = w.get("util")
             hv = w.get("hv_total")
             if isinstance(hv, (int, float)) and 0 <= hv <= 105:
                 # 1.1.4: real whole-PC CPU from the hypervisor (what Microsoft says to use under Hyper-V/WSL2);

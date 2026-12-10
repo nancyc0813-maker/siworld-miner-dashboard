@@ -129,7 +129,11 @@
 
   // "what have I mined": totals and per-day rows from the blocks this dashboard recorded
   function dayKey(ms) { const d = new Date(ms); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
-  function renderMined(blocks, eco) {
+  function overCacheDismissed(oc) {
+  try { return localStorage.getItem('siwdash.keepThreads') === oc.threads + '/' + oc.fit; } catch (e) { return false; }
+}
+
+function renderMined(blocks, eco) {
     const total = (eco.matured_sip || 0) + (eco.pending_sip || 0);
     const today = dayKey(Date.now());
     const byDay = new Map();
@@ -169,6 +173,12 @@
       ban.hidden = false; ban.className = 'banner info';
       ban.innerHTML = `${esc(t('thr_low', { n: hl.threads_low.threads, r: hl.threads_low.recommended }))} <button class="btn small" id="fixThreads" ${jobBusy ? 'disabled' : ''}>${esc(t('thr_fix', { r: hl.threads_low.recommended }))}</button>`;
       $('#fixThreads').onclick = () => control('threads', String(hl.threads_low.recommended), t('thr_fix', { r: hl.threads_low.recommended }), t('thr_fix_body'));
+    } else if (hl.threads_over_cache && !overCacheDismissed(hl.threads_over_cache)) {
+      const oc = hl.threads_over_cache;
+      ban.hidden = false; ban.className = 'banner info';
+      ban.innerHTML = `${esc(t('thr_cache', { n: oc.threads, f: oc.fit, l3: oc.l3_mib }))} <button class="btn small" id="fixThreads" ${jobBusy ? 'disabled' : ''}>${esc(t('thr_fix', { r: oc.fit }))}</button> <button class="btn small ghost" id="skipThreads">${esc(t('thr_keep'))}</button>`;
+      $('#fixThreads').onclick = () => control('threads', String(oc.fit), t('thr_fix', { r: oc.fit }), t('thr_fix_body'));
+      $('#skipThreads').onclick = () => { try { localStorage.setItem('siwdash.keepThreads', oc.threads + '/' + oc.fit); } catch (e) { /* ignore */ } ban.hidden = true; };
     } else { ban.hidden = true; ban.dataset.k = ''; }
 
     // gauge
@@ -556,7 +566,7 @@
     FX.cores($('#thCores'), cores, t('core_grid'));
     const known = cores.filter(v => v != null); $('#ccAvg').textContent = known.length ? Math.round(known.reduce((a, b) => a + b, 0) / known.length) + '%' : '';
     const ck = th.check || {};
-    $('#thReasons').innerHTML = (ck.state === 'over_limit' ? `<span class="chip bad">${esc(t('chk_over', { a: ck.allowed_cpus, u: ck.used_cpus }))}</span>` : ck.state === 'ok' ? `<span class="chip good">${esc(t('chk_ok'))}</span>` : '') +
+    $('#thReasons').innerHTML = (ck.state === 'over_limit' ? `<span class="chip bad">${esc(t('chk_over', { a: ck.allowed_cpus, u: ck.used_cpus }))}</span>` : ck.state === 'ok' ? `<span class="chip good">${esc(t('chk_ok'))}</span>` : ck.state === 'under' ? `<span class="chip warn">${esc(t('chk_under', { a: ck.allowed_cpus, u: ck.used_cpus }))}</span>` : '') +
       (th.resume_in_s != null ? `<span class="chip warn">${esc(t('th_resume_in', { n: th.resume_in_s }))}</span>` : '') +
       (th.reasons || []).map(r => `<span class="chip ${RS_BAD.has(r) ? 'bad' : RS_GOOD.has(r) ? 'good' : 'warn'}">${esc(tf('rs_' + r, r))}</span>`).join('');
     $$('#thProfile button').forEach(b => b.classList.toggle('on', b.dataset.p === th.configured_profile));

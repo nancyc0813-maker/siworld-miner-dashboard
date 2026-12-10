@@ -43,6 +43,43 @@ def syncing(st):
     return isinstance(tip, int) and isinstance(h, int) and tip - h > 3
 
 
+
+_L3 = {}
+
+
+def l3_cache_kib():
+    """Size of the CPU's L3 cache in KiB (Linux sysfs, else /proc/cpuinfo), or None. Read once."""
+    if "v" in _L3:
+        return _L3["v"]
+    v = None
+    try:
+        base = "/sys/devices/system/cpu/cpu0/cache"
+        for d in sorted(os.listdir(base)):
+            try:
+                with open(os.path.join(base, d, "level")) as f:
+                    if f.read().strip() != "3":
+                        continue
+                with open(os.path.join(base, d, "size")) as f:
+                    txt = f.read().strip().upper()
+                n = int("".join(ch for ch in txt if ch.isdigit()) or 0)
+                v = n * 1024 if txt.endswith("M") else n
+                break
+            except (OSError, ValueError):
+                continue
+    except OSError:
+        pass
+    if not v:
+        try:
+            with open("/proc/cpuinfo") as f:
+                for line in f:
+                    if line.lower().startswith("cache size"):
+                        v = int("".join(ch for ch in line.split(":", 1)[1] if ch.isdigit()) or 0) or None
+                        break
+        except OSError:
+            pass
+    _L3["v"] = v if v and v >= 512 else None
+    return _L3["v"]
+
 class Collector:
     def __init__(self, cfg, miner, store):
         self.cfg, self.miner, self.store = cfg, miner, store
@@ -322,6 +359,13 @@ class Collector:
         rec = ((st or {}).get("hardware") or {}).get("recommended_threads")
         if running and th and rec and th < max(1, rec // 2):
             out["threads_low"] = {"threads": th, "recommended": rec}
+        # RandomX needs about 2 MiB of L3 cache per mining thread (RandomX README FAQ); more threads than the
+        # cache can hold usually add nothing or slow the PC down. Only a suggestion: the user decides.
+        l3 = l3_cache_kib()
+        if running and th and l3:
+            fit = max(1, l3 // 2048)
+            if th > fit:
+                out["threads_over_cache"] = {"threads": th, "fit": fit, "l3_mib": round(l3 / 1024)}
         return out
 
     # ---------- first-run setup (public payout address only) ----------
