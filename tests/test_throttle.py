@@ -935,3 +935,18 @@ class SmoothedTemperatureTests(unittest.TestCase):
         th.tick({"idle_s": 1, "others_cpu": 0.0, "syncing": True}, True, True, threads=6)
         self.assertTrue(th.paused)
         self.assertNotIn(None, lifted)                    # the pause limit may be re-asserted, never lifted
+
+    def test_adoption_is_logged_and_waits_for_the_thread_count(self):
+        from siwdash import throttle as T
+        th = SmartTickTests.make(self, smart_active_cap=80, smart_idle_cap=90)
+        th.cpu_max_full_fn = lambda: ["108000", "20000"]
+        logged = []
+        th.log = lambda kind, data: logged.append((kind, data))
+        th._apply = lambda lv, reasons: setattr(th, "level", lv)
+        with mock.patch.object(T.time, "time", return_value=10000.0):
+            th.tick({"idle_s": None, "others_cpu": 0.0, "phase": "mining", "linux_ncpu": 12}, True, True, threads=None)
+        self.assertFalse(th.__dict__.get("_adopted"))       # 5.4 CPUs of 12 would read as 45: wait
+        th.level = None
+        with mock.patch.object(T.time, "time", return_value=10003.0):
+            th.tick({"idle_s": None, "others_cpu": 0.0, "phase": "mining", "linux_ncpu": 12}, True, True, threads=6)
+        self.assertIn(("level", {"from": None, "to": 90, "reason": "adopted_from_cgroup", "how": "kept the limit in place"}), logged)

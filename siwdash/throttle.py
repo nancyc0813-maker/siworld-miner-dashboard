@@ -593,13 +593,15 @@ class Throttle:
             # a quick restart (missed by this loop) removed the limit at start: put it back without logging
             self._set_quota(self.level if not self.paused else tc.get("pause_level", 1))
             self._asserted = now
-        if self.level is None and not self.paused and not self.__dict__.get("_adopted"):
+        if self.level is None and not self.paused and not self.__dict__.get("_adopted") and self.threads:
             # (audit: every dashboard start dropped the limit by 10 at once) a limit left in place by the previous
-            # dashboard is still in the miner's cgroup: take it as the current level, so a change from there glides
+            # dashboard is still in the miner's cgroup: take it as the current level, so a change from there glides.
+            # Only once the miner's thread count is known (the conversion needs it).
             self._adopted = True
             lv = self._level_from_cgroup(m)
             if lv is not None:
                 self.level, self.last_change = lv, now - 3600
+                self.log("level", {"from": None, "to": lv, "reason": "adopted_from_cgroup", "how": "kept the limit in place"})
         target, pause, reasons, profile = decide(tc, m, self.state, now)
         self.profile, self.reasons = profile, reasons
         self._target = None if pause else target     # what the user's settings ask for right now (None = no limit)

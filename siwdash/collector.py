@@ -628,7 +628,7 @@ class Collector:
         if start:
             self.intentional_until = 0
             self.store.kv_set("user_stopped", 0)
-        self.broadcast("event", self.store.add_event("control", "info", {"action": "setup", "value": "address %s…%s" % (address[:8], address[-4:])}))
+        self.broadcast("event", self.store.add_event("control", "info", {"action": "setup", "value": "address %s…%s" % (address[:8], address[-4:]), "source": "setup"}))
         return True, msg
 
     def wallet_open(self):

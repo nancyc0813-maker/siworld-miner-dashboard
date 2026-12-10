@@ -61,7 +61,7 @@ class Store:
                           AVG(sys_cpu), AVG(others), AVG(level), MAX(temp), AVG(temp_avg)
                    FROM samples WHERE ts>=? GROUP BY b ORDER BY b""",
                 (bucket, bucket, since)).fetchall()
-        cols = ["ts", "hr", "hr1", "hr10", "height", "tip", "peers", "cpu", "mem_used", "rss", "running", "sys_cpu", "others", "level", "temp", "temp_avg"]
+        cols = ["ts", "hr", "hr1", "hr10", "height", "tip", "peers", "cpu", "mem_used", "rss", "running", "sys_cpu", "others", "level", "temp_max", "temp_avg"]
         return {"bucket_ms": bucket, "since": since, "rows": [dict(zip(cols, r)) for r in rows]}
 
     def avg_effective(self, seconds):

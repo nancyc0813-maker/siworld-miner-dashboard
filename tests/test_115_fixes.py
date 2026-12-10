@@ -420,4 +420,34 @@ class HistoryTempTests(unittest.TestCase):
         now = int(_time.time() * 1000)
         st.add_sample({"ts": now - 1000, "cpu": 40, "temp": 91.0, "temp_avg": 86.5})
         rows = st.history(60, 10)["rows"]
-        self.assertEqual((rows[-1]["temp"], rows[-1]["temp_avg"]), (91.0, 86.5))
+        self.assertEqual((rows[-1]["temp_max"], rows[-1]["temp_avg"]), (91.0, 86.5))
+
+
+class SourceAndSampleTests(unittest.TestCase):
+    def test_automatic_actions_say_so(self):
+        c = AutoResyncTests.make(self)
+        seen = []
+        c.control = lambda a, v, source="panel": (seen.append((a, source)), (True, "ok"))[1]
+        c.auto_resync({}, now=1000, snap=StartFailAutoResyncTests.failed(StartFailAutoResyncTests()))
+        self.assertEqual(seen, [("resync", "auto")])
+
+    def test_control_event_carries_its_source(self):
+        c = AutoResyncTests.make(self)
+        c.snapshot = {"status": {}}
+        c.intentional_until = 0
+        c.miner.control.return_value = (True, "ok")
+        Collector.control(c, "threads", "6", source="auto")
+        self.assertEqual(c.store.add_event.call_args[0][2]["source"], "auto")
+
+    def test_sample_keeps_the_temperature(self):
+        c = AutoResyncTests.make(self)
+        c._pow_prev = None
+        c.snapshot = {}
+        c.track_stop = lambda *a: None
+        c.broadcast = lambda *a: None
+        snap = {"ts": 1, "status": {}, "service": {}, "system": {"mem": {}, "cpu_total": 40, "proc": {"rss": 1}}, "network": {"tip": 5},
+                "throttle": {"enabled": True, "status": "throttled", "paused": False, "level": 90, "cpu_temp_avg": 86.5,
+                             "metrics": {"cpu_temp": 91.0, "cpu_total": 50, "others_cpu": 3}}}
+        Collector.record(c, snap)
+        s = c.store.add_sample.call_args[0][0]
+        self.assertEqual((s["temp"], s["temp_avg"]), (91.0, 86.5))

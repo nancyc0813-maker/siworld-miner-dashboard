@@ -9,6 +9,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from siwdash import ed25519, hotguard, hotfix
 
@@ -383,3 +384,54 @@ class LocalFolderTests(Fixture):
         fetch = hotfix._local_fetch(d)
         with self.assertRaises(OSError):
             fetch(os.path.join(d, "..", "app", "siwdash", "__init__.py"), 1000)
+
+
+class LocalLoopTests(LocalFolderTests):
+    def updater(self):
+        import threading
+        u = hotfix.HotUpdater({}, None, threading.Event(), app=self.app, install_id=lambda: "pc-main")
+        return u
+
+    def test_a_half_copied_folder_is_tried_again(self):
+        # audit: the manifest arrived before the files, failed once and was never tried again
+        d = self.make_local(4, {"siwdash/collector.py": "LOCAL = 4\n"})
+        os.remove(os.path.join(d, "siwdash", "collector.py"))
+        u = self.updater()
+        calls = []
+        orig = hotfix.check_and_apply
+
+        def fake(app, **kw):
+            kw["pubkey_b64"], kw["version"] = self.pub, "1.1.6"
+            r = orig(app, **kw)
+            calls.append(r)
+            if len(calls) == 1:
+                open(os.path.join(d, "siwdash", "collector.py"), "w").write("LOCAL = 4\n")   # copy finishes
+            if r.get("applied"):
+                u.stop_evt.set()
+            return r
+        with mock.patch.object(hotfix, "check_and_apply", side_effect=fake), \
+             mock.patch.object(hotfix, "local_dirs", return_value=[d]), \
+             mock.patch.object(hotfix, "LOCAL_POLL_S", 0.01), \
+             mock.patch.object(hotfix, "restart_self", lambda: None):
+            u.local_loop()
+        self.assertIn("error", calls[0])
+        self.assertEqual(calls[-1].get("applied"), 4)
+        self.assertEqual(self.read("siwdash/collector.py"), "LOCAL = 4\n")
+
+    def test_a_final_answer_is_not_repeated(self):
+        self.assertTrue(hotfix._final({"skip": "patch 3 not newer than 3"}))
+        self.assertTrue(hotfix._final({"skip": "signature does not match the owner's key"}))
+        self.assertFalse(hotfix._final({"skip": "a miner job is running; checking later"}))
+        self.assertFalse(hotfix._final({"skip": "patch 2 still pending confirmation"}))
+        self.assertFalse(hotfix._final({"error": "download: FileNotFoundError"}))
+        self.assertFalse(hotfix._final({"skip": "sha256 mismatch: siwdash/x.py"}))
+
+    def test_percent_in_the_folder_name(self):
+        folder = os.path.join(self.tmp, "a%cb")
+        os.rename(self.make_local(4, {"siwdash/collector.py": "LOCAL = 4\n"}), folder)
+        self.assertEqual(self.apply_local(folder)["applied"], 4)
+
+    def test_applies_are_serialised(self):
+        self.assertTrue(hasattr(hotfix.APPLY_LOCK, "acquire"))
+        import inspect
+        self.assertIn("with APPLY_LOCK", inspect.getsource(hotfix.HotUpdater.check_once))

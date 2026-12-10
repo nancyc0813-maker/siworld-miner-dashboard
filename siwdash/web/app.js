@@ -543,7 +543,10 @@ function renderMined(blocks, eco) {
     const d = e.data || {};
     if (e.kind === 'alert') return (d.title || d.rule) + (d.body ? ' — ' + d.body : '');
     if (e.kind === 'throttle') return '⚖ ' + thEvText(d);
-    const k = 'ev_' + e.kind; const s = t(k, Object.fromEntries(Object.entries(d).map(([a, b]) => [a, b ?? '']))); return s === k ? e.kind + ' ' + JSON.stringify(d) : s;
+    const k = 'ev_' + e.kind;
+    const v = Object.fromEntries(Object.entries(d).map(([a, b]) => [a, b ?? '']));
+    v.source = d.source ? tf('src_' + d.source, d.source) : '';       // 1.1.7: who made a change (older events: none)
+    const s = t(k, v).replace(/（）| \(\)/g, ''); return s === k ? e.kind + ' ' + JSON.stringify(d) : s;
   }
   function renderTimeline() {
     const f = S.tl;
