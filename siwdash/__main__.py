@@ -4,6 +4,14 @@ import signal
 import sys
 import threading
 
+# Hot-update boot guard: runs before any other dashboard module is imported, so a broken hot update (one that
+# fails on import or never serves its API) is undone after a few starts. hotguard.py is never hot-updated.
+from . import hotguard
+try:
+    HOT_BOOT = hotguard.on_boot()
+except Exception:  # noqa: BLE001 - the guard must never stop the dashboard
+    HOT_BOOT = "error"
+
 from . import __version__
 from .config import Config, DEFAULT_CONFIG_PATH
 from .store import Store
@@ -61,6 +69,10 @@ def main(argv=None):
     httpd = serve(cfg, col)
     threading.Thread(target=col.run, daemon=True).start()
     host, port = httpd.server_address[:2]
+    if not a.demo:
+        threading.Thread(target=hotguard.watch, args=(port,), daemon=True).start()
+    if HOT_BOOT == "rolled_back":
+        store.add_event("hotfix_rollback", "error", {"text": "a hot update did not start; the previous files were restored"})
     print("SIWORLD dashboard %s on http://%s:%d %s" % (__version__, "127.0.0.1" if host in ("0.0.0.0", "127.0.0.1") else host, port,
                                                         "(demo)" if a.demo else ""), flush=True)
     if cfg["lan"]["enabled"]:

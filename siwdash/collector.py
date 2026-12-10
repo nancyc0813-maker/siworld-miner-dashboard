@@ -150,12 +150,17 @@ class Collector:
             "binary_matches_build": (ver.get("binary_sha256") == build.get("binary_sha256")) if ver.get("binary_sha256") and build.get("binary_sha256") else None,
             "address_full": self.miner.address(),
             "wsl": is_wsl(),
-            "dashboard_version": __version__,
+            "dashboard_version": self._running_version(),
             "service_name": self.cfg["service"],
             "miner_bin": self.cfg["miner_bin"],
             "demo": self.miner.demo,
             "refreshed": int(time.time() * 1000),
         }
+
+    @staticmethod
+    def _running_version():
+        from .whatsnew import running
+        return running()
 
     # ---------- public network stats ----------
     def public_loop(self):
@@ -343,6 +348,7 @@ class Collector:
             "setup": self.setup_view(st, svc),
             "health": self.health_view(st, local_h, tip),
             "miner_update": self.updater.view() if getattr(self, "updater", None) else None,
+            "hotfix": self.hotfix.view() if getattr(self, "hotfix", None) else None,
             "report": self.reporter.view() if getattr(self, "reporter", None) else None,
         }
         return snap
@@ -540,6 +546,9 @@ class Collector:
         from .autoupdate import MinerUpdater
         self.updater = MinerUpdater(self.cfg, self.miner, self.store, self.broadcast, self.stop_evt)
         threading.Thread(target=self.updater.loop, daemon=True).start()
+        from .hotfix import HotUpdater
+        self.hotfix = HotUpdater(self.cfg, self.store, self.stop_evt, demo=self.miner.demo)
+        threading.Thread(target=self.hotfix.loop, daemon=True).start()
         if not self.miner.demo:
             from .report import Reporter
             self.reporter = Reporter(self.cfg, self.store, lambda: self.snapshot, self.stop_evt)
@@ -550,12 +559,11 @@ class Collector:
         self.first = False
         if not self.store.kv_get("installed"):
             self.store.kv_set("installed", int(time.time() * 1000))
-            from . import __version__
-            self.store.kv_set("whatsnew_seen", __version__)   # a fresh install has no update to announce
+            self.store.kv_set("whatsnew_seen", self._running_version())   # a fresh install has no update to announce
             self.store.add_event("dashboard", "info", {"text": "dashboard started for the first time"})
         else:
             self.store.add_event("dashboard", "info", {"text": "dashboard started"})
-        from . import __version__ as _dv
+        _dv = self._running_version()
         _prev = self.store.kv_get("dash_version")
         if _prev != _dv:
             if _prev:   # a fresh install is not an update

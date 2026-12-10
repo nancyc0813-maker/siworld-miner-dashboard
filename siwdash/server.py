@@ -224,7 +224,7 @@ def make_handler(cfg, col):
                 ok, msg, st = col.wallet_open()
                 return self.send_json({"ok": ok, "message": msg, "wallet": st}, 200 if ok else 502)
             if p == "/api/whatsnew/seen":
-                col.store.kv_set("whatsnew_seen", __version__)
+                col.store.kv_set("whatsnew_seen", whatsnew.running())
                 return self.send_json({"ok": True})
             if p == "/api/setup/dismiss":
                 cfg.data["setup_done"] = True

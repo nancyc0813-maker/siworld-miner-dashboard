@@ -17,6 +17,11 @@ import uuid
 
 from . import __version__
 
+
+def _running():
+    from .whatsnew import running
+    return running()
+
 MIN_INTERVAL, MAX_INTERVAL = 60, 86400
 # The project's own receiver: Cloudflare Worker "siwdash-report" + D1 "siwdash-reports" on the owner's account
 # (code in report-worker/). Kept here, not in the saved config, so a later move needs only a new release.
@@ -68,7 +73,7 @@ def build(snapshot, install_id, problems):
     ck = th.get("check") or {}
     body = {
         "v": 1, "id": install_id, "ts": int(time.time()),
-        "dash": __version__, "miner": (s.get("miner_update") or {}).get("installed"),
+        "dash": _running(), "miner": (s.get("miner_update") or {}).get("installed"),
         "os": "wsl" if met.get("source") == "windows" else ("linux" if os.name == "posix" else os.name),
         "cpu": str(hw.get("cpu_model") or "")[:80], "ncpu": hw.get("logical_cores"), "cores": hw.get("physical_cores"),
         "ram_gb": _num((hw.get("total_memory_bytes") or 0) / 1024 ** 3, 1) if hw.get("total_memory_bytes") else None,

@@ -114,6 +114,17 @@ NOTES = [
                "todo": ["Nothing. Your settings are unchanged.",
                         "If the throttle is on, check on the Throttle page that \"Measured\" matches your setting."]},
     }),
+    ("1.1.6", {
+        "zh": {"changes": ["面板的小修正以後幾分鐘內就自動送到每台電腦，不用再等新安裝檔：一定要有擁有者的數位簽章、每個檔案都核對過才會換上；換上後面板沒正常啟動，會自動換回原本的檔案。礦工照常挖，不會停。",
+                           "說明文字更正：卡在高度 0 的自動重新同步是「每台電腦最多 1 次」。"],
+               "todo": ["不用做任何事，你的設定都沒改。"]},
+        "zh-CN": {"changes": ["面板的小修正以后几分钟内就自动送到每台电脑，不用再等新安装包：一定要有拥有者的数字签名、每个文件都核对过才会换上；换上后面板没正常启动，会自动换回原本的文件。矿工照常挖，不会停。",
+                              "说明文字更正：卡在高度 0 的自动重新同步是「每台电脑最多 1 次」。"],
+                  "todo": ["不用做任何事，你的设置都没改。"]},
+        "en": {"changes": ["Small dashboard fixes now reach every PC within minutes, without a new installer: only with the owner's digital signature and a checked SHA-256 for every file; if the dashboard does not start after a fix, the previous files are put back. The miner keeps mining.",
+                           "Wording fix: the automatic resync for a miner stuck at height 0 runs at most once per PC."],
+               "todo": ["Nothing. Your settings are unchanged."]},
+    }),
 ]
 
 # Installs from before this note existed recorded nothing: treat them as coming from the last release without it.
@@ -127,12 +138,51 @@ def _vt(v):
     return tuple(out)
 
 
-def unseen(seen, current=__version__):
+TODO_NONE = {"zh": ["不用做任何事。"], "zh-CN": ["不用做任何事。"], "en": ["Nothing to do."]}
+
+
+def running():
+    """The installed version plus the hot-update level, e.g. "1.1.6.2"."""
+    from . import hotguard
+    try:
+        return hotguard.effective_version(version=__version__)
+    except Exception:  # noqa: BLE001
+        return __version__
+
+
+def _hot_notes(current):
+    """The applied hot update's own notes (from its signed manifest), as one more entry."""
+    from . import hotguard
+    try:
+        st = hotguard.current(hotguard.app_dir(), __version__)
+    except Exception:  # noqa: BLE001
+        return []
+    n, notes = int(st.get("patch") or 0), st.get("notes") or {}
+    ver = "%s.%d" % (__version__, n)
+    if n <= 0 or not isinstance(notes, dict) or _vt(ver) > _vt(current) or any(v == ver for v, _ in NOTES):
+        return []
+    out = {}
+    for lang, val in notes.items():
+        if isinstance(val, list):
+            out[lang] = {"changes": [str(x) for x in val][:20], "todo": TODO_NONE.get(lang, TODO_NONE["en"])}
+        elif isinstance(val, dict):
+            out[lang] = {"changes": [str(x) for x in val.get("changes") or []][:20],
+                         "todo": [str(x) for x in val.get("todo") or TODO_NONE.get(lang, TODO_NONE["en"])][:10]}
+    return [(ver, out)] if out else []
+
+
+def _all(current):
+    return list(NOTES) + _hot_notes(current)
+
+
+def unseen(seen, current=None):
     """Entries newer than the version the user last acknowledged, up to the running one (oldest first)."""
+    current = current or running()
     base = _vt(seen or BASELINE)
-    return [{"version": v, "notes": n} for v, n in NOTES if base < _vt(v) <= _vt(current)]
+    return [{"version": v, "notes": n} for v, n in _all(current) if base < _vt(v) <= _vt(current)]
 
 
-def history(current=__version__):
+def history(current=None):
     """Every release note up to the running version (oldest first), for the "update history" view."""
-    return [{"version": v, "notes": n} for v, n in NOTES if _vt(v) <= _vt(current)]
+    current = current or running()
+    return [{"version": v, "notes": n} for v, n in _all(current) if _vt(v) <= _vt(current)]
