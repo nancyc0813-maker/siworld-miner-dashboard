@@ -90,6 +90,10 @@ class Collector:
         self.snapshot = {}
         self.public = {"stats": None, "blocks": [], "error": None, "fetched": None}
         self.local_blocks = collections.deque(maxlen=400)  # accepted block times seen by this node
+        self._pow_prev = None        # (run_id, pow_attempts, ts) for the effective hashrate
+        # stops of the miner (any phase other than mining while running), last hour: (start_ms, end_ms, block_came)
+        self.stops = collections.deque(maxlen=600)
+        self._stop_open = None       # (start_ms, height at start)
         self.prev_cpu = None
         self.prev_proc = None
         self.static = {}
@@ -279,8 +283,13 @@ class Collector:
         tip = max(tips) if tips else None
         hr_avg_1h, n1 = self.store.avg_hashrate(3600)
         hr_avg_24h, n24 = self.store.avg_hashrate(86400)
+        # what was really hashed per second of wall time (the miner's averages leave out its stops between blocks)
+        eff_1h, cov1 = self.store.avg_effective(3600)
+        eff_24h, cov24 = self.store.avg_effective(86400)
+        eff_1h = eff_1h if cov1 >= 900 else None          # at least 15 minutes counted
+        eff_24h = eff_24h if cov24 >= 3600 else None      # at least an hour counted
         hr = ((st or {}).get("hashrate") or {})
-        my_hr = hr.get("m10") or hr.get("m1") or hr.get("current")
+        my_hr = eff_1h or hr.get("m10") or hr.get("m1") or hr.get("current")
         est = economics.estimate(my_hr, stats.get("expected_hashes_per_block"), local_h or stats.get("height") or 1,
                                  stats.get("average_block_seconds"), (st or {}).get("reward_mode")) if st and st.get("running") else None
         height_now = local_h or stats.get("height") or 1
@@ -322,6 +331,8 @@ class Collector:
                           "pending_sip": sum(b["available_sip"] for b in blocks if b["blocks_left"] != 0),
                           "maturity_blocks": economics.MATURITY_BLOCKS},
             "hr_avg_1h": hr_avg_1h, "hr_avg_1h_n": n1, "hr_avg_24h": hr_avg_24h,
+            "hr_eff_1h": eff_1h, "hr_eff_24h": eff_24h, "stops_1h": self.stops_view(),
+            "public_age_s": (int(time.time() - self.public["fetched"]) if self.public.get("fetched") else None),
             "uptime_ms": (int(time.time() * 1000) - started) if started else None,
             "job": self.miner.job, "intentional_stop": time.time() < self.intentional_until,
             "last_watchdog_text": self.last_watchdog_text,
@@ -424,11 +435,45 @@ class Collector:
                 return False, "could not start the local wallet server (port %s busy?)" % self.wallet.port, self.wallet.state()
             return True, "ok", self.wallet.state()
 
+    def stops_view(self, now_ms=None):
+        """The miner's stops in the last hour: how many, seconds, and those after which no new block came in."""
+        now_ms = now_ms or int(time.time() * 1000)
+        cut = now_ms - 3600 * 1000
+        done = [x for x in self.stops if x[1] >= cut]
+        sec = sum((e - max(s, cut)) / 1000.0 for s, e, _ in done)
+        nob = [x for x in done if not x[2]]
+        return {"n": len(done), "sec": round(sec), "nob_n": len(nob),
+                "nob_sec": round(sum((e - max(s, cut)) / 1000.0 for s, e, _ in nob))}
+
+    def track_stop(self, st, now_ms):
+        """Open a stop when the running miner leaves 'mining', close it when it is back; a stop after which the
+        height did not move is one where no new block arrived (the node waited for a block it never got)."""
+        running, phase, h = st.get("running"), st.get("phase"), st.get("local_height")
+        if running and phase and phase != "mining":
+            if self._stop_open is None:
+                self._stop_open = (now_ms, h)
+        elif self._stop_open is not None:
+            start, h0 = self._stop_open
+            self._stop_open = None
+            if running and phase == "mining":
+                self.stops.append((start, now_ms, h is not None and h0 is not None and h > h0))
+
     def record(self, snap):
         st = snap["status"] or {}
         hr = st.get("hashrate") or {}
         mem = snap["system"]["mem"]
+        self.track_stop(st, snap["ts"])
+        pow_d = dt_ms = None
+        pa, run = st.get("pow_attempts"), st.get("run_id")
+        if st.get("running") and isinstance(pa, (int, float)):
+            prev = self._pow_prev
+            if prev and prev[0] == run and pa >= prev[1] and 0 < snap["ts"] - prev[2] <= 120000:
+                pow_d, dt_ms = int(pa - prev[1]), int(snap["ts"] - prev[2])
+            self._pow_prev = (run, pa, snap["ts"])
+        else:
+            self._pow_prev = None
         self.store.add_sample({
+            "pow_d": pow_d, "dt_ms": dt_ms,
             "ts": snap["ts"], "hr": hr.get("current"), "hr1": hr.get("m1"), "hr10": hr.get("m10"),
             "height": st.get("local_height"), "tip": snap["network"]["tip"], "peers": st.get("connections"),
             "cpu": snap["system"]["cpu_total"],

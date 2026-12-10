@@ -89,6 +89,7 @@ DEFAULTS = {
             "miner_crashed": {"enabled": True},
             "watchdog_restart": {"enabled": True},
             "sync_stuck": {"enabled": True, "minutes": 20},
+            "no_block": {"enabled": True, "factor": 3},
             "zero_peers": {"enabled": True, "minutes": 10},
             "hashrate_drop": {"enabled": True, "percent": 50, "minutes": 10},
         },

@@ -269,6 +269,22 @@ pub fn download_verified(
 }
 
 /// Find the hash for `file` in a SHA256SUMS-style text ("<hex>  [*]name").
+/// Public half of the release signing key (Ed25519, raw 32 bytes, base64). The private half stays offline on the
+/// owner's PC; every release's SHA256SUMS is signed there and published as SHA256SUMS.sig. An update is installed
+/// only if that signature checks out, so a stolen GitHub account alone cannot push a build to every PC.
+pub const UPDATE_PUBKEY_B64: &str = "TZAsqOx2DuK1JGV6RNnF3aome/rW9sYmhYEDfBryPX4=";
+
+/// True only if `sig_b64` (base64 of a 64-byte Ed25519 signature) signs exactly `sums` under the release key.
+pub fn sums_signature_ok(sums: &[u8], sig_b64: &str) -> bool {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let (Ok(pk), Ok(sig)) = (b64.decode(UPDATE_PUBKEY_B64), b64.decode(sig_b64.trim())) else { return false };
+    if pk.len() != 32 || sig.len() != 64 {
+        return false;
+    }
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, pk).verify(sums, &sig).is_ok()
+}
+
 pub fn sum_for(sums: &str, file: &str) -> Option<String> {
     for line in sums.lines() {
         let mut it = line.split_whitespace();
@@ -302,5 +318,27 @@ mod tests {
         assert!(!is_full_address(&format!("sivf1{}", "A".repeat(2037))));
         assert!(!is_full_address("sivf1abc"));
         assert!(!is_full_address("word word word"));
+    }
+}
+
+#[cfg(test)]
+mod signature_tests {
+    use super::sums_signature_ok;
+    // made with the real release key on the owner's PC (sign_sums.py) for the text below
+    const MSG: &[u8] = b"abc  test\n";
+    const SIG: &str = "4p9Lc/nxMXtbgZ1i9YHaS4xVmqAYafPvZAXDtEXDe5AZFs4yGboddobwh8SPZIz4+XfYG12jHzPa7Tqvpmx7Bw==";
+
+    #[test]
+    fn accepts_the_owner_signature() {
+        assert!(sums_signature_ok(MSG, SIG));
+    }
+    #[test]
+    fn rejects_changed_sums_or_bad_signatures() {
+        assert!(!sums_signature_ok(b"abd  test\n", SIG));
+        let mut s = SIG.to_string();
+        s.replace_range(0..1, "5");
+        assert!(!sums_signature_ok(MSG, &s));
+        assert!(!sums_signature_ok(MSG, ""));
+        assert!(!sums_signature_ok(MSG, "not base64!"));
     }
 }

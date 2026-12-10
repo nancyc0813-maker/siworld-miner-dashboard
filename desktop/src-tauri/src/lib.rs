@@ -599,7 +599,7 @@ fn installer_fits(name: &str) -> bool {
 /// (github.com/.../releases/latest/download/SHA256SUMS), not from the GitHub API, which allows only 60 requests
 /// an hour per internet address (an office with several PCs would be refused). The result has the shape of an API
 /// release (tag_name, assets with browser_download_url) so the rest of the update code is unchanged. Falls back to
-/// the API (newest published release, test releases included) only if the files cannot be read. An installed app
+/// the API (newest published release, test releases excluded) only if the files cannot be read. An installed app
 /// updates whenever its version differs from this one, whatever the numbers (owner decision).
 fn latest_release() -> Result<serde_json::Value, String> {
     let base = format!("https://github.com/{REPO}/releases/latest/download/");
@@ -609,7 +609,7 @@ fn latest_release() -> Result<serde_json::Value, String> {
             let b = common::get_bytes(&format!("https://api.github.com/repos/{REPO}/releases?per_page=15"), 1)?;
             let v: serde_json::Value = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
             v.as_array()
-                .and_then(|a| a.iter().find(|r| !r["draft"].as_bool().unwrap_or(false) && r["tag_name"].as_str().unwrap_or("").starts_with('v')))
+                .and_then(|a| a.iter().find(|r| !r["draft"].as_bool().unwrap_or(false) && !r["prerelease"].as_bool().unwrap_or(false) && r["tag_name"].as_str().unwrap_or("").starts_with('v')))
                 .cloned()
                 .ok_or_else(|| "no desktop release".to_string())
         }
@@ -726,6 +726,11 @@ async fn do_update(app: AppHandle) -> Result<(), String> {
                 .ok_or("新版沒有可用的 Windows 安裝檔")?;
             let (_, sums_url) = find(&|n: &str| n == "SHA256SUMS").ok_or("新版沒有 SHA256SUMS")?;
             let sums = common::get_text(&sums_url, 3)?;
+            // the release must carry SHA256SUMS.sig made with the owner's offline key; no signature, no update
+            let sig = common::get_text(&format!("{sums_url}.sig"), 3).map_err(|_| "新版沒有簽章檔 SHA256SUMS.sig，不更新".to_string())?;
+            if !common::sums_signature_ok(sums.as_bytes(), &sig) {
+                return Err("新版簽章驗證失敗，不更新".into());
+            }
             let want = common::sum_for(&sums, &name).ok_or("SHA256SUMS 裡沒有安裝檔")?;
             let dest = std::env::temp_dir().join(&name);
             common::download_verified(&url, &dest, &want, |_, _| {})?;

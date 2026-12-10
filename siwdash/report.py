@@ -87,6 +87,11 @@ def build(snapshot, install_id, problems):
                "win_cpu": _num(met.get("win_cpu_total")), "util": _num(met.get("win_util")),
                "temp_src": met.get("cpu_temp_src"), "perf_limit": _num(met.get("perf_limit")), "max_freq": _num(met.get("max_freq_pct"))},
         "diag": _diag(s, st, hw),
+        # how often the miner stopped between blocks in the last hour, and what it really hashed per second
+        "stops": s.get("stops_1h"), "eff1": _num(s.get("hr_eff_1h")), "eff24": _num(s.get("hr_eff_24h")),
+        # blocks found: this run, the newest height, and all recorded by this dashboard (no address)
+        "mined": {"run": st.get("session_mined_blocks"), "last_h": st.get("session_last_mined_height"),
+                  "total": len((s.get("economics") or {}).get("blocks") or [])},
         "problems": problems[:10],
     }
     raw = json.dumps(body, separators=(",", ":"))

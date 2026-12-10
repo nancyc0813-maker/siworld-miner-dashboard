@@ -1,6 +1,7 @@
 """Alert rules + notifiers (Windows toast from WSL, Telegram). Notifications run in background threads."""
 import glob
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ TEXT = {
     "miner_crashed": ("💥 礦工異常 Miner crashed", "systemd 結果 result={result}, 重啟次數 restarts={restarts}"),
     "watchdog_restart": ("🐕 看門狗重啟 Watchdog restart", "累計 Total: {count} · {detail}"),
     "sync_stuck": ("⏳ 同步卡住 Sync stuck", "本地高度 {height} 已 {minutes} 分鐘未前進（網路 {tip}）/ local height unchanged"),
+    "no_block": ("⌛ 很久沒挖到區塊 No block for a long time", "已 {hours:.1f} 小時沒挖到區塊；照目前算力平均約 {avg:.1f} 小時一塊，這麼久都沒挖到的機率約 {p:.0f}% / {hours:.1f} h without a block (about {avg:.1f} h expected)"),
     "zero_peers": ("🔌 沒有節點連線 Zero peers", "已 {minutes} 分鐘 0 個連線 / no peers"),
     "hashrate_drop": ("📉 算力下降 Hashrate drop", "1 分鐘 {now:.0f} H/s，低於 1 小時平均 {avg:.0f} H/s 的 {percent}%"),
     "recovered": ("✅ 已恢復 Recovered", "{what}"),
@@ -94,7 +96,7 @@ class Alerts:
         self.last_sent = {}
         self.state = {"height": None, "height_since": None, "zero_since": None, "low_since": None,
                       "active": None, "watchdog": None, "mined": None, "n_restarts": None, "result": None,
-                      "flags": set()}
+                      "behind_since": None, "mining_since": None, "flags": set()}
 
     def _acfg(self):
         return self.cfg["alerts"]
@@ -162,7 +164,7 @@ class Alerts:
             s["mined"] = mined if mined is not None else (0 if st else s["mined"])
 
         if not st.get("running"):
-            s["height_since"] = s["zero_since"] = s["low_since"] = None
+            s["height_since"] = s["zero_since"] = s["low_since"] = s["behind_since"] = s["mining_since"] = None
             return
 
         # sync stuck: height not moving while the network is ahead, or not caught up for long
@@ -174,10 +176,34 @@ class Alerts:
                 self.send("recovered", what="同步恢復 Sync moving again (height %s)" % h)
         tip = snap.get("network_tip")
         mins = r["sync_stuck"].get("minutes", 20)
-        if s["height_since"] and now - s["height_since"] > mins * 60 and ((tip and h is not None and tip > h) or st.get("sync_status") not in ("caught_up", None)):
+        # Only a node that has been behind the whole time is stuck. A new block's header arriving makes the node
+        # briefly "behind" for a few seconds; after 20 quiet minutes on the network that moment alone used to fire
+        # this alert although nothing was wrong (6 of 7 alerts on 2026-12-09).
+        behind = (tip and h is not None and tip > h) or st.get("sync_status") not in ("caught_up", None)
+        if behind:
+            s["behind_since"] = s["behind_since"] or now
+        else:
+            s["behind_since"] = None
+        if (s["height_since"] and now - s["height_since"] > mins * 60
+                and s["behind_since"] and now - s["behind_since"] > mins * 60):
             if "sync_stuck" not in s["flags"]:
                 s["flags"].add("sync_stuck")
                 self.send("sync_stuck", height=h, tip=tip or "n/a", minutes=mins)
+
+        # no block for much longer than this machine's own expected time per block (chance below 5%)
+        if st.get("phase") == "mining" or s["mining_since"]:
+            s["mining_since"] = s["mining_since"] or now
+        est = ((snap.get("economics") or {}).get("estimate") or {}).get("seconds_per_block")
+        blocks = (snap.get("economics") or {}).get("blocks") or []
+        last = max([b.get("ts") or 0 for b in blocks] or [0]) / 1000.0
+        since = now - max(last, s["mining_since"] or now)
+        factor = r.get("no_block", {}).get("factor", 3)
+        if est and est > 0 and since > factor * est:
+            if "no_block" not in s["flags"]:
+                s["flags"].add("no_block")
+                self.send("no_block", hours=since / 3600.0, avg=est / 3600.0, p=100.0 * math.exp(-since / est))
+        elif "no_block" in s["flags"] and since < factor * (est or 0):
+            s["flags"].discard("no_block")
 
         # zero peers
         peers = st.get("connections")

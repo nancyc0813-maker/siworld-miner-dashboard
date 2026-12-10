@@ -36,18 +36,19 @@ class Store:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.executescript(SCHEMA)
             cols = {r[1] for r in self.db.execute("PRAGMA table_info(samples)")}
-            for c in ("sys_cpu REAL", "others REAL", "level REAL"):
+            for c in ("sys_cpu REAL", "others REAL", "level REAL", "pow_d INTEGER", "dt_ms INTEGER"):
                 if c.split()[0] not in cols:
                     self.db.execute("ALTER TABLE samples ADD COLUMN " + c)
 
     def add_sample(self, s):
         with self.lock:
             self.db.execute(
-                "INSERT OR REPLACE INTO samples (ts,hr,hr1,hr10,height,tip,peers,cpu,mem_used,rss,running,sys_cpu,others,level)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO samples (ts,hr,hr1,hr10,height,tip,peers,cpu,mem_used,rss,running,sys_cpu,others,level,pow_d,dt_ms)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (s["ts"], s.get("hr"), s.get("hr1"), s.get("hr10"), s.get("height"), s.get("tip"),
                  s.get("peers"), s.get("cpu"), s.get("mem_used"), s.get("rss"),
-                 None if s.get("running") is None else int(bool(s["running"])), s.get("sys_cpu"), s.get("others"), s.get("level")))
+                 None if s.get("running") is None else int(bool(s["running"])), s.get("sys_cpu"), s.get("others"), s.get("level"),
+                 s.get("pow_d"), s.get("dt_ms")))
 
     def history(self, seconds, points=360):
         now = int(time.time() * 1000)
@@ -62,6 +63,16 @@ class Store:
                 (bucket, bucket, since)).fetchall()
         cols = ["ts", "hr", "hr1", "hr10", "height", "tip", "peers", "cpu", "mem_used", "rss", "running", "sys_cpu", "others", "level"]
         return {"bucket_ms": bucket, "since": since, "rows": [dict(zip(cols, r)) for r in rows]}
+
+    def avg_effective(self, seconds):
+        """Hashes actually done per second of wall time (pauses between blocks included), from the miner's own
+        work counter. -> (H/s, seconds covered); (None, covered) when nothing was counted."""
+        since = int(time.time() * 1000) - seconds * 1000
+        with self.lock:
+            r = self.db.execute("SELECT SUM(pow_d), SUM(dt_ms) FROM samples WHERE ts>=? AND pow_d IS NOT NULL AND dt_ms>0",
+                                (since,)).fetchone()
+        done, ms = r[0], r[1] or 0
+        return (done * 1000.0 / ms if done is not None and ms else None), ms / 1000.0
 
     def avg_hashrate(self, seconds):
         since = int(time.time() * 1000) - seconds * 1000

@@ -198,11 +198,13 @@ function renderMined(blocks, eco) {
     const maxHr = Math.max(100, (hw.maximum_threads || st.threads || 8) * 140, (s.hr_avg_24h || 0) * 1.25, (cur || 0) * 1.1);
     gauge.set(cur || null, maxHr, s.hr_avg_1h || null);
     setText('#hrNow', cur == null ? '—' : num(cur));
-    setText('#hr1', hps(hr.m1)); setText('#hr10', hps(hr.m10)); setText('#hr24', hps(s.hr_avg_24h));
+    setText('#hr1', hps(hr.m1)); setText('#hr10', hps(hr.m10)); setText('#hr24', hps(s.hr_eff_24h ?? s.hr_eff_1h ?? s.hr_avg_24h));
     const dl = $('#hrDelta');
     if (cur != null && s.hr_avg_1h) { const p = (cur / s.hr_avg_1h - 1) * 100; dl.textContent = (p >= 0 ? '▲ ' : '▼ ') + Math.abs(p).toFixed(1) + '% vs ' + t('hr_avg'); dl.className = 'delta ' + (Math.abs(p) < 5 ? '' : p >= 0 ? 'up' : 'down'); } else { dl.textContent = st.running ? t('collecting') : ''; dl.className = 'delta'; }
     $('#hrSource').textContent = st.source === 'status-text' ? 'status (text)' : '';
-    $('#powAttempts').textContent = st.pow_attempts != null ? 'PoW attempts ' + num(st.pow_attempts) : '';
+    const so = s.stops_1h;
+    $('#powAttempts').textContent = (st.pow_attempts != null ? 'PoW attempts ' + num(st.pow_attempts) : '')
+      + (so && so.n ? ' · ' + t('stops_line', { n: so.n, sec: so.sec, nn: so.nob_n }) : '');
 
     // sync
     setText('#localH', st.local_height == null ? '—' : num(st.local_height)); setText('#tipH', net.tip == null ? '—' : num(net.tip));
@@ -215,6 +217,9 @@ function renderMined(blocks, eco) {
     setText('#ckpt', st.checkpoint_height == null ? NA() : num(st.checkpoint_height));
     setText('#avgBlock', pub.average_block_seconds ? num(pub.average_block_seconds, 0) + ' s' : NA());
     setText('#netHr', hps(pub.network_hashrate != null ? pub.network_hashrate : pub.network_hashrate_observed));  // same number as siworld.io (2^256 / target / 300 s)
+    // siworld.io numbers older than 5 minutes (site down or slow): grey them and say how old they are
+    const pubOld = s.public_age_s != null && s.public_age_s > 300;
+    ['#netHr', '#avgBlock'].forEach(id => { const el = $(id); if (el) { el.classList.toggle('stale', pubOld); el.title = pubOld ? t('pub_stale', { m: Math.round(s.public_age_s / 60) }) : ''; } });
 
     // hunt
     const est = eco.estimate;
@@ -227,7 +232,8 @@ function renderMined(blocks, eco) {
     const prob = est && since != null ? 1 - Math.exp(-since / est.seconds_per_block) : null;
     FX.ring($('#luck'), prob || 0, { width: 10, pad: 10, colors: ['#3dff9e', '#ffd84d', '#ff4fd8'] }, C.ring);
     setText('#luckPct', prob == null ? '—' : Math.max(0, Math.min(100, Math.round(prob * 100))) + '%');
-    $('#shareLine').textContent = est && est.network_share != null ? t('share', { p: (est.network_share * 100).toFixed(2) }) : (s.public_enabled ? (s.public_error ? t('public_err') : '') : t('public_off'));
+    $('#shareLine').textContent = (est && est.network_share != null ? t('share', { p: (est.network_share * 100).toFixed(2) }) : (s.public_enabled ? (s.public_error ? t('public_err') : '') : t('public_off')))
+      + (pubOld ? ' · ' + t('pub_stale', { m: Math.round(s.public_age_s / 60) }) : '');
 
     // earnings
     const b = eco.block || {};
@@ -468,7 +474,7 @@ function renderMined(blocks, eco) {
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'siworld-miner-logs.txt'; a.click(); };
 
   // ---------- alerts drawer ----------
-  const RULES = [['block_found'], ['miner_stopped'], ['miner_crashed'], ['watchdog_restart'], ['sync_stuck', 'minutes'], ['zero_peers', 'minutes'], ['hashrate_drop', 'percent', 'minutes']];
+  const RULES = [['block_found'], ['miner_stopped'], ['miner_crashed'], ['watchdog_restart'], ['sync_stuck', 'minutes'], ['no_block'], ['zero_peers', 'minutes'], ['hashrate_drop', 'percent', 'minutes']];
   function renderRules() {
     if (!S.cfg) return; const a = S.cfg.alerts;
     $('#rules').innerHTML = RULES.map(([k, ...f]) => { const r = a.rules[k] || {};

@@ -21,6 +21,8 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 sha2 = "0.10"
 base64 = "0.22"
 hex = "0.4"
+# Ed25519 check of each release's SHA256SUMS before an automatic update (same ring that rustls already uses)
+ring = "0.17"
 regex = "1"
 dirs = "5"
 wait-timeout = "0.2"

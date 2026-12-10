@@ -118,8 +118,13 @@ pub fn classify(f: &Facts) -> Diagnosis {
         set(&mut d, "no_peers", "連不上官方節點", "官方節點目前可能已滿或暫時連不上。不用做任何事：礦工會自動重試，有空位就會開始同步和挖礦。".into(), false);
         return d;
     }
-    let caught_up = d.sync.as_deref() == Some("caught_up");
-    if !caught_up || d.phase.as_deref() != Some("mining") {
+    // Every new block on the network makes the miner stop for a few seconds to take it in and prepare the next
+    // one (these phases); a caught-up miner in them is still mining, not syncing.
+    const BETWEEN_BLOCKS: [&str; 6] = ["awaiting_validated_parent_state", "preparing", "refilling", "networking", "committing", "waiting_for_padding"];
+    let between = d.phase.as_deref().is_some_and(|p| BETWEEN_BLOCKS.contains(&p));
+    let behind = matches!((d.height, f.net_height), (Some(h), Some(n)) if n > h + 1);
+    let caught_up = d.sync.as_deref() == Some("caught_up") || (between && !behind);
+    if !caught_up || !(d.phase.as_deref() == Some("mining") || between) {
         let detail = match (d.height, f.net_height) {
             (Some(h), Some(n)) if n > h => format!("正在跟上官方區塊鏈：{h} / {n}。跟上之後會自動開始挖。"),
             _ => "正在準備或同步，跟上官方區塊鏈之後會自動開始挖。".into(),
@@ -183,6 +188,14 @@ mod tests {
         assert_eq!(classify(&st(json!({"running": true, "production_failure": "proof_timeout", "connections": 1}))).code, "miner_failure");
         let d = classify(&st(json!({"running": true, "connections": 1, "phase": "syncing", "sync_status": "behind", "local_height": 300})));
         assert_eq!((d.code.as_str(), d.ok), ("syncing", true));
+        // caught up, only stopped for a moment between two blocks: still "mining", not "syncing"
+        let d = classify(&st(json!({"running": true, "connections": 2, "phase": "awaiting_validated_parent_state", "sync_status": "awaiting_validated_parent_state", "local_height": 1176})));
+        assert_eq!(d.code, "mining");
+        let d = classify(&st(json!({"running": true, "connections": 2, "phase": "preparing", "sync_status": "caught_up", "local_height": 1176})));
+        assert_eq!(d.code, "mining");
+        // far behind the network and waiting: that is syncing
+        let d = classify(&st(json!({"running": true, "connections": 2, "phase": "awaiting_validated_parent_state", "sync_status": "awaiting_validated_parent_state", "local_height": 300})));
+        assert_eq!(d.code, "syncing");
         assert!(d.detail.contains("300 / 500"));
         let d = classify(&st(json!({"running": true, "connections": 1, "phase": "mining", "sync_status": "caught_up", "local_height": 499,
             "hashrate": {"current_hps": 230, "ten_minutes_hps": 226.4}, "production_failure": null, "address_preview": "sivf1abc"})));

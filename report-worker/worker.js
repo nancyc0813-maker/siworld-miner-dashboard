@@ -7,7 +7,7 @@
 const MAX = 4096;
 // Only these fields are stored (the dashboard sends nothing else; anything extra is dropped).
 const FIELDS = ["v", "id", "ts", "dash", "miner", "os", "cpu", "ncpu", "cores", "ram_gb", "phase", "threads",
-  "rec_threads", "mode", "hr1", "hr10", "peers", "height", "tip", "huge", "th", "check", "pc", "diag", "problems"];
+  "rec_threads", "mode", "hr1", "hr10", "peers", "height", "tip", "huge", "th", "check", "pc", "diag", "stops", "eff1", "eff24", "mined", "problems"];
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), { status, headers: { "content-type": "application/json" } });
