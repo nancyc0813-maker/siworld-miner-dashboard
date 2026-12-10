@@ -3,6 +3,34 @@ on:
   push:
     branches: [test/temp-probe]
 jobs:
+  component:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the temperature component (setup.ps1 install)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File siwdash\wintemp\setup.ps1 install; "exit $LASTEXITCODE"
+          Get-Content "$env:ProgramData\SIWORLD Miner\temp-setup.json"
+          Get-ScheduledTask -TaskName 'SIWORLD Miner CPU temperature' | Format-List TaskName,State
+          Start-Sleep 8
+          Get-Content "$env:ProgramData\SIWORLD Miner\cpu-temp.json"
+          icacls "$env:ProgramFiles\SIWORLD Miner Temperature\lhm"
+          sc.exe query PawnIO
+      - name: Readable by a normal process (no admin)
+        shell: powershell
+        run: |
+          $f = "$env:ProgramData\SIWORLD Miner\cpu-temp.json"
+          (Get-Acl $f).Access | Format-Table IdentityReference,FileSystemRights -AutoSize
+      - name: Remove (setup.ps1 remove)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File siwdash\wintemp\setup.ps1 remove; "exit $LASTEXITCODE"
+          Get-Content "$env:ProgramData\SIWORLD Miner\temp-setup.json"
+          Get-ScheduledTask -TaskName 'SIWORLD Miner CPU temperature' -ErrorAction SilentlyContinue
+          "folder exists: " + (Test-Path "$env:ProgramFiles\SIWORLD Miner Temperature")
+          sc.exe query PawnIO
   probe:
     runs-on: windows-latest
     timeout-minutes: 20
