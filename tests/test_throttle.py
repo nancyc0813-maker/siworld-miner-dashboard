@@ -856,25 +856,52 @@ class SmartByCpuTests(unittest.TestCase):
 
 
 class WarmStepTests(unittest.TestCase):
-    """1.1.7: with a real temperature, lower first near the limit instead of pausing and resuming at it."""
+    """1.1.7: with a real temperature, ease down just before the limit (smoothed) instead of pausing at it.
+    Owner's i7-8700 package temperature jumps 84-91 C between readings while mining: that must not cut."""
 
-    def test_lowers_near_the_limit_and_comes_back_with_hysteresis(self):
+    def run_temps(self, temps, st=None):
         c = tc(profile="custom", custom_cap=90, max_temp_c=95)
-        st = {"others_ema": 0.0}
-        m = {"ncpu": 12, "threads": 6, "cpu_temp": 91.0}
-        for _ in range(3):
-            lv, act, why, _ = decide(c, m, st, time.time())
-        self.assertEqual((lv, act), (70, None)); self.assertIn("cpu_warm", why)
-        m["cpu_temp"] = 87.0                                  # between the two edges: stays lowered
-        self.assertIn("cpu_warm", decide(c, m, st, time.time())[2])
-        m["cpu_temp"] = 80.0
-        for _ in range(3):
-            lv, act, why, _ = decide(c, m, st, time.time())
+        st = st if st is not None else {"others_ema": 0.0}
+        out = None
+        for t in temps:
+            out = decide(c, {"ncpu": 12, "threads": 6, "cpu_temp": t}, st, time.time())
+        return out, st
+
+    def test_normal_jumps_below_the_limit_do_nothing(self):
+        (lv, act, why, _), _ = self.run_temps([84, 91, 87, 90, 85, 91, 88, 86, 91, 89] * 6)
+        self.assertEqual((lv, act), (90, None)); self.assertNotIn("cpu_warm", why)
+
+    def test_sustained_heat_eases_down_and_comes_back(self):
+        (lv, act, why, _), st = self.run_temps([93] * 30)
+        self.assertEqual((lv, act), (80, None)); self.assertIn("cpu_warm", why)
+        (lv, act, why, _), _ = self.run_temps([91] * 10, st)        # between the edges: stays eased
+        self.assertIn("cpu_warm", why)
+        (lv, act, why, _), _ = self.run_temps([80] * 40, st)
         self.assertEqual(lv, 90); self.assertNotIn("cpu_warm", why)
 
     def test_pause_at_the_limit_stays(self):
-        c = tc(profile="custom", custom_cap=90, max_temp_c=95)
-        st = {"others_ema": 0.0}
-        for _ in range(3):
-            lv, act, why, _ = decide(c, {"ncpu": 12, "threads": 6, "cpu_temp": 96.0}, st, time.time())
+        (lv, act, why, _), _ = self.run_temps([96.0] * 3)
         self.assertEqual(act, "pause")
+
+    def test_warm_cut_and_return_glide_in_the_throttle(self):
+        from siwdash import throttle as T
+        th = SmartTickTests.make(self, custom_cap=90, max_temp_c=95)
+        th.tc()["profile"] = "custom"
+        levels = []
+        th._apply = lambda lv, reasons: (levels.append(lv), setattr(th, "level", lv), setattr(th, "last_change", clock[0]))
+        th.level, th.last_change = 90, 0.0
+        clock = [10000.0]
+        def run(temp, n):
+            for _ in range(n):
+                clock[0] += 3
+                with mock.patch.object(T.time, "time", return_value=clock[0]):
+                    th.tick({"idle_s": 1, "others_cpu": 0.0, "cpu_temp": temp, "phase": "mining", "ncpu": 12}, True, True, threads=6)
+        run(94, 80)
+        self.assertEqual(th.level, 80)
+        down = [b - a for a, b in zip([90] + levels, levels)]
+        self.assertTrue(all(abs(d) <= 2 for d in down), levels)          # 2 points at a time, no 10-point jump
+        levels.clear()
+        run(80, 120)
+        self.assertEqual(th.level, 90)
+        up = [b - a for a, b in zip([80] + levels, levels)]
+        self.assertTrue(all(0 < d <= 2 for d in up), levels)
