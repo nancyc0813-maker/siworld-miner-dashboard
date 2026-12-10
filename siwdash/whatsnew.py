@@ -145,6 +145,14 @@ NOTES = [
                               'Fan surging fixed: when you leave the PC the miner climbs 2 points every 10 s, and coming back lowers small gaps gradually too, instead of jumping between full speed and a hard limit; the limit is now enforced over 20 ms periods so the miner runs evenly.', 'Yielding now looks at how much CPU other programs really use: light use (a browser, chat) keeps the idle speed; the miner steps aside at once only when other programs are really busy.', 'Fixed: after a miner restart the dashboard showed 95% while no limit was applied; a self-check every minute now logs a limit that is set but not in effect.', 'A miner stuck at height 0 or failing at every start (e.g. some Xeon PCs) is repaired exactly the way the SIWORLD team describes: stop, move only the 3 old chain files into an old-data folder next to them (nothing deleted), configuration untouched, start. At most once per PC; a miner you stopped is left alone.', 'New CPU temperature on Windows: press "Show temperature" and choose Yes in the Windows prompt; the digitally signed official component (PawnIO + LibreHardwareMonitor) is installed, the temperature is shown from then on and overheat protection uses it. One click removes it; if an antivirus blocks it, mining is not affected.', 'New "Update history" button (top right): every version\'s changes stay available after "Got it", sorted by version.', 'The Network page shows the block-event backup; a hint appears when the PC mines in the slower light (low-memory) mode.', 'Problem reports every 20 minutes, now with the desktop app version and the temperature component state (no address, wallet or IP).'],
                "todo": ['Nothing. Your settings are unchanged.', 'To see the CPU temperature, press "Show temperature" on the dashboard and choose Yes when Windows asks (once).']},
     }),
+    ("2.0.1", {
+        "zh": {"changes": ['右上角不再顯示 CPU 溫度：溫度改在「讓位」頁看（30 秒平均），「開啟溫度顯示」的說明也改成這樣寫。', '面板重新啟動或更新後，「最近 1 小時停頓」的次數和秒數不會再歸零（之前重啟後會從 0 開始算，數字偏低）。'],
+               "todo": ['不用做任何事，你的設定都沒改。']},
+        "zh-CN": {"changes": ['右上角不再显示 CPU 温度：温度改在「让位」页看（30 秒平均），「开启温度显示」的说明也改成这样写。', '面板重新启动或更新后，「最近 1 小时停顿」的次数和秒数不会再归零（之前重启后会从 0 开始算，数字偏低）。'],
+                  "todo": ['不用做任何事，你的设置都没改。']},
+        "en": {"changes": ['The CPU temperature chip is gone from the top bar: the temperature (30 s average) is on the Throttle page, and the "Show temperature" text now says so.', 'After a dashboard restart or update, "stops in the last hour" no longer starts again from zero (it read too low after a restart).'],
+               "todo": ['Nothing. Your settings are unchanged.']},
+    }),
 ]
 
 # Installs from before this note existed recorded nothing: treat them as coming from the last release without it.

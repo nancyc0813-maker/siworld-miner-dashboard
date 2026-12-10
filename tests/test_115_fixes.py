@@ -111,6 +111,26 @@ class StopTests(unittest.TestCase):
         v = c.stops_view(now_ms=t0 + 100_000)
         self.assertEqual(v, {"n": 2, "sec": 66, "nob_n": 1, "nob_sec": 36})
 
+    def test_stops_survive_a_dashboard_restart(self):
+        # 2.0.1 (owner 2026-12-11): a panel restart (local update) reset "stops in the last hour" to 1 while the
+        # event log showed 17; the stops of the last hour are kept in the store and loaded again on start
+        import tempfile, time as _t
+        from siwdash.store import Store
+        st = Store(os.path.join(tempfile.mkdtemp(), "h.db"))
+        now = int(_t.time() * 1000)
+        a = self.collector(); a.store = st
+        seq = [(-600, "mining", 10), (-590, "awaiting_validated_parent_state", 10), (-560, "mining", 11),
+               (-300, "awaiting_validated_parent_state", 11), (-270, "mining", 11)]
+        for s, ph, h in seq:
+            a.track_stop({"running": True, "phase": ph, "local_height": h}, now + s * 1000)
+        b = self.collector(); b.store = st
+        b._load_stops(now_ms=now)
+        self.assertEqual(b.stops_view(now_ms=now), {"n": 2, "sec": 60, "nob_n": 1, "nob_sec": 30})
+        # stops older than an hour are not loaded
+        b2 = self.collector(); b2.store = st
+        b2._load_stops(now_ms=now + 3600 * 1000)
+        self.assertEqual(b2.stops_view(now_ms=now + 3600 * 1000)["n"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

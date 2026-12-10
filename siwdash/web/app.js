@@ -496,11 +496,9 @@ function renderMined(blocks, eco) {
 
   function renderTemp(s) {
     const tc = s.temp_component, m = ((s.throttle || {}).metrics) || {};
-    const chip = $('#tempChip');
-    // 1.1.7: show the 30 s average (the package sensor jumps several degrees between readings)
+    // owner 2026-12-11: no temperature chip in the top bar; the 30 s average is shown in the Yield tab only
+    $('#tempChip').hidden = true;
     const tAvg = (s.throttle || {}).cpu_temp_avg ?? m.cpu_temp;
-    chip.hidden = tAvg == null;
-    if (tAvg != null) { chip.textContent = '🌡 ' + tAvg.toFixed(0) + '°C'; chip.title = t('temp_avg_hint'); }
     const box = $('#tempBox');
     box.hidden = !(tc && tc.available);
     if (box.hidden) return;

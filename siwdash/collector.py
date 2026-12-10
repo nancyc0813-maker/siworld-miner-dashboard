@@ -164,6 +164,7 @@ class Collector:
         # stops of the miner (any phase other than mining while running), last hour: (start_ms, end_ms, block_came)
         self.stops = collections.deque(maxlen=600)
         self._stop_open = None       # (start_ms, height at start)
+        self._load_stops()
         self.prev_cpu = None
         self.prev_proc = None
         self.static = {}
@@ -667,6 +668,33 @@ class Collector:
             self._stop_open = None
             if running and phase == "mining":
                 self.stops.append((start, now_ms, h is not None and h0 is not None and h > h0))
+                self._save_stops(now_ms)
+
+    # 2.0.1 (owner 2026-12-11): a dashboard restart must not reset "stops in the last hour"; keep them in the store
+    def _save_stops(self, now_ms):
+        store = getattr(self, "store", None)
+        if store is None:
+            return
+        cut = now_ms - 3600 * 1000
+        try:
+            store.kv_set("stops_1h", [[s, e, bool(b)] for s, e, b in self.stops if e >= cut])
+        except Exception:  # noqa: BLE001 - the counter is a display aid; never break the collector loop
+            pass
+
+    def _load_stops(self, now_ms=None):
+        store = getattr(self, "store", None)
+        if store is None:
+            return
+        now_ms = now_ms or int(time.time() * 1000)
+        cut = now_ms - 3600 * 1000
+        try:
+            saved = store.kv_get("stops_1h", []) or []
+        except Exception:  # noqa: BLE001
+            saved = []
+        for x in saved:
+            if isinstance(x, list) and len(x) == 3 and isinstance(x[0], (int, float)) and isinstance(x[1], (int, float)) \
+                    and x[0] <= x[1] <= now_ms and x[1] >= cut:
+                self.stops.append((int(x[0]), int(x[1]), bool(x[2])))
 
     def record(self, snap):
         st = snap["status"] or {}
