@@ -342,3 +342,44 @@ class ArchiveBlockEvents(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(dst, "native-block-events-1.jsonl")))   # kept after the node deletes it
         finally:
             shutil.rmtree(d, ignore_errors=True)
+
+
+class LocalFolderTests(Fixture):
+    """1.1.7: the owner's PC is updated from a folder on her desktop first (signed the same way), then published."""
+
+    def make_local(self, patch, files, sign_with=None, tamper=None, commit="d" * 40):
+        folder = os.path.join(self.tmp, "面板更新")
+        man = {"base": "1.1.6", "patch": patch, "commit": commit, "only": ["pc-main"],
+               "files": {rel: hashlib.sha256(data.encode()).hexdigest() for rel, data in files.items()}}
+        raw = json.dumps(man).encode()
+        os.makedirs(folder, exist_ok=True)
+        open(os.path.join(folder, "hotfix-manifest.json"), "wb").write(raw)
+        open(os.path.join(folder, "hotfix-manifest.json.sig"), "w").write(base64.b64encode((sign_with or self.key).sign(raw)).decode())
+        for rel, data in files.items():
+            p = os.path.join(folder, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            open(p, "w").write((tamper or {}).get(rel, data))
+        return folder
+
+    def apply_local(self, folder):
+        return hotfix.check_and_apply(self.app, pubkey_b64=self.pub, version="1.1.6", install_id="pc-main", local=folder)
+
+    def test_signed_local_patch_is_applied(self):
+        d = self.make_local(4, {"siwdash/collector.py": "LOCAL = 4\n", "siwdash/wintemp/__init__.py": "X = 1\n"})
+        self.assertEqual(self.apply_local(d)["applied"], 4)
+        self.assertEqual(self.read("siwdash/collector.py"), "LOCAL = 4\n")
+        self.assertEqual(hotguard.effective_version(self.app, "1.1.6"), "1.1.6.4")
+
+    def test_unsigned_or_changed_files_are_refused(self):
+        other, _ = _keypair()
+        d = self.make_local(4, {"siwdash/collector.py": "LOCAL = 4\n"}, sign_with=other)
+        self.assertIn("signature", self.apply_local(d)["skip"])
+        d = self.make_local(5, {"siwdash/collector.py": "LOCAL = 5\n"}, tamper={"siwdash/collector.py": "EVIL\n"})
+        self.assertIn("sha256 mismatch", self.apply_local(d)["skip"])
+        self.assertEqual(self.read("siwdash/collector.py"), "OLD = 1\n")
+
+    def test_no_file_outside_the_folder_is_read(self):
+        d = self.make_local(4, {"siwdash/collector.py": "LOCAL = 4\n"})
+        fetch = hotfix._local_fetch(d)
+        with self.assertRaises(OSError):
+            fetch(os.path.join(d, "..", "app", "siwdash", "__init__.py"), 1000)
