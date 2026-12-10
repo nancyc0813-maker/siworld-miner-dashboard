@@ -205,6 +205,13 @@ class Collector:
             "refreshed": int(time.time() * 1000),
         }
 
+    def _temp_status(self):
+        try:
+            from . import wintemp
+            return wintemp.status()
+        except Exception:  # noqa: BLE001
+            return None
+
     def _chain_dirs_rel(self):
         try:
             home = self.miner.home.rstrip("/")
@@ -407,6 +414,7 @@ class Collector:
             "miner_update": self.updater.view() if getattr(self, "updater", None) else None,
             "hotfix": self.hotfix.view() if getattr(self, "hotfix", None) else None,
             "block_archive": getattr(self, "archive", None),
+            "temp_component": self._temp_status(),
             "miner_tail": list(self.miner_tail),
             "report": self.reporter.view() if getattr(self, "reporter", None) else None,
         }

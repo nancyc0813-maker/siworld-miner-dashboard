@@ -168,6 +168,7 @@ function renderMined(blocks, eco) {
     $('#statePill').className = 'pill ' + cls; $('#stateText').textContent = key ? t(key) : raw;
     $('#demoBadge').hidden = !stc.demo; $('#demoBlock').hidden = !stc.demo;
     $('#dashVer').textContent = stc.dashboard_version ? 'v' + stc.dashboard_version : '';
+    renderTemp(s);
     const ar = s.block_archive;
     $('#archInfo').textContent = !ar ? t('arch_wait') : t('arch_v', { n: ar.files, src: ar.src_files, mb: ar.mb,
       at: ar.last ? new Date(ar.last).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—' });
@@ -188,6 +189,8 @@ function renderMined(blocks, eco) {
       ban.innerHTML = `${esc(t('mem_low', { g: ml.avail_gb }))} ${ml.mode === 'fast' ? `<button class="btn small" id="fixMem" ${jobBusy ? 'disabled' : ''}>${esc(t('mem_light'))}</button>` : ''} <button class="btn small ghost" id="skipMem">${esc(t('thr_keep'))}</button>`;
       if ($('#fixMem')) $('#fixMem').onclick = () => control('randomx', 'light', t('mem_light'), t('confirm_cfg_b'));
       $('#skipMem').onclick = () => { setDismissed('memLow', ml.mode); ban.hidden = true; };
+    } else if (tempBanner(s.temp_component, ban, jobBusy)) {
+      // shown by tempBanner()
     } else if (hl.light_mode && !dismissed('lightMode', 'light')) {
       ban.hidden = false; ban.className = 'banner info';
       ban.innerHTML = `${esc(t('light_hint', { g: hl.light_mode.linux_gb ?? '—' }))} <button class="btn small ghost" id="skipLight">${esc(t('wn_ok'))}</button>`;
@@ -416,6 +419,55 @@ function renderMined(blocks, eco) {
       $('#modalYes').onclick = () => done(true); $('#modalNo').onclick = () => done(false);
     });
   }
+  // ---------- CPU temperature component (1.1.7) ----------
+  function tempMsg(tc) {
+    const j = (tc && tc.job) || {}, st = (tc && tc.setup) || {};
+    if (j.state === 'running') return t(j.action === 'remove' ? 'temp_removing' : 'temp_running');
+    if (j.state === 'declined') return t('temp_declined');
+    if (j.state === 'failed') return /BLOCKED/.test(j.error || '') ? t('temp_blocked') : t('temp_failed', { e: (j.error || '').slice(0, 120) });
+    return '';
+  }
+  function tempBanner(tc, ban, jobBusy) {
+    if (!tc || !tc.available) return false;
+    const j = tc.job || {};
+    if (j.state === 'running' || j.state === 'failed' || (j.state === 'declined' && !dismissed('tempDeclined', String(j.started)))) {
+      ban.hidden = false; ban.className = 'banner info';
+      ban.innerHTML = esc(tempMsg(tc)) + (j.state === 'declined' ? ` <button class="btn small ghost" id="skipTempD">${esc(t('wn_ok'))}</button>` : '');
+      if ($('#skipTempD')) $('#skipTempD').onclick = () => { setDismissed('tempDeclined', String(j.started)); ban.hidden = true; };
+      return true;
+    }
+    if (!tc.installed && !dismissed('tempOffer', '1')) {
+      ban.hidden = false; ban.className = 'banner info';
+      ban.innerHTML = `${esc(t('temp_offer'))} <button class="btn small" id="tempOnB">${esc(t('temp_on'))}</button> <button class="btn small ghost" id="skipTemp">${esc(t('temp_later'))}</button>`;
+      $('#tempOnB').onclick = () => tempAction('install');
+      $('#skipTemp').onclick = () => { setDismissed('tempOffer', '1'); ban.hidden = true; };
+      return true;
+    }
+    return false;
+  }
+  async function tempAction(action) {
+    if (!await confirmBox(t(action === 'install' ? 'temp_on' : 'temp_off'), t(action === 'install' ? 'temp_on_b' : 'temp_off_b'))) return;
+    try { await api('/api/temp', { action }); toast(t(action === 'install' ? 'temp_running' : 'temp_removing')); } catch (e) { toast('✗ ' + e.message, 'error'); }
+  }
+  function renderTemp(s) {
+    const tc = s.temp_component, m = ((s.throttle || {}).metrics) || {};
+    const chip = $('#tempChip');
+    chip.hidden = m.cpu_temp == null;
+    if (m.cpu_temp != null) chip.textContent = '🌡 ' + m.cpu_temp.toFixed(0) + '°C';
+    const box = $('#tempBox');
+    box.hidden = !(tc && tc.available);
+    if (box.hidden) return;
+    const msg = tempMsg(tc);
+    $('#tempText').textContent = msg || (tc.installed
+      ? (tc.temp != null ? t('temp_ok', { c: tc.temp.toFixed(0), s: tc.sensor || '' }) : t('temp_nosensor'))
+      : t('temp_offer'));
+    const busy = (tc.job || {}).state === 'running';
+    $('#tempOn').hidden = tc.installed || busy; $('#tempOn').textContent = t('temp_on');
+    $('#tempOff').hidden = !tc.installed || busy; $('#tempOff').textContent = t('temp_off');
+  }
+  $('#tempOn').onclick = () => tempAction('install');
+  $('#tempOff').onclick = () => tempAction('remove');
+
   async function control(action, value, title, body) {
     if (!await confirmBox(title, body)) return;
     try { const r = await api('/api/control', { action, value }); renderJob(r.job); S.thrDirty = false; } catch (e) { toast('✗ ' + e.message, 'error'); }

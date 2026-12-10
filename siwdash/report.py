@@ -57,6 +57,25 @@ def _clean_log(text, n=160):
     return _LOG_SECRETS.sub("<x>", str(text))[:n]
 
 
+def _tc(tc):
+    if not tc or not tc.get("available"):
+        return None
+    j = tc.get("job") or {}
+    return {"installed": tc.get("installed"), "temp": tc.get("temp"), "sensor": tc.get("sensor"),
+            "job": j.get("state"), "err": (j.get("error") or "")[:160] or None}
+
+
+def _app():
+    try:
+        from .updatelog import app_info
+        a = app_info()
+        if a and a.get("last_err"):
+            a["last_err"] = _clean_log(a["last_err"], 120)
+        return a
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _diag(s, st, hw):
     """Why a PC is not mining: service state, restarts, memory, setup and the user's own stop (1.1.5)."""
     svc = s.get("service") or {}
@@ -105,6 +124,9 @@ def build(snapshot, install_id, problems):
                "win_cpu": _num(met.get("win_cpu_total")), "util": _num(met.get("win_util")),
                "temp_src": met.get("cpu_temp_src"), "perf_limit": _num(met.get("perf_limit")), "max_freq": _num(met.get("max_freq_pct"))},
         "diag": _diag(s, st, hw),
+        "app": _app(),
+        # 1.1.7 temperature component: installed?, reading, and the last install/remove outcome (blocked, declined, ...)
+        "tc": _tc(s.get("temp_component")),
         # 1.1.7: the block-event backup promised to the SIWORLD team (counts only) and the setup's chain folder
         "arch": {k: (s.get("block_archive") or {}).get(k) for k in ("src_files", "files", "mb")} if s.get("block_archive") else None,
         # how often the miner stopped between blocks in the last hour, and what it really hashed per second
