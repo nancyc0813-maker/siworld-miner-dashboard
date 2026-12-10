@@ -754,6 +754,7 @@ class NoLimitCheckTests(unittest.TestCase):
         self.assertEqual(th.check["state"], "no_limit")
         self.assertEqual(logged[0][0], "mismatch")
         self.assertEqual(logged[0][1]["should_be"], 95)
+        self.assertEqual(th.level, 95)                     # and the limit is put back
 
     def test_max_profile_without_limit_is_fine(self):
         th = SmartTickTests.make(self)

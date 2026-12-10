@@ -44,6 +44,7 @@ class StartTests(unittest.TestCase):
     def _run(self, rc, setup):
         with mock.patch.object(wintemp, "is_wsl", return_value=True), \
              mock.patch.object(wintemp, "find_powershell", return_value="/x/powershell.exe"), \
+             mock.patch.object(wintemp.uuid, "uuid4", return_value=mock.Mock(hex="RID")), \
              mock.patch.object(wintemp, "_run_elevated", return_value=rc), \
              mock.patch.object(wintemp, "_read", side_effect=lambda n: setup if n == "temp-setup.json" else None):
             self.assertTrue(wintemp.start("install")[0])
@@ -64,16 +65,21 @@ class StartTests(unittest.TestCase):
         self.assertEqual((j["state"], j["code"]), ("failed", "not_run"))
 
     def test_done(self):
-        self.assertEqual(self._run(0, {"ok": True, "action": "install", "ts": self.now_ms()})["state"], "done")
+        self.assertEqual(self._run(0, {"ok": True, "action": "install", "run": "RID"})["state"], "done")
 
     def test_old_result_file_is_not_this_runs_result(self):
-        j = self._run(1, {"ok": True, "action": "install", "ts": self.now_ms() - 3600 * 1000})
+        j = self._run(1, {"ok": True, "action": "install", "run": "an-earlier-run"})
         self.assertEqual((j["state"], j["code"]), ("failed", "not_run"))
 
     def test_blocked(self):
         j = self._run(1, {"ok": False, "action": "install", "step": "pawnio", "msg": "BLOCKED: driver not running",
-                          "ts": self.now_ms()})
+                          "run": "RID"})
         self.assertEqual((j["state"], j["code"]), ("failed", "blocked"))
+
+    def test_reboot_needed(self):
+        j = self._run(1, {"ok": False, "action": "install", "step": "pawnio", "run": "RID",
+                          "msg": "REBOOT: PawnIO is being removed; restart Windows, then try again"})
+        self.assertEqual(j["code"], "reboot_needed")
 
     def test_one_at_a_time(self):
         wintemp._job["state"] = "running"
@@ -98,6 +104,8 @@ class SamplerTests(unittest.TestCase):
         s = open(os.path.join(d, "setup.ps1"), encoding="utf-8-sig").read()
         self.assertIn("1060", s)                    # PawnIO counts as ours only when it did not exist
         self.assertIn("Remove-Item -Force $status", s)
+        self.assertIn("/setowner", s)
+        self.assertIn("$RunId", s)
         self.assertIn("1F519A22", s.upper())  # PawnIO pinned hash
         self.assertIn("086D9F1B", s.upper())  # LibreHardwareMonitor pinned hash
 

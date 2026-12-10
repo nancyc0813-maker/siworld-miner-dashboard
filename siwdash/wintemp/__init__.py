@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import threading
 import time
+import uuid
 
 from ..alerts import _interop_env, find_powershell, is_wsl
 
@@ -23,12 +24,15 @@ _job = {"state": None, "action": None, "started": None, "code": None, "error": N
 
 
 _win_dirs = {}
+_win_miss = {}          # var -> time of a failed lookup: retried after 10 minutes, not on every snapshot
 
 
 def _win_dir(var):
     """A Windows folder (%ProgramData%, %ProgramFiles%) as seen from WSL, asked from Windows itself once (works with
     any WSL automount root); falls back to /mnt/<drive>/... ."""
     if var not in _win_dirs:
+        if time.time() - _win_miss.get(var, 0) < 600:
+            return None
         path = None
         try:
             ps = find_powershell()
@@ -44,6 +48,8 @@ def _win_dir(var):
             path = g[0] if g else None
         if path:
             _win_dirs[var] = path
+        else:
+            _win_miss[var] = time.time()
         return path
     return _win_dirs[var]
 
@@ -88,7 +94,7 @@ def _win_path(p):
     return out.stdout.strip()
 
 
-def _run_elevated(action):
+def _run_elevated(action, run_id=""):
     """Copy the two scripts to the user's Windows temp folder and start setup.ps1 with "Run as administrator".
     Windows shows its prompt; a "No" leaves everything as it was."""
     ps = find_powershell()
@@ -101,7 +107,7 @@ def _run_elevated(action):
     for n in ("setup.ps1", "reader.ps1"):
         shutil.copyfile(os.path.join(HERE, n), os.path.join(dst, n))
     setup, reader = _win_path(os.path.join(dst, "setup.ps1")), _win_path(os.path.join(dst, "reader.ps1"))
-    args = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%s\" %s -Src \"%s\"" % (setup, action, reader)
+    args = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%s\" %s -Src \"%s\" -RunId %s" % (setup, action, reader, run_id)
     cmd = "try { $p = Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '%s'; exit $p.ExitCode } catch { exit 1223 }" % args.replace("'", "''")
     r = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True, text=True,
                        timeout=900, env=env)
@@ -122,10 +128,10 @@ def start(action):
 
     def work():
         try:
-            started_ms = int(time.time() * 1000) - 5000
-            rc = _run_elevated(action)
+            run_id = uuid.uuid4().hex
+            rc = _run_elevated(action, run_id)
             st = _read("temp-setup.json") or {}
-            if (st.get("ts") or 0) < started_ms:
+            if st.get("run") != run_id:
                 st = {}                      # a result from an earlier run is not this run's result
             if rc == 1223:
                 _job.update(state="declined", code="declined", error="the Windows administrator prompt was declined")
@@ -135,7 +141,7 @@ def start(action):
                 _job.update(state="failed", code="not_run", error="the setup did not run (exit code %s)" % rc)
             else:
                 msg = str(st.get("msg") or "")
-                _job.update(state="failed", code="blocked" if msg.startswith("BLOCKED") else "step_" + str(st.get("step")),
+                _job.update(state="failed", code="blocked" if msg.startswith("BLOCKED") else "reboot_needed" if msg.startswith("REBOOT") else "step_" + str(st.get("step")),
                             error="%s: %s" % (st.get("step"), msg))
         except Exception as e:  # noqa: BLE001
             _job.update(state="failed", code="error_" + type(e).__name__, error="%s: %s" % (type(e).__name__, e))

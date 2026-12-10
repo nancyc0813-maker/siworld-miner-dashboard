@@ -11,7 +11,7 @@ jobs:
       - name: Install (fresh PC)
         shell: powershell
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File siwdash\wintemp\setup.ps1 install; "exit $LASTEXITCODE"
+          powershell -NoProfile -ExecutionPolicy Bypass -File siwdash\wintemp\setup.ps1 install -RunId r1; "exit $LASTEXITCODE"
           Get-Content "$env:ProgramData\SIWORLD Miner\temp-setup.json"
           "marker (PawnIO installed by us): " + (Test-Path "$env:ProgramData\SIWORLD Miner\pawnio-by-siworld")
           Get-ScheduledTask -TaskName 'SIWORLD Miner CPU temperature' | Format-List TaskName,State
@@ -22,11 +22,12 @@ jobs:
         shell: powershell
         run: |
           icacls "$env:ProgramData\SIWORLD Miner"
+          (Get-Acl "$env:ProgramData\SIWORLD Miner").Owner
           icacls "$env:ProgramFiles\SIWORLD Miner Temperature"
       - name: A normal user cannot fake a reading
         shell: powershell
         run: |
-          $u = 'probeuser2'; $pw = 'P' + [guid]::NewGuid().ToString('N').Substring(0,14) + '!a1'
+          $u = 'probeuser2'; $pw = 'Aa1!' + [guid]::NewGuid().ToString('N').Substring(0,10)
           net user $u $pw /add | Out-Null
           $script = "try { Set-Content '$env:ProgramData\SIWORLD Miner\cpu-temp.json' 'fake'; 'WROTE' } catch { 'DENIED' }; try { Get-Content '$env:ProgramData\SIWORLD Miner\cpu-temp.json' -Raw } catch { 'READFAIL' }"
           Set-Content "$env:PUBLIC\w.ps1" $script

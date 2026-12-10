@@ -257,6 +257,16 @@ class StartFailAutoResyncTests(unittest.TestCase):
         c.store.kv_set("user_stopped", 0)
         self.assertTrue(c.auto_resync({}, now=1000, snap=self.failed()))
 
+    def test_started_again_outside_the_dashboard_counts_as_started(self):
+        # the desktop app / a reboot starts the miner without the Start button: the repair must work again later
+        c = self.make()
+        c.intentional_until = 0
+        c.store.kv_set("user_stopped", 1)
+        c._clear_user_stop({"active_state": "inactive"})
+        self.assertFalse(c.auto_resync({}, now=1000, snap=self.failed()))
+        c._clear_user_stop({"active_state": "active"})
+        self.assertTrue(c.auto_resync({}, now=1000, snap=self.failed()))
+
     def test_not_for_a_miner_the_throttle_stopped(self):
         c = self.make()
         self.assertFalse(c.auto_resync({}, now=1000, snap=self.failed(throttle={"stopped_by_throttle": True})))
