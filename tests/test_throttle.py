@@ -1,3 +1,4 @@
+import os
 import time
 import unittest
 
@@ -221,7 +222,7 @@ class SmartTickTests(unittest.TestCase):
         self.assertEqual(th.level, 40)
         th.last_change = time.time() - 20
         th.tick({"idle_s": 120, "others_cpu": 0.0}, True, True)
-        self.assertEqual(th.level, 90)
+        self.assertEqual(th.level, 42)   # 1.1.6 hot fix: starts without the 90 s wait, then climbs in small steps
 
 class SmartReviewFixTests(unittest.TestCase):
     def test_unknown_idle_is_labelled_unknown_not_active(self):
@@ -568,3 +569,90 @@ class CpuSlowdownWithoutTemperature(unittest.TestCase):
     def test_never_below_floor(self):
         r = self.run_ticks([50] * 5, tc=dict(self.TC, custom_cap=25))
         self.assertEqual(r[-1][0], 15)
+
+
+class SmoothAndPeriodTests(unittest.TestCase):
+    """1.1.6 hot fix: the idle boost climbs a few points at a time (no fan surges), the user's return still
+    drops at once, and the quota is enforced over a short period (no long freezes of the whole miner)."""
+
+    def make(self):
+        return SmartTickTests.make(self)
+
+    def test_idle_boost_climbs_in_small_steps(self):
+        th = self.make()
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 40)
+        th.last_change = time.time() - 20
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 42)                       # not straight to 90
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 42)                       # next step only after RAMP_S
+        for _ in range(40):
+            th.last_change = time.time() - 11
+            th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 90)                       # reaches the user's idle cap, never above
+        self.assertEqual(max(th.applied), 90)
+        steps = [b - a for a, b in zip(th.applied, th.applied[1:]) if b > a]
+        self.assertTrue(steps and max(steps) <= 2, steps)
+
+    def test_return_to_pc_still_drops_at_once_mid_ramp(self):
+        th = self.make()
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
+        th.last_change = time.time() - 20
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
+        th.last_change = time.time() - 11
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 44)
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 40)
+        th.last_change = time.time() - 11
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 40)                       # the ramp does not continue after the drop
+
+    def test_verify_boost_is_not_slowed_down(self):
+        th = self.make()
+        th.tick({"idle_s": 1, "others_cpu": 0.0, "ncpu": 12}, True, True, threads=6)
+        self.assertEqual(th.level, 40)
+        th.tick({"idle_s": 1, "others_cpu": 0.0, "ncpu": 12, "phase": "preparing"}, True, True, threads=6)
+        self.assertEqual(th.level, 50)                       # straight to the boost, same as before
+
+    def test_quota_uses_short_period_and_falls_back(self):
+        from siwdash import throttle as T
+        th = self.make()
+        del th._set_quota
+        th.cfg["service"], th.threads = "siworld-miner.service", 6
+        calls = []
+
+        def old_systemd(argv, timeout=20):
+            calls.append(argv)
+            bad = any(a.startswith("CPUQuotaPeriodSec") for a in argv)
+            return (1, "Unknown assignment") if bad else (0, "")
+        orig, T._run = T._run, old_systemd
+        try:
+            ok, how = th._set_quota(85)
+        finally:
+            T._run = orig
+        self.assertTrue(ok)
+        self.assertIn("CPUQuotaPeriodSec=%s" % T.QUOTA_PERIOD, calls[0])
+        self.assertEqual(calls[1][-1], "CPUQuota=%d%%" % T.quota_percent(85, 6, os.cpu_count() or 1))
+        self.assertEqual(th.mechanism, "cgroup")              # an old systemd never falls back to SIGSTOP
+        self.assertEqual(T.QUOTA_PERIOD, "20ms")
+        n = len(calls)
+        T._run = old_systemd
+        try:
+            th._set_quota(70)                                  # remembered: no failing attempt every time
+        finally:
+            T._run = orig
+        self.assertEqual(len(calls), n + 1)
+        calls.clear()
+        th = self.make()                                       # a current systemd: period every time
+        del th._set_quota
+        th.cfg["service"], th.threads = "siworld-miner.service", 6
+        T._run = lambda argv, timeout=20: (calls.append(argv), (0, ""))[1]
+        try:
+            th._set_quota(70)
+            th._set_quota(None)                                # lifting also resets the period
+        finally:
+            T._run = orig
+        self.assertIn("CPUQuotaPeriodSec=%s" % T.QUOTA_PERIOD, calls[0])
+        self.assertEqual(calls[-1][-2:], ["CPUQuota=", "CPUQuotaPeriodSec="])

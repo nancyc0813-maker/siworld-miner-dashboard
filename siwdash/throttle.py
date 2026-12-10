@@ -32,6 +32,15 @@ DROPIN_LOW = "CPUWeight=1\n"
 DROPIN_THP = "Environment=GLIBC_TUNABLES=glibc.malloc.hugetlb=1\n"
 # Phases where the miner is not hashing but verifying/preparing: give it room so it gets back to hashing sooner.
 VERIFY_PHASES = ("awaiting_validated_parent_state", "preparing", "refilling")
+# 1.1.6 hot fix (owner: the fan surged up and down since 1.1.4 made the caps real): the idle boost climbs
+# RAMP_STEP points every RAMP_S seconds instead of jumping, so a short pause at the PC no longer spins the fan up;
+# coming back to the PC still lowers the limit at once.
+RAMP_STEP = 2
+RAMP_S = 10
+# The quota is enforced over a short period (systemd default 100 ms): the whole miner, its block verification
+# and networking included, is never frozen for long stretches (kernel sched-bwc: a small period gives a
+# consistent latency response). Older systemd without CPUQuotaPeriodSec keeps the plain quota.
+QUOTA_PERIOD = "20ms"
 
 
 def dropin_text(tc):
@@ -285,7 +294,14 @@ class Throttle:
         if self.dry:
             return True, val + " (demo)"
         if self.mechanism == "cgroup":
-            rc, out = _run(["systemctl", "--user", "set-property", "--runtime", self.unit, val])
+            base = ["systemctl", "--user", "set-property", "--runtime", self.unit, val]
+            period = "CPUQuotaPeriodSec=" + ("" if level is None else QUOTA_PERIOD)
+            if not self.__dict__.get("_no_period"):
+                rc, out = _run(base + [period])
+                if rc == 0:
+                    return True, val + (" /" + QUOTA_PERIOD if level is not None else "")
+                self._no_period = True          # this systemd does not know the property: plain quota from now on
+            rc, out = _run(base)
             if rc == 0:
                 return True, val
             self.last_error = out[:200]
@@ -481,10 +497,22 @@ class Throttle:
                 up_wait = min(15, tc.get("up_interval_s", 90)) if mode == "idle" and since_sw < 120 else tc.get("up_interval_s", 90)
                 if "verify_boost" in reasons:
                     up_wait = 0   # verification runs for seconds, not minutes
-                if tgt < cur - hyst and since >= down_wait:
+                ramping = self.__dict__.get("_ramp", False)
+                smooth = (target is not None and self.level is not None and "idle_boost" in reasons
+                          and not {"verify_boost", "cpu_slowdown", "others_busy"} & set(reasons))
+                back = self.__dict__.get("_boosted", False) and "user_active_share" in reasons
+                if (tgt < cur - hyst or (back and tgt < cur)) and since >= down_wait:
+                    self._ramp = self._boosted = False
                     self._apply(target, reasons)
+                elif smooth and tgt > cur and ((ramping and since >= RAMP_S) or (tgt > cur + hyst and since >= up_wait)):
+                    nxt = min(tgt, cur + RAMP_STEP)
+                    self._ramp, self._boosted = nxt < tgt, True
+                    self._apply(nxt, reasons + (["ramp"] if self._ramp else []))
                 elif tgt > cur + hyst and since >= up_wait:
+                    self._ramp = False
                     self._apply(target, reasons)
+                elif ramping and not smooth:
+                    self._ramp = False
                 elif target is None and self.level is not None and since >= tc.get("up_interval_s", 90):
                     self._apply(None, reasons)
         self.status = "paused" if self.paused else ("full" if self.level is None else "throttled")
