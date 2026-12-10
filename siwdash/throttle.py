@@ -15,6 +15,7 @@ import os
 import signal
 import subprocess
 import threading
+import json
 import time
 
 PROFILES = {"max": 95, "balanced": 75, "eco": 55}
@@ -180,6 +181,7 @@ def _smart(tc, m, state, now):
         if prev == "idle" and mode == "active" and now - state.get("smart_since", 0) < 120:
             need = min(300, need * 2)                     # came back soon after the boost: wait longer next time
         state["smart_switch"] = "to_" + mode if prev else None
+        state["back_from_idle"] = prev == "idle" and mode == "active"   # 2.0.2: only this switch may glide down
         state["smart_since"] = now
     if mode == "idle" and idle is not None and idle >= 600:
         need = base
@@ -212,6 +214,7 @@ def decide(tc, m, state, now):
     Public-build policy (2.0): mining keeps going. Busy CPU from other programs only LOWERS the miner's share
     (never below min_level). A full pause happens only for a real, sustained problem: CPU overheating, or
     an optional rule the user switched on (GPU busy, GPU temperature, low RAM, other programs, idle-only)."""
+    state["cap"] = None        # 2.0.2 review: a profile with no cap (max) must not keep the last mode's cap
     win = schedule_window(tc.get("schedule"), now)
     profile = (win.get("profile", "eco") if win else None) or tc.get("profile", "eco")
     if profile == "pause":
@@ -290,13 +293,15 @@ def decide(tc, m, state, now):
     # Never when other programs are busy; while the user is at the PC at most 10 points over the smart cap.
     if temp is None and tc.get("max_temp_c") and _slowdown(m.get("perf_limit"), state):
         level, tag = max(floor, level - SLOW_STEP), tag + ["cpu_slowdown"]
-    if (m.get("phase") in VERIFY_PHASES and tc.get("verify_boost", True) and "others_busy" not in tag
-            and "cpu_slowdown" not in tag):
-        need = min(int(95 * ncpu / mcpu), -(-400 // mcpu) + 2)
-        if state.get("smart_mode") == "active":
-            need = min(need, int(cap) + 10)
-        if level < need:
-            level, tag = need, tag + ["verify_boost"]
+    # 2.0.2 (owner 2026-12-11, audit): the new-block boost is gone. It lifted the miner over the owner's quiet-hours
+    # cap at every block (60 -> 69) and, with busy programs, swung 15 <-> 69 every few minutes; the wait at a new
+    # block is the network delivering the block, which a higher CPU quota does not shorten.
+    # 2.0.2 (owner: "a setting is a setting"): nothing in here may put the miner over the cap the owner set
+    try:
+        level = min(level, int(cap))
+        state["cap"] = int(cap)
+    except (TypeError, ValueError):
+        state["cap"] = None
     return level, None, tag, profile
 
 
@@ -311,6 +316,7 @@ class Throttle:
         self.clear_since = None
         self.state = {"others_ema": None}
         self.mechanism = "cgroup"
+        self._load_pause()
         self.duty = None
         self.reasons = []
         self.status = "standby"
@@ -564,6 +570,12 @@ class Throttle:
                 self.stopped_by_throttle = False
         # (audit 2026-12-10 21:40: a paused miner reported "syncing" for a moment and the overheat pause was lifted
         # without a trace) a pause holds through syncing; it ends only by its own resume rule
+        if running_ok and m.get("syncing") and not self.stopped_by_throttle and not self.paused and self.level is not None \
+                and self.__dict__.get("_ran_limited"):
+            # 2.0.2 review: syncing while it was already running under the user's limit (it fell behind) keeps the
+            # limit: the miner already passed its start-up thread check, and lifting it went over the user's cap
+            self.status, self.reasons = "throttled", ["miner_syncing"]
+            return
         if running_ok and m.get("syncing") and not self.stopped_by_throttle and not self.paused:
             # starting / first sync: never limit it (official defaults); the limit applies once it mines
             self.status, self.reasons = "standby", ["miner_syncing"]
@@ -576,6 +588,7 @@ class Throttle:
                 self._duty(None)
             return
         if not running_ok:
+            self._ran_limited = False
             self.status, self.reasons = "standby", ["miner_stopped"]
             if self.level is not None or self.paused or not self.__dict__.get("_lifted"):
                 # The miner checks its thread count against the CPUs it may use WHEN IT STARTS, and a CPU
@@ -589,6 +602,7 @@ class Throttle:
                 self._duty(None)
             return
         self._lifted = False
+        self._ran_limited = True
         if (self.level is not None or self.paused) and not self.stopped_by_throttle and now - self.__dict__.get("_asserted", 0) >= 60:
             # a quick restart (missed by this loop) removed the limit at start: put it back without logging
             self._set_quota(self.level if not self.paused else tc.get("pause_level", 1))
@@ -617,50 +631,52 @@ class Throttle:
             if self.paused:
                 self.clear_since = self.clear_since or now
                 if now - self.clear_since >= tc.get("resume_after_s", 60):
-                    self._resume(target, reasons)
+                    # 2.0.2: come back low and ramp up (was a jump from 1 straight to the target)
+                    start = max(1, min(100 if target is None else target, int(tc.get("pause_level", 1) or 1) + RAMP_STEP))
+                    self._resume(start, reasons + ["ramp"])
             else:
+                # 2.0.2 (owner: "a setting is a setting"; no sudden jumps): three plain rules.
+                #  1. over the cap the owner set -> down to it at once (also right after a cap/schedule change);
+                #  2. a target clearly lower (busy programs, slowdown) -> down after the usual short wait;
+                #  3. a higher target -> up RAMP_STEP points every RAMP_S seconds, never a jump (after a pause,
+                #     a busy spell, the end of quiet hours or a dashboard restart alike).
                 cur = 100 if self.level is None else self.level
                 tgt = 100 if target is None else target
-                # smart: only the switch itself is fast (user back -> give the CPU back now; idle -> boost
-                # without the 90 s wait); small ups and downs from other programs keep the normal pace
+                cap_now = self.state.get("cap")
                 mode, since_sw = self.state.get("smart_mode"), now - self.state.get("smart_since", 0)
                 down_wait = 0 if mode == "active" and since_sw < 30 else tc.get("down_interval_s", 15)
-                up_wait = min(15, tc.get("up_interval_s", 90)) if mode == "idle" and since_sw < 120 else tc.get("up_interval_s", 90)
-                if "verify_boost" in reasons:
-                    up_wait = 0   # verification runs for seconds, not minutes
-                # glide: a smart switch with a small gap (the owner's 85 <-> 95) moves RAMP_STEP points every RAMP_S
-                # seconds, in both directions. Once started it continues until the level equals the current target,
-                # even if the target changes on the way (a short visit to the PC no longer leaves it stuck between).
-                gliding = self.__dict__.get("_glide", False)
-                # every smart switch glides, including "cannot see the user" (sampler restarting) and a busy GPU:
-                # seen on the owner's PC 2026-12-10 22:24, a 10-point jump when the desktop app restarted
-                smart_sw = bool({"idle_boost", "user_active_share", "light_use", "idle_unknown", "gpu_in_use"} & set(reasons))
-                glide_ok = (target is not None and self.level is not None and smart_sw and abs(tgt - cur) <= RAMP_BIG
-                            and not {"verify_boost", "cpu_slowdown", "others_busy"} & set(reasons))
-                if not glide_ok:
-                    self._glide = gliding = False
+                self._glide = False
+                if cap_now is None or cur <= cap_now:
+                    self.state["back_from_idle"] = False     # the glide is over (or there is nothing to glide)
                 if self.level is None and target is not None:
-                    # no limit in place (first tick, or lifted for a miner restart) but the user set one: apply it
-                    # whatever the hysteresis says, or a 95 % cap would never come back (owner's PC, 1.1.6)
-                    self._glide = False
+                    self._apply(target, reasons)            # from "no limit" down to the limit the user set
+                elif cap_now is not None and cur > cap_now:
+                    # the one exception the owner asked for (2026-12-10, "95 -> 85"): coming back to the PC in
+                    # the smart profile steps a small gap down 2 points at a time (first step at once, then every
+                    # RAMP_S), never above her idle cap. Every other cap (custom, schedule, busy programs, a lower
+                    # setting) is applied at once.
+                    smart_back = (self.profile == "smart" and mode == "active" and self.state.get("back_from_idle")
+                                  and cur - cap_now <= RAMP_BIG
+                                  and bool({"user_active_share", "idle_unknown", "gpu_in_use"} & set(reasons))
+                                  and not {"others_busy", "cpu_slowdown"} & set(reasons)
+                                  and cur <= int(tc.get("smart_idle_cap", 90) or 90))
+                    if not smart_back:
+                        self._apply(min(tgt, cap_now), reasons)
+                    elif since >= RAMP_S or self.__dict__.get("_back_for") != self.state.get("smart_since"):
+                        self._back_for = self.state.get("smart_since")     # the first step right at the switch
+                        nxt = max(min(tgt, cap_now), cur - RAMP_STEP)
+                        self._apply(nxt, reasons + (["ramp"] if nxt > min(tgt, cap_now) else []))
+                elif tgt < cur - min(hyst, RAMP_STEP) and (now - self.__dict__.get("_last_down", 0) >= down_wait or tgt < cur - hyst):
+                    # 2.0.2 review: busy programs get their CPU back quickly; a big drop at once, a small one after
+                    # the usual short wait (counted from the last step DOWN, not from the last ramp step up)
+                    self._last_down = now
                     self._apply(target, reasons)
-                elif glide_ok and tgt != cur and (
-                        (gliding and since >= RAMP_S)
-                        or (not gliding and tgt < cur - hyst and since >= down_wait)
-                        or (not gliding and tgt > cur + hyst and since >= up_wait)):
-                    nxt = min(tgt, cur + RAMP_STEP) if tgt > cur else max(tgt, cur - RAMP_STEP)
-                    self._glide = nxt != tgt
-                    self._apply(nxt, reasons + (["ramp"] if self._glide else []))
-                elif gliding and tgt == cur:
-                    self._glide = False
-                elif glide_ok and gliding:
-                    pass                                    # next step after RAMP_S
-                elif tgt < cur - hyst and since >= down_wait:
-                    self._apply(target, reasons)
-                elif tgt > cur + hyst and since >= up_wait:
-                    self._apply(target, reasons)
-                elif target is None and self.level is not None and since >= tc.get("up_interval_s", 90):
-                    self._apply(None, reasons)
+                elif tgt > cur and since >= RAMP_S:
+                    nxt = cur + RAMP_STEP
+                    if nxt >= tgt:
+                        self._apply(target, reasons)        # reached (None = no limit)
+                    else:
+                        self._apply(nxt, reasons + ["ramp"])
         self.status = "paused" if self.paused else ("full" if self.level is None else "throttled")
         self._check_limit(m, now)
 
@@ -832,6 +848,7 @@ class Throttle:
         else:
             ok, how = self._set_quota(tc.get("pause_level", 1))
         self.paused, self.last_change = True, time.time()
+        self._save_pause()
         self.log("pause", {"reason": ",".join(reasons), "how": how})
 
     def _resume(self, target, reasons):
@@ -840,7 +857,26 @@ class Throttle:
             self.stopped_by_throttle = False
         ok, how = self._set_quota(target)
         self.paused, self.level, self.last_change, self.clear_since = False, target, time.time(), None
+        self._save_pause()
         self.log("resume", {"to": target, "reason": ",".join(reasons), "how": how})
+
+    # 2.0.2 review: an overheat pause survives a dashboard restart (it was lost, and the miner ran hot again or the
+    # desktop app saw a "stopped" miner with no pause and started it)
+    def _save_pause(self):
+        try:
+            if self.store is not None:
+                self.store.kv_set("throttle_pause", json.dumps({"paused": bool(self.paused), "stopped": bool(self.stopped_by_throttle),
+                                                                "t": time.time()}))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _load_pause(self):
+        try:
+            d = json.loads(self.store.kv_get("throttle_pause") or "{}") if self.store is not None else {}
+        except Exception:  # noqa: BLE001
+            d = {}
+        if d.get("paused") and time.time() - float(d.get("t") or 0) < 6 * 3600:
+            self.paused, self.stopped_by_throttle, self.last_change = True, bool(d.get("stopped")), time.time()
 
     def view(self):
         tc = self.tc()

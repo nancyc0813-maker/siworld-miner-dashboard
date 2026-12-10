@@ -151,7 +151,8 @@ class SmartProfileTests(unittest.TestCase):
     def test_caps_are_configurable_and_bounded(self):
         c = tc(profile="smart", smart_idle_cap=99, smart_active_cap=5)
         self.assertEqual(decide(c, {"idle_s": 999}, {"others_ema": 0.0}, time.time())[0], 95)
-        self.assertEqual(decide(c, {"idle_s": 0}, {"others_ema": 0.0}, time.time())[0], c["min_level"])
+        # 2.0.2: an upper limit the owner set wins over the busy floor
+        self.assertEqual(decide(c, {"idle_s": 0}, {"others_ema": 0.0}, time.time())[0], 5)
 
     def test_overheat_still_pauses(self):
         c, st = tc(profile="smart", max_temp_c=90), {"others_ema": 0.0}
@@ -199,11 +200,10 @@ class SmartTickTests(unittest.TestCase):
         self.assertEqual(lifted, [None])
 
     def test_no_limit_while_miner_starts_or_syncs(self):
+        # start-up: the miner checks its threads against the CPUs it may use, so a starting/syncing miner is not limited
         th = self.make()
         lifted = []
         th._set_quota = lambda level: (lifted.append(level), (True, "test"))[1]
-        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
-        self.assertEqual(th.level, 40)
         th.tick({"idle_s": 1, "others_cpu": 0.0, "syncing": True}, True, True)
         self.assertIsNone(th.level)
         self.assertEqual(lifted, [None])
@@ -212,6 +212,12 @@ class SmartTickTests(unittest.TestCase):
         self.assertEqual(lifted, [None])
         th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)   # mining: the limit comes back
         self.assertEqual(th.level, 40)
+        # 2.0.2 (owner: a setting is a setting): syncing again while it already runs under the limit keeps the limit
+        del lifted[:]
+        th.tick({"idle_s": 1, "others_cpu": 0.0, "syncing": True}, True, True)
+        self.assertEqual(th.level, 40)
+        self.assertNotIn(None, lifted)
+        self.assertEqual(th.reasons, ["miner_syncing"])
 
     def test_back_to_pc_drops_immediately(self):
         th = self.make()
@@ -226,7 +232,7 @@ class SmartTickTests(unittest.TestCase):
         self.assertEqual(th.level, 40)
         th.last_change = time.time() - 20
         th.tick({"idle_s": 120, "others_cpu": 0.0}, True, True)
-        self.assertEqual(th.level, 90)   # a big gap (40 -> 90) still jumps; small gaps glide (SmoothAndPeriodTests)
+        self.assertEqual(th.level, 42)   # 2.0.2 (owner: no sudden jumps): every increase ramps 2 points per 10 s
 
 class SmartReviewFixTests(unittest.TestCase):
     def test_unknown_idle_is_labelled_unknown_not_active(self):
@@ -254,20 +260,29 @@ class SmartReviewFixTests(unittest.TestCase):
 
 
 class VerifyBoostTests(unittest.TestCase):
-    def test_verification_gets_four_cpus(self):
-        # 6 hashing threads on 12 CPUs: 4 CPUs = 67 % of the miner, capped at the smart cap + 10 while the user is active
+    def test_verification_never_goes_over_the_owner_cap(self):
+        # 2.0.2 (owner 2026-12-11 03:00): the quiet-hours schedule (custom 60) jumped to 69 at every new block and
+        # the fan surged; the boost may never raise the miner over the cap the owner set
         level, _, reasons, _ = decide(tc(profile="smart"), {"idle_s": 1, "phase": "awaiting_validated_parent_state", "ncpu": 12, "threads": 6}, {"others_ema": 5.0}, time.time())
-        self.assertEqual(level, 50)
-        self.assertIn("verify_boost", reasons)
+        self.assertEqual(level, 40)
+        self.assertNotIn("verify_boost", reasons)
+        level, _, reasons, _ = decide(tc(profile="custom", custom_cap=60), {"idle_s": 900, "phase": "preparing", "ncpu": 12, "threads": 6}, {"others_ema": 2.0}, time.time())
+        self.assertEqual(level, 60)
+        self.assertNotIn("verify_boost", reasons)
+
+    def test_floor_never_goes_over_a_lower_cap(self):
+        # a cap set below the busy floor (min_level) still wins: the setting is the setting
+        level, _, _, _ = decide(tc(profile="custom", custom_cap=8, min_level=15), {"idle_s": 900, "ncpu": 12, "threads": 6}, {"others_ema": 95.0}, time.time())
+        self.assertLessEqual(level, 8)
 
     def test_no_boost_when_other_programs_are_busy(self):
         _, _, reasons, _ = decide(tc(profile="smart"), {"idle_s": 1, "phase": "preparing", "ncpu": 12}, {"others_ema": 30.0}, time.time())
         self.assertNotIn("verify_boost", reasons)
 
-    def test_boost_while_user_active_stays_near_cap(self):
+    def test_boost_while_user_active_stays_at_cap(self):
         level, _, reasons, _ = decide(tc(profile="smart"), {"idle_s": 1, "phase": "preparing", "ncpu": 4}, {"others_ema": 0.0}, time.time())
-        self.assertIn("verify_boost", reasons)
-        self.assertLessEqual(level, 50)
+        self.assertNotIn("verify_boost", reasons)
+        self.assertLessEqual(level, 40)
 
     def test_no_boost_while_hashing(self):
         _, _, reasons, _ = decide(tc(profile="smart"), {"idle_s": 1, "phase": "mining", "ncpu": 12}, {"others_ema": 30.0}, time.time())
@@ -380,13 +395,11 @@ class MinerRelativeQuotaTests(unittest.TestCase):
         level, _, _, prof = decide(tc(profile="smart", schedule=[win]), {"ncpu": 12, "threads": 6}, {"others_ema": 0.0}, time.time())
         self.assertEqual((level, prof), (65, "custom"))
 
-    def test_verification_boost_can_go_past_the_mining_threads(self):
-        # 2 mining threads on 12 CPUs, idle: verification gets about 4 CPUs (> 100 % of the miner)
-        from siwdash.throttle import quota_percent
+    def test_verification_boost_stays_within_the_cap(self):
+        # 2.0.2 (owner): the boost no longer goes past the cap, even with few mining threads
         lvl = decide(tc(profile="eco"), {"ncpu": 12, "threads": 2, "phase": "awaiting_validated_parent_state"},
                      {"others_ema": 0.0}, time.time())[0]
-        self.assertGreaterEqual(quota_percent(lvl, 2, 12), 400)
-        self.assertLessEqual(quota_percent(lvl, 2, 12), 1140)    # never over 95 % of the machine
+        self.assertLessEqual(lvl, 55)
 
 
 class LimitCheckTests(unittest.TestCase):
@@ -666,7 +679,7 @@ class SmoothAndPeriodTests(unittest.TestCase):
         th.tick({"idle_s": 1, "others_cpu": 0.0, "ncpu": 12}, True, True, threads=6)
         self.assertEqual(th.level, 40)
         th.tick({"idle_s": 1, "others_cpu": 0.0, "ncpu": 12, "phase": "preparing"}, True, True, threads=6)
-        self.assertEqual(th.level, 50)                       # straight to the boost, same as before
+        self.assertEqual(th.level, 40)                       # 2.0.2: no boost over the owner's cap
 
     def test_quota_uses_short_period_and_falls_back(self):
         from siwdash import throttle as T
@@ -910,8 +923,7 @@ class SmoothedTemperatureTests(unittest.TestCase):
             with mock.patch.object(T.time, "time", return_value=clock[0]):
                 th.tick({"idle_s": None, "others_cpu": 0.0, "phase": "mining", "ncpu": 12}, True, True, threads=6)
         self.assertEqual(th.level, 80)
-        steps = [b - a for a, b in zip([90] + levels, levels)]
-        self.assertTrue(all(abs(d) <= 2 for d in steps), levels)
+        self.assertEqual(levels[0], 80, levels)   # 2.0.2: over the user's cap -> down to it at once, then never up
 
     def test_start_adopts_the_limit_left_in_the_cgroup_and_glides(self):
         # audit: every dashboard start dropped 90 -> 80 at once
@@ -924,8 +936,8 @@ class SmoothedTemperatureTests(unittest.TestCase):
             clock[0] += 3
             with mock.patch.object(T.time, "time", return_value=clock[0]):
                 th.tick({"idle_s": None, "others_cpu": 0.0, "phase": "mining", "ncpu": 12, "linux_ncpu": 12}, True, True, threads=6)
-        self.assertEqual(levels[0], 88, levels)
-        self.assertTrue(all(abs(b - a) <= 2 for a, b in zip([90] + levels, levels)), levels)
+        self.assertEqual(levels[0], 80, levels)   # 2.0.2: adopted 90 is over the cap 80 -> down to it at once
+        self.assertTrue(all(lv <= 80 for lv in levels), levels)
 
     def test_a_pause_holds_through_syncing(self):
         th = SmartTickTests.make(self)

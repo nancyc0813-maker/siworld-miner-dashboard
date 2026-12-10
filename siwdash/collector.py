@@ -165,6 +165,13 @@ class Collector:
         self.stops = collections.deque(maxlen=600)
         self._stop_open = None       # (start_ms, height at start)
         self._load_stops()
+        # 2.0.2: a miner the user stopped stays stopped after a PC/WSL restart. Users who pressed "stop" on 2.0.1 or
+        # earlier only stopped the unit; disable it once so the next restart does not start it again.
+        try:
+            if str(self.store.kv_get("user_stopped") or "0") == "1" and hasattr(self.miner, "_systemctl"):
+                self.miner._systemctl("disable")
+        except Exception:  # noqa: BLE001
+            pass
         self.prev_cpu = None
         self.prev_proc = None
         self.static = {}

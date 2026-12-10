@@ -153,6 +153,14 @@ NOTES = [
         "en": {"changes": ['The CPU temperature chip is gone from the top bar: the temperature (30 s average) is on the Throttle page, and the "Show temperature" text now says so.', 'After a dashboard restart or update, "stops in the last hour" no longer starts again from zero (it read too low after a restart).'],
                "todo": ['Nothing. Your settings are unchanged.']},
     }),
+    ("2.0.2", {
+        "zh": {"changes": ['你設的上限一定不會被超過：安靜時段、換新區塊、別的程式忙時都一樣；把上限調低，工具會立刻跟著降。', '提速一律慢慢加（每 10 秒最多 +2%），不再瞬間衝高，風扇不會忽然大聲；暫停後恢復也是從低慢慢加。', '你按「停止」的礦工會一直停著：電腦或 WSL 重開、桌面程式自我檢查，都不會再自己把它打開。'],
+               "todo": ['不用做任何事，你的設定都沒改。']},
+        "zh-CN": {"changes": ['你设的上限一定不会被超过：安静时段、换新区块、别的程序忙时都一样；把上限调低，工具会立刻跟着降。', '提速一律慢慢加（每 10 秒最多 +2%），不再瞬间冲高，风扇不会忽然变大声；暂停后恢复也是从低慢慢加。', '你按「停止」的矿工会一直停着：电脑或 WSL 重开、桌面程序自我检查，都不会再自己把它打开。'],
+                  "todo": ['不用做任何事，你的设置都没改。']},
+        "en": {"changes": ['The limit you set is never exceeded: in quiet hours, at a new block and when other programs are busy. Lowering the limit takes effect at once.', 'Speeding up is always gradual (at most +2 % every 10 s), so the fan no longer roars up suddenly; resuming after a pause also starts low.', 'A miner you stopped stays stopped: a PC or WSL restart or the desktop app\'s self-check no longer starts it again.'],
+               "todo": ['Nothing. Your settings are unchanged.']},
+    }),
 ]
 
 # Installs from before this note existed recorded nothing: treat them as coming from the last release without it.

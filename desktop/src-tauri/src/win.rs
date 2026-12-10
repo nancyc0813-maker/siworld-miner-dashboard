@@ -904,7 +904,16 @@ pub fn diagnose(st: &State) -> crate::diag::Diagnosis {
     }
     let d = classify(&x);
     if d.code == "miner_stopped" {
-        ensure_mining(&st.distro, &st.user);
+        // 2.0.2 (audit P4): never restart a miner the user stopped, or one the throttle paused by stopping it.
+        // Ask the dashboard; restart only on a clear "GO" (dashboard down = leave it, the keepalive restarts it).
+        let port = if st.port == 0 { 8787 } else { st.port };
+        let probe = format!("curl -fsS -m 8 http://127.0.0.1:{port}/api/snapshot | python3 -c 'import json,sys; d=json.load(sys.stdin); t=d.get(\"throttle\") or {{}}; print(\"HOLD\" if d.get(\"user_stopped\") or d.get(\"intentional_stop\") or t.get(\"paused\") else \"GO\")'");
+        let q = wsl_as(&st.distro, &st.user, &["bash", "-c", &probe], 30);
+        if q.text.contains("GO") && !q.text.contains("HOLD") {
+            ensure_mining(&st.distro, &st.user);
+        } else {
+            log("diagnosis: miner stopped on purpose or dashboard unreachable; not restarting it");
+        }
     }
     log(&format!("diagnosis: {} (ram {:?} wsl {:?} conns {:?} height {:?}/{:?})", d.code, d.ram, d.wsl_mem, d.conns, d.height, d.net_height));
     d

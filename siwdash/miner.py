@@ -21,6 +21,9 @@ from . import parsers
 SERVICE_PROPS = ("ActiveState,SubState,Result,MainPID,NRestarts,UnitFileState,LoadState,ActiveEnterTimestamp,"
                  "ActiveEnterTimestampMonotonic,ExecMainStatus,MemoryCurrent,CPUUsageNSec")
 ALLOWED_SERVICE_ACTIONS = ("start", "stop", "restart", "reset-failed")
+# 2.0.2 (audit P4): a miner the user stopped stays stopped across a WSL/PC restart (stop also disables the unit,
+# start enables it again); only these two control steps use enable/disable
+UNIT_STATE_ACTIONS = ("enable", "disable")
 ALLOWED_RX = ("auto", "fast", "light")
 ADDRESS_RE = re.compile(r"^(sivf1[0-9a-z]{20,4000}|si1p[0-9a-z]{20,200})$")
 # Full receiving address as issued by the official wallet: "sivf1" + 2037 lowercase base32 chars (2042 total).
@@ -221,7 +224,7 @@ class RealMiner:
 
     # ---------- controls (whitelisted) ----------
     def _systemctl(self, action):
-        assert action in ALLOWED_SERVICE_ACTIONS
+        assert action in ALLOWED_SERVICE_ACTIONS or action in UNIT_STATE_ACTIONS
         return run(["systemctl", "--user", action, self.cfg["service"]], timeout=330)
 
     def _is_active(self):
@@ -243,6 +246,10 @@ class RealMiner:
             if value not in ALLOWED_SERVICE_ACTIONS:
                 return False, "invalid service action"
             steps = [("systemctl " + value, lambda: self._systemctl(value))]
+            if value == "stop":
+                steps.append(("systemctl disable", lambda: self._systemctl("disable")))
+            elif value in ("start", "restart"):
+                steps.insert(0, ("systemctl enable", lambda: self._systemctl("enable")))
         elif action == "threads":
             if value != "auto":
                 try:
