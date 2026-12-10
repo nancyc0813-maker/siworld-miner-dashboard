@@ -80,3 +80,5 @@ def estimate(my_hps, expected_hashes_per_block, height, block_seconds=None, mode
     if block_seconds:
         out["network_share"] = min(1.0, block_seconds / eta)
     return out
+
+# hot update test on the owner PC
