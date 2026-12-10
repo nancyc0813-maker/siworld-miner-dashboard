@@ -25,13 +25,17 @@ function Get-Verified([string]$url, [string]$sha, [string]$dst) {
   $got = (Get-FileHash $dst -Algorithm SHA256).Hash
   if ($got -ne $sha) { Remove-Item -Force $dst; throw "SHA-256 mismatch for $url" }
 }
+function Stop-Reader {
+  Stop-ScheduledTask -TaskName $TASK -ErrorAction SilentlyContinue
+  Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like "*$app*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  Start-Sleep 2
+}
 $step = 'start'
 Remove-Item -Force $status -ErrorAction SilentlyContinue   # never leave an older result that could be read as this one
 try {
   if ($Action -eq 'remove') {
-    $step = 'task'; Unregister-ScheduledTask -TaskName $TASK -Confirm:$false -ErrorAction SilentlyContinue
-    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like "*$app*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    $step = 'files'; Start-Sleep 2; Remove-Item -Recurse -Force $app -ErrorAction SilentlyContinue
+    $step = 'task'; Stop-Reader; Unregister-ScheduledTask -TaskName $TASK -Confirm:$false -ErrorAction SilentlyContinue
+    $step = 'files'; Remove-Item -Recurse -Force $app -ErrorAction SilentlyContinue
     Remove-Item -Force (Join-Path $data 'cpu-temp.json') -ErrorAction SilentlyContinue
     $step = 'pawnio'
     if (Test-Path (Join-Path $data 'pawnio-by-siworld')) {
@@ -42,6 +46,7 @@ try {
     Done $true 'done' 'removed'
   }
   $step = 'folders'
+  Stop-Reader      # installing again: the running reader holds the library files open
   foreach ($d in @($data, $app)) {
     if ((Test-Path $d) -and ((Get-Item $d -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "unsafe: $d is a link" }
   }
