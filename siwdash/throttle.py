@@ -101,6 +101,10 @@ def schedule_window(schedule, now=None):
 # How many decisions in a row a pause reason must be seen before mining pauses (about 15 s at a 5 s tick).
 # One odd sensor reading must never stop mining.
 SUSTAIN = 3
+# 1.1.6: Windows cannot report the CPU temperature without a kernel driver. When no temperature is available, the
+# CPU slowing itself down (Windows "% Performance Limit", which drops when the CPU throttles for heat or power)
+# stands in for "too hot": the miner is lowered by SLOW_STEP points (never paused) until the CPU runs freely again.
+SLOW_ON_PCT, SLOW_OFF_PCT, SLOW_STEP = 90, 98, 20
 
 
 def _smart(tc, m, state, now):
@@ -136,6 +140,23 @@ def _smart(tc, m, state, now):
     cap = idle_cap if mode == "idle" else active_cap
     state["cap"] = cap
     return cap, reason
+
+
+def _slowdown(pl, state):
+    """True while the CPU is slowing itself down: on after SUSTAIN readings below SLOW_ON_PCT, off after SUSTAIN
+    readings at or above SLOW_OFF_PCT (no flapping around one number). No reading keeps the current state."""
+    on = bool(state.get("slow_on"))
+    if isinstance(pl, (int, float)):
+        if not on and pl < SLOW_ON_PCT:
+            state["slow_n"] = state.get("slow_n", 0) + 1
+        elif on and pl >= SLOW_OFF_PCT:
+            state["slow_n"] = state.get("slow_n", 0) + 1
+        else:
+            state["slow_n"] = 0
+        if state["slow_n"] >= SUSTAIN:
+            on, state["slow_n"] = not on, 0
+    state["slow_on"] = on
+    return on
 
 
 def decide(tc, m, state, now):
@@ -205,7 +226,10 @@ def decide(tc, m, state, now):
     # verifying a new block uses 4 threads; under a low quota that step took longer and nothing was mined meanwhile
     # Boost to about 4 CPUs (this can be more than the miner's mining threads), never over 95% of the machine.
     # Never when other programs are busy; while the user is at the PC at most 10 points over the smart cap.
-    if m.get("phase") in VERIFY_PHASES and tc.get("verify_boost", True) and "others_busy" not in tag:
+    if temp is None and tc.get("max_temp_c") and _slowdown(m.get("perf_limit"), state):
+        level, tag = max(floor, level - SLOW_STEP), tag + ["cpu_slowdown"]
+    if (m.get("phase") in VERIFY_PHASES and tc.get("verify_boost", True) and "others_busy" not in tag
+            and "cpu_slowdown" not in tag):
         need = min(int(95 * ncpu / mcpu), -(-400 // mcpu) + 2)
         if state.get("smart_mode") == "active":
             need = min(need, int(cap) + 10)
