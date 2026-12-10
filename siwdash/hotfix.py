@@ -28,7 +28,9 @@ import urllib.request
 from . import __version__, ed25519, hotguard
 
 REPO = "nancyc0813-maker/siworld-miner-dashboard"
-MANIFEST_URL = "https://raw.githubusercontent.com/%s/hotfix/hotfix-manifest.json" % REPO
+# one manifest per installed version (1.1.7+), so PCs still on an older version keep getting their own fixes from
+# hotfix-manifest.json (the name 1.1.6 reads) while newer versions read hotfix-manifest-<version>.json
+MANIFEST_URL = "https://raw.githubusercontent.com/%s/hotfix/hotfix-manifest-%s.json" % (REPO, __version__)
 FILE_URL = "https://raw.githubusercontent.com/" + REPO + "/%(commit)s/%(path)s"
 PUBKEY_B64 = "TZAsqOx2DuK1JGV6RNnF3aome/rW9sYmhYEDfBryPX4="
 MAX_FILES = 40

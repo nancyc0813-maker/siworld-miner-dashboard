@@ -47,3 +47,22 @@ class UpdateLogTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AppInfoTests(unittest.TestCase):
+    def test_version_and_last_failure(self):
+        from siwdash.updatelog import app_info
+        text = ("2026-12-10 14:00:00 app 1.1.5 start\n"
+                "2026-12-10 16:40:00 auto update: 1.1.5 -> 1.1.6\n"
+                "2026-12-10 16:40:05 auto update failed (retried later): 新版沒有簽章檔 SHA256SUMS.sig，不更新\n")
+        a = app_info(text=text)
+        self.assertEqual(a["ver"], "1.1.5")
+        self.assertIn("簽章", a["last_err"])
+
+    def test_no_app_log(self):
+        from siwdash.updatelog import app_info
+        self.assertIsNone(app_info(text=""))
+
+    def test_manifest_url_is_per_version(self):
+        from siwdash import hotfix, __version__
+        self.assertTrue(hotfix.MANIFEST_URL.endswith("/hotfix/hotfix-manifest-%s.json" % __version__))

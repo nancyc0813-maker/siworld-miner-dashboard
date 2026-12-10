@@ -5,6 +5,7 @@ on:
 jobs:
   probe:
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - name: Find PawnIO and LibreHardwareMonitor releases
         shell: pwsh
@@ -24,25 +25,16 @@ jobs:
           gh release download --repo namazso/PawnIO.Setup --dir dl --pattern "*.exe"
           gh release download --repo LibreHardwareMonitor/LibreHardwareMonitor --dir dl --pattern "*.zip"
           Get-ChildItem dl | ForEach-Object { "{0} {1} {2}" -f $_.Name, $_.Length, (Get-FileHash $_.FullName -Algorithm SHA256).Hash }
-      - name: Installer help
+      - name: Silent install (-install -silent), 120 s limit
         shell: pwsh
         run: |
           $exe = (Get-ChildItem dl -Filter *.exe | Select-Object -First 1).FullName
-          foreach ($a in @('-help','/?','--help')) { "== $a"; $p = Start-Process $exe -ArgumentList $a -PassThru -Wait -NoNewWindow; "exit $($p.ExitCode)" }
-          & strings2 2>$null
-          $bytes = [IO.File]::ReadAllBytes($exe); $txt = [Text.Encoding]::Unicode.GetString($bytes) + [Text.Encoding]::ASCII.GetString($bytes)
-          [regex]::Matches($txt, '-(install|uninstall|silent|quiet|yes|s)\b|/S\b|--[a-z-]{3,20}') | ForEach-Object Value | Sort-Object -Unique | Select-Object -First 60
-      - name: Try silent install
-        shell: pwsh
-        run: |
-          $exe = (Get-ChildItem dl -Filter *.exe | Select-Object -First 1).FullName
-          foreach ($a in @('-install -silent','-install','/S')) {
-            "== $a"; $p = Start-Process $exe -ArgumentList $a -PassThru -Wait -NoNewWindow; "exit $($p.ExitCode)"
-            sc.exe query PawnIO
-            Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO' -ErrorAction SilentlyContinue | Select DisplayVersion,UninstallString | Format-List
-            if ((sc.exe query PawnIO) -match 'RUNNING|STOPPED') { break }
-          }
-          Get-CimInstance Win32_DeviceGuard -Namespace root\Microsoft\Windows\DeviceGuard -ErrorAction SilentlyContinue | Select SecurityServicesRunning,VirtualizationBasedSecurityStatus | Format-List
+          (Get-AuthenticodeSignature $exe) | Format-List Status,SignerCertificate
+          $p = Start-Process $exe -ArgumentList '-install','-silent' -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(120000)) { "TIMEOUT"; $p.Kill() } else { "exit $($p.ExitCode)" }
+          sc.exe query PawnIO
+          Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { $_.GetValue('DisplayName') -like '*PawnIO*' } | ForEach-Object { $_.GetValue('DisplayName'); $_.GetValue('DisplayVersion'); $_.GetValue('UninstallString') }
+          Get-CimInstance Win32_DeviceGuard -Namespace root\Microsoft\Windows\DeviceGuard -ErrorAction SilentlyContinue | Format-List SecurityServicesRunning,VirtualizationBasedSecurityStatus
       - name: Read sensors with LibreHardwareMonitorLib (admin)
         shell: powershell
         run: |
