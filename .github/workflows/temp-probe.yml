@@ -1,0 +1,70 @@
+name: temp-probe
+on:
+  push:
+    branches: [test/temp-probe]
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - name: Find PawnIO and LibreHardwareMonitor releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view --repo namazso/PawnIO.Setup --json tagName,assets | Out-File p.json
+          Get-Content p.json
+          gh release view --repo LibreHardwareMonitor/LibreHardwareMonitor --json tagName,assets | Out-File l.json
+          Get-Content l.json
+      - name: Download
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir dl | Out-Null
+          gh release download --repo namazso/PawnIO.Setup --dir dl --pattern "*.exe"
+          gh release download --repo LibreHardwareMonitor/LibreHardwareMonitor --dir dl --pattern "*.zip"
+          Get-ChildItem dl | ForEach-Object { "{0} {1} {2}" -f $_.Name, $_.Length, (Get-FileHash $_.FullName -Algorithm SHA256).Hash }
+      - name: Installer help
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem dl -Filter *.exe | Select-Object -First 1).FullName
+          foreach ($a in @('-help','/?','--help')) { "== $a"; $p = Start-Process $exe -ArgumentList $a -PassThru -Wait -NoNewWindow; "exit $($p.ExitCode)" }
+          & strings2 2>$null
+          $bytes = [IO.File]::ReadAllBytes($exe); $txt = [Text.Encoding]::Unicode.GetString($bytes) + [Text.Encoding]::ASCII.GetString($bytes)
+          [regex]::Matches($txt, '-(install|uninstall|silent|quiet|yes|s)\b|/S\b|--[a-z-]{3,20}') | ForEach-Object Value | Sort-Object -Unique | Select-Object -First 60
+      - name: Try silent install
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem dl -Filter *.exe | Select-Object -First 1).FullName
+          foreach ($a in @('-install -silent','-install','/S')) {
+            "== $a"; $p = Start-Process $exe -ArgumentList $a -PassThru -Wait -NoNewWindow; "exit $($p.ExitCode)"
+            sc.exe query PawnIO
+            Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO' -ErrorAction SilentlyContinue | Select DisplayVersion,UninstallString | Format-List
+            if ((sc.exe query PawnIO) -match 'RUNNING|STOPPED') { break }
+          }
+          Get-CimInstance Win32_DeviceGuard -Namespace root\Microsoft\Windows\DeviceGuard -ErrorAction SilentlyContinue | Select SecurityServicesRunning,VirtualizationBasedSecurityStatus | Format-List
+      - name: Read sensors with LibreHardwareMonitorLib (admin)
+        shell: powershell
+        run: |
+          $zip = (Get-ChildItem dl -Filter *.zip | Select-Object -First 1).FullName
+          Expand-Archive $zip -DestinationPath lhm -Force
+          Get-ChildItem lhm -Recurse -Filter *.dll | Select-Object -First 20 FullName
+          $dll = (Get-ChildItem lhm -Recurse -Filter LibreHardwareMonitorLib.dll | Select-Object -First 1).FullName
+          Get-ChildItem (Split-Path $dll) -Filter *.dll | ForEach-Object { try { [Reflection.Assembly]::LoadFrom($_.FullName) | Out-Null } catch {} }
+          $c = New-Object LibreHardwareMonitor.Hardware.Computer
+          $c.IsCpuEnabled = $true; $c.Open()
+          foreach ($h in $c.Hardware) { $h.Update(); "HW $($h.HardwareType) $($h.Name)"; foreach ($s in $h.Sensors) { "  $($s.SensorType) $($s.Name) = $($s.Value)" } }
+          $c.Close()
+      - name: Same as a normal user (not elevated)
+        shell: powershell
+        run: |
+          $u = 'probeuser'; $pw = 'P' + [guid]::NewGuid().ToString('N').Substring(0,14) + '!a1'
+          net user $u $pw /add | Out-Null
+          $dll = (Get-ChildItem lhm -Recurse -Filter LibreHardwareMonitorLib.dll | Select-Object -First 1).FullName
+          $dir = Split-Path $dll
+          $script = "Get-ChildItem '$dir' -Filter *.dll | % { try { [Reflection.Assembly]::LoadFrom(`$_.FullName) | Out-Null } catch {} }; `$c = New-Object LibreHardwareMonitor.Hardware.Computer; `$c.IsCpuEnabled = `$true; `$c.Open(); foreach (`$h in `$c.Hardware) { `$h.Update(); foreach (`$s in `$h.Sensors) { if (`$s.SensorType -eq 'Temperature') { 'T ' + `$s.Name + ' = ' + `$s.Value } } }; 'done'"
+          Set-Content "$env:PUBLIC\probe.ps1" $script
+          icacls $dir /grant "${u}:(RX)" /T | Out-Null
+          $cred = New-Object PSCredential($u, (ConvertTo-SecureString $pw -AsPlainText -Force))
+          $p = Start-Process powershell -Credential $cred -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $env:PUBLIC\probe.ps1" -RedirectStandardOutput "$env:PUBLIC\o.txt" -RedirectStandardError "$env:PUBLIC\e.txt" -PassThru -Wait -WorkingDirectory $env:PUBLIC
+          "exit $($p.ExitCode)"; Get-Content "$env:PUBLIC\o.txt"; Get-Content "$env:PUBLIC\e.txt" | Select-Object -First 10
