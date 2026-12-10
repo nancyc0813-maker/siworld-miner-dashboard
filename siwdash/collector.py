@@ -50,6 +50,28 @@ def syncing(st):
 _L3 = {}
 
 
+def recommend(st, l3_kib=None, temp_component=False):
+    """1.1.7 (owner): what this PC should use, from its own hardware. New installs get it set once
+    automatically (auto_tune); afterwards it is only shown as a suggestion next to each setting.
+      threads  - the official recommendation, but no more than the L3 cache holds (RandomX: about 2 MiB per thread)
+      randomx  - the official recommendation (fast when there is enough memory, else light)
+      max_temp_c - with a real temperature: 95 C (Intel desktop CPUs are rated to 100 C) or 90 C for AMD"""
+    hw = (st or {}).get("hardware") or {}
+    out = {}
+    rec = hw.get("recommended_threads")
+    fit = max(1, l3_kib // 2048) if l3_kib else None
+    if rec or fit:
+        n = min(x for x in (rec, fit) if x)
+        out["threads"] = {"value": int(n), "why": "cache" if fit and (not rec or fit < rec) else "official",
+                          "official": rec, "fit": fit, "l3_mib": round(l3_kib / 1024) if l3_kib else None}
+    if hw.get("recommended_mode") in ("fast", "light"):
+        out["randomx"] = {"value": hw["recommended_mode"], "why": hw.get("mode_reason") or "official"}
+    if temp_component:
+        amd = "AMD" in str(hw.get("cpu_model") or "").upper()
+        out["max_temp_c"] = {"value": 90 if amd else 95, "why": "amd" if amd else "intel"}
+    return out
+
+
 def l3_cache_kib():
     """Size of the CPU's L3 cache in KiB (Linux sysfs, else /proc/cpuinfo), or None. Read once."""
     if "v" in _L3:
@@ -413,6 +435,7 @@ class Collector:
             "throttle": self.throttle.view(),
             "setup": self.setup_view(st, svc),
             "health": self.health_view(st, local_h, tip),
+            "recommend": recommend(st, l3_cache_kib(), bool((self._temp_status() or {}).get("installed"))),
             "miner_update": self.updater.view() if getattr(self, "updater", None) else None,
             "hotfix": self.hotfix.view() if getattr(self, "hotfix", None) else None,
             "block_archive": getattr(self, "archive", None),
@@ -461,6 +484,35 @@ class Collector:
                                                       "minutes": (h0 or {}).get("minutes"), "started": ok, "msg": msg,
                                                       "log": list(getattr(self, "miner_tail", []))[-3:] if start_fail else None}))
         return ok
+
+    def auto_tune(self, snap):
+        """Once, for a new install only (owner 2026-12-10): apply this PC's recommended threads (and the temperature
+        limit for AMD CPUs) when the miner is configured and has reported its hardware. Existing installs are never
+        changed; they only see suggestions. Logged like any other settings change (source "auto")."""
+        if self.store.kv_get("auto_tune") != "pending":
+            return False
+        st = snap.get("status") or {}
+        if not st.get("running") or st.get("phase") in (None, "unconfigured", "starting"):
+            return False
+        if self.miner.job and self.miner.job.get("state") == "running":
+            return False
+        rec = snap.get("recommend") or {}
+        self.store.kv_set("auto_tune", "done")
+        changes = []
+        th = (rec.get("threads") or {}).get("value")
+        if th and st.get("threads") and int(st["threads"]) != int(th):
+            ok, _msg = self.control("threads", str(th))
+            if ok:
+                changes.append({"key": "threads", "from": st.get("threads"), "to": th})
+        tc = self.cfg["throttle"]
+        tl = (rec.get("max_temp_c") or {}).get("value")
+        if tl and tc.get("max_temp_c") == 95 and tl != 95:
+            tc["max_temp_c"] = tl
+            self.cfg.save()
+            changes.append({"key": "max_temp_c", "from": 95, "to": tl})
+        summary = ", ".join("%s %s→%s" % (c["key"], c["from"], c["to"]) for c in changes) or "-"
+        self.broadcast("event", self.store.add_event("auto_tune", "info", {"changes": changes, "summary": summary}))
+        return True
 
     def _clear_user_stop(self, svc, now=None):
         if ((svc or {}).get("active_state") == "active" and (now or time.time()) >= self.intentional_until
@@ -546,6 +598,9 @@ class Collector:
         else:                       # "official": no tool limit (default)
             tc["enabled"] = False
         self.cfg.data["setup_done"] = True
+        if not configured:
+            # a brand-new install: set it up for this PC once the miner has reported its hardware (auto_tune)
+            self.store.kv_set("auto_tune", "pending")
         self.cfg.save()
         changes = [{"key": k, "from": before[k], "to": tc.get(k)} for k in before if before[k] != tc.get(k)]
         if changes:     # the first-run wizard's choice goes into the log like any other settings change
@@ -689,6 +744,7 @@ class Collector:
                 self.alerts.evaluate(snap)
                 if not self.miner.demo:
                     self.auto_resync(snap.get("health"), snap=snap)
+                    self.auto_tune(snap)
                 self.snapshot = snap
                 self.broadcast("snapshot", snap)
                 self.poll_logs()

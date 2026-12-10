@@ -320,3 +320,69 @@ class LightModeHintTests(unittest.TestCase):
         self.assertEqual(h["light_mode"]["linux_gb"], 11.7)
         st["randomx_mode"] = "fast"
         self.assertNotIn("light_mode", Collector.health_view(c, st, 100, 100))
+
+
+class RecommendTests(unittest.TestCase):
+    """1.1.7 (owner): set a new install up for its PC once; afterwards only suggest."""
+
+    def test_threads_capped_by_the_cache(self):
+        from siwdash.collector import recommend
+        r = recommend({"hardware": {"recommended_threads": 10, "recommended_mode": "fast"}}, l3_kib=12 * 1024)
+        self.assertEqual((r["threads"]["value"], r["threads"]["why"]), (6, "cache"))
+        self.assertEqual(r["randomx"]["value"], "fast")
+        self.assertNotIn("max_temp_c", r)
+
+    def test_official_when_the_cache_holds_more(self):
+        from siwdash.collector import recommend
+        r = recommend({"hardware": {"recommended_threads": 4}}, l3_kib=32 * 1024)
+        self.assertEqual((r["threads"]["value"], r["threads"]["why"]), (4, "official"))
+
+    def test_temperature_limit_by_vendor(self):
+        from siwdash.collector import recommend
+        self.assertEqual(recommend({"hardware": {"cpu_model": "AMD Ryzen 5 5500U"}}, None, True)["max_temp_c"]["value"], 90)
+        self.assertEqual(recommend({"hardware": {"cpu_model": "Intel(R) Core(TM) i7-8700"}}, None, True)["max_temp_c"]["value"], 95)
+
+
+class AutoTuneTests(unittest.TestCase):
+    def make(self):
+        c = AutoResyncTests.make(self)
+
+        class Cfg(dict):
+            saved = 0
+
+            def save(self):
+                Cfg.saved += 1
+        c.cfg = Cfg(throttle={"max_temp_c": 95})
+        return c
+
+    def snap(self, threads=10, rec=6, temp=None):
+        r = {"threads": {"value": rec}}
+        if temp:
+            r["max_temp_c"] = {"value": temp}
+        return {"status": {"running": True, "phase": "mining", "threads": threads}, "recommend": r}
+
+    def test_existing_installs_are_never_changed(self):
+        c = self.make()
+        self.assertFalse(c.auto_tune(self.snap()))
+        self.assertEqual(c.calls, [])
+
+    def test_new_install_is_tuned_once(self):
+        c = self.make()
+        c.store.kv_set("auto_tune", "pending")
+        self.assertTrue(c.auto_tune(self.snap()))
+        self.assertEqual(c.calls, ["threads"])
+        self.assertFalse(c.auto_tune(self.snap()))           # only once
+        self.assertEqual(c.calls, ["threads"])
+
+    def test_waits_for_the_miner(self):
+        c = self.make()
+        c.store.kv_set("auto_tune", "pending")
+        self.assertFalse(c.auto_tune({"status": {"running": True, "phase": "unconfigured"}, "recommend": {}}))
+        self.assertEqual(c.store.kv_get("auto_tune"), "pending")
+
+    def test_amd_temperature_limit_on_a_new_install(self):
+        c = self.make()
+        c.store.kv_set("auto_tune", "pending")
+        c.auto_tune(self.snap(threads=6, rec=6, temp=90))
+        self.assertEqual(c.cfg["throttle"]["max_temp_c"], 90)
+        self.assertEqual(c.calls, [])                         # threads already right

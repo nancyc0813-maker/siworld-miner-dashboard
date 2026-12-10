@@ -348,3 +348,8 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 
 /* siworld.io numbers that stopped updating */
 .stale { opacity: .45; text-decoration: line-through dotted; }
+
+/* 1.1.7: suggestion next to a setting (owner: show a suggestion, never change the user's value) */
+.rec{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 0 2px;padding:6px 10px;border-radius:8px;border:1px solid rgba(250,204,21,.45);background:rgba(250,204,21,.08);color:#fde68a;font-size:12px}
+.rec[hidden]{display:none}
+.rec .btn{padding:3px 9px;font-size:11px}

@@ -174,6 +174,7 @@ function renderMined(blocks, eco) {
     $('#demoBadge').hidden = !stc.demo; $('#demoBlock').hidden = !stc.demo;
     $('#dashVer').textContent = stc.dashboard_version ? 'v' + stc.dashboard_version : '';
     renderTemp(s);
+    renderRec(s);
     const ar = s.block_archive;
     $('#archInfo').textContent = !ar ? t('arch_wait') : t('arch_v', { n: ar.files, src: ar.src_files, mb: ar.mb,
       at: ar.last ? new Date(ar.last).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—' });
@@ -205,7 +206,7 @@ function renderMined(blocks, eco) {
       ban.hidden = false; ban.className = 'banner info';
       banHtml(ban, `${esc(t('thr_cache', { n: oc.threads, f: oc.fit, l3: oc.l3_mib }))} <button class="btn small" id="fixThreads" ${jobBusy ? 'disabled' : ''}>${esc(t('thr_fix', { r: oc.fit }))}</button> <button class="btn small ghost" id="skipThreads">${esc(t('thr_keep'))}</button>`);
       $('#fixThreads').onclick = () => control('threads', String(oc.fit), t('thr_fix', { r: oc.fit }), t('thr_fix_body'));
-      $('#skipThreads').onclick = () => { try { localStorage.setItem('siwdash.keepThreads', oc.threads + '/' + oc.fit); } catch (e) { /* ignore */ } ban.hidden = true; };
+      $('#skipThreads').onclick = () => { try { localStorage.setItem('siwdash.keepThreads', oc.threads + '/' + oc.fit); } catch (e) { /* ignore */ } setDismissed('recThr', (s.recommend && s.recommend.threads || {}).value); ban.hidden = true; };
     } else if (tempBanner(s.temp_component, ban, false)) {
       // shown by tempBanner(): its outcome or the offer, after every other hint (1.1.7 review)
     } else { ban.hidden = true; ban.dataset.k = ''; ban.dataset.html = ''; }
@@ -464,6 +465,31 @@ function renderMined(blocks, eco) {
     if (!await confirmBox(t(action === 'install' ? 'temp_on' : 'temp_off'), t(action === 'install' ? 'temp_on_b' : 'temp_off_b'))) return;
     try { await api('/api/temp', { action }); toast(t(action === 'install' ? 'temp_running' : 'temp_removing')); } catch (e) { toast('✗ ' + e.message, 'error'); }
   }
+  // ---------- suggestions next to settings (1.1.7, owner): shown only when the user's value differs from what this PC
+  // should use; "Keep mine" hides it until the suggestion itself changes (other hardware, temperature component) ----------
+  function recBox(el, key, sugg, cur, html, onApply) {
+    const show = sugg != null && cur != null && String(sugg) !== String(cur) && !dismissed(key, sugg);
+    el.hidden = !show;
+    if (!show) { el.dataset.html = ''; return; }
+    const full = html + ` <button class="btn small" data-r="apply">${esc(t('rec_apply'))}</button> <button class="btn small ghost" data-r="keep">${esc(t('rec_keep'))}</button>`;
+    if (el.dataset.html !== full) { el.innerHTML = full; el.dataset.html = full; }
+    el.querySelector('[data-r=apply]').onclick = onApply;
+    el.querySelector('[data-r=keep]').onclick = () => { setDismissed(key, sugg); el.hidden = true; };
+  }
+  function renderRec(s) {
+    const r = s.recommend || {}, st = s.status || {}, jobBusy = s.job && s.job.state === 'running';
+    const th = r.threads;
+    recBox($('#thrRec'), 'recThr', th && th.value, st.threads,
+      th ? esc(t('rec_threads', { v: th.value, why: th.why === 'cache' ? t('rec_threads_cache', { l3: th.l3_mib }) : t('rec_threads_official') })) : '',
+      () => { if (!jobBusy) control('threads', String(th.value), t('thr_fix', { r: th.value }), t('thr_fix_body')); });
+    const rx = r.randomx;
+    recBox($('#rxRec'), 'recRx', rx && rx.value, st.randomx_mode, rx ? esc(t('rec_rx', { v: String(rx.value).toUpperCase() })) : '',
+      () => { if (!jobBusy) control('randomx', rx.value, t('confirm_rx', { v: rx.value }), t('confirm_cfg_b')); });
+    const tp = r.max_temp_c, cur = S.cfg && S.cfg.throttle ? S.cfg.throttle.max_temp_c : null;
+    recBox($('#tempRec'), 'recTemp', tp && tp.value, cur, tp ? esc(t('rec_temp', { v: tp.value, why: t('rec_temp_' + tp.why) })) : '',
+      () => saveThrottle({ max_temp_c: tp.value }));
+  }
+
   function renderTemp(s) {
     const tc = s.temp_component, m = ((s.throttle || {}).metrics) || {};
     const chip = $('#tempChip');
