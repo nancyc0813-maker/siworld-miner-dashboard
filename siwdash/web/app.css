@@ -270,7 +270,9 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 @keyframes numflash{from{color:var(--cy);text-shadow:0 0 16px var(--cy)}}
 
 /* throttle */
-.th-grid{display:grid;grid-template-columns:260px minmax(0,1fr) minmax(0,1.3fr);gap:18px;align-items:start}
+.th-grid{display:grid;grid-template-columns:260px minmax(0,1fr);gap:18px;align-items:start}
+.th-mcol{display:flex;flex-direction:column;gap:10px;min-width:0}
+.th-chart-full{margin-top:14px}
 .th-state{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center}
 .big-ring{width:170px;height:170px}.big-ring .ring-center b{font-size:30px}.big-ring .ring-center span{max-width:110px}
 .th-state .seg button{padding:5px 7px;font-size:11px}
@@ -288,7 +290,17 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 .th-hist li{padding:3px 0;border-bottom:1px solid rgba(255,255,255,.04)}
 .th-hist li b{color:var(--tx3);font-weight:400;margin-right:8px}
 .th-adv{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
-.th-adv summary{cursor:pointer;color:var(--tx2);font-size:13px;user-select:none}
+.th-adv summary{cursor:pointer;user-select:none;list-style:none;display:flex;align-items:center;gap:10px;padding:12px 16px;border:1px solid rgba(94,234,212,.45);border-radius:12px;background:linear-gradient(90deg,rgba(94,234,212,.14),rgba(139,92,246,.12));color:var(--tx1,#e8eefc);font-size:15px;box-shadow:0 0 0 0 rgba(94,234,212,.0);transition:box-shadow .2s,border-color .2s}
+.th-adv summary::-webkit-details-marker{display:none}
+.th-adv summary:hover{border-color:rgba(94,234,212,.9);box-shadow:0 0 18px rgba(94,234,212,.25)}
+.th-adv summary b{font-weight:700;letter-spacing:.04em}
+.th-adv .adv-ico{font-size:18px}
+.th-adv .adv-hint{margin-left:auto;font-size:12px;color:var(--tx2)}
+.th-adv .adv-caret{font-size:14px;transition:transform .2s}
+.th-adv:not([open]) .adv-caret{transform:rotate(-90deg)}
+.th-adv:not([open]) summary{animation:advPulse 2.4s ease-in-out 3}
+@keyframes advPulse{50%{box-shadow:0 0 22px rgba(94,234,212,.45)}}
+.th-adv[open] summary{margin-bottom:12px}
 .th-adv h3{font-size:12px;letter-spacing:.14em;color:var(--tx2);margin:14px 0 6px;text-transform:uppercase}
 .th-form{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;margin-top:12px}
 .th-form label:not(.switch){display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--tx3)}
@@ -299,7 +311,7 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 .sched-cap{display:inline-flex;align-items:center;gap:3px}.sched-cap input{width:64px}
 .sched .days button{width:28px;height:28px;border-radius:8px;border:1px solid var(--line2);background:none;cursor:pointer;font-size:11px;color:var(--tx3)}
 .sched .days button.on{background:rgba(34,229,255,.2);color:var(--tx);border-color:var(--cy)}
-@media (max-width:1280px){.th-grid{grid-template-columns:240px 1fr}.th-chart{grid-column:1/-1}}
+@media (max-width:1280px){.th-grid{grid-template-columns:240px 1fr}}
 @media (max-width:760px){.th-grid{grid-template-columns:1fr}}
 @media (max-width:1280px){.hero{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:1240px){.topbar{flex-wrap:wrap}.nav{order:3;flex-basis:100%;margin:6px 0 0;width:max-content;max-width:100%}}
@@ -336,3 +348,8 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 
 /* siworld.io numbers that stopped updating */
 .stale { opacity: .45; text-decoration: line-through dotted; }
+
+/* 1.1.7: suggestion next to a setting (owner: show a suggestion, never change the user's value) */
+.rec{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 0 2px;padding:6px 10px;border-radius:8px;border:1px solid rgba(250,204,21,.45);background:rgba(250,204,21,.08);color:#fde68a;font-size:12px}
+.rec[hidden]{display:none}
+.rec .btn{padding:3px 9px;font-size:11px}

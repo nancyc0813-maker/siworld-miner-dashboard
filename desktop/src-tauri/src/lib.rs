@@ -679,6 +679,20 @@ fn same_version(tag: &str) -> bool {
     tag.trim().trim_start_matches('v') == env!("CARGO_PKG_VERSION")
 }
 
+/// 1.1.7: only a NEWER release is an update (a test build on the owner's PC was "updated" back to the older
+/// published release, because any different version counted). Numbers compared part by part: 1.1.10 > 1.1.9.
+fn version_newer(tag: &str, current: &str) -> bool {
+    let parse = |v: &str| -> Vec<u64> { v.trim().trim_start_matches('v').split('.').map(|x| x.parse::<u64>().unwrap_or(0)).collect() };
+    let (a, b) = (parse(tag), parse(current));
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
 #[tauri::command]
 async fn check_update() -> UpdateInfo {
     tauri::async_runtime::spawn_blocking(|| {
@@ -695,7 +709,7 @@ async fn check_update() -> UpdateInfo {
             a.iter().any(|x| installer_fits(x["name"].as_str().unwrap_or(""))) && a.iter().any(|x| x["name"].as_str() == Some("SHA256SUMS"))
         });
         UpdateInfo {
-            available: has_installer && !tag.is_empty() && !same_version(&tag),
+            available: has_installer && !tag.is_empty() && !same_version(&tag) && version_newer(&tag, env!("CARGO_PKG_VERSION")),
             critical: notes.contains("[critical]"),
             notes: notes.lines().take(8).collect::<Vec<_>>().join("\n"),
             page: r["html_url"].as_str().unwrap_or("").to_string(),
@@ -714,6 +728,9 @@ async fn do_update(app: AppHandle) -> Result<(), String> {
     {
         let path = tauri::async_runtime::spawn_blocking(|| -> Result<std::path::PathBuf, String> {
             let r = latest_release()?;
+            if !version_newer(r["tag_name"].as_str().unwrap_or(""), env!("CARGO_PKG_VERSION")) {
+                return Err("已經是最新版".into());   // never install an older release over a newer build
+            }
             let assets = r["assets"].as_array().cloned().unwrap_or_default();
             let find = |pred: &dyn Fn(&str) -> bool| {
                 assets.iter().find(|a| pred(a["name"].as_str().unwrap_or(""))).map(|a| {
@@ -1051,6 +1068,8 @@ mod tests {
         let me = env!("CARGO_PKG_VERSION");
         assert!(super::same_version(&format!("v{me}")) && super::same_version(me));
         assert!(!super::same_version("v0.0.1"));
+        assert!(super::version_newer("v1.1.8", "1.1.7") && super::version_newer("1.1.10", "1.1.9") && super::version_newer("1.2", "1.1.9"));
+        assert!(!super::version_newer("v1.1.6", "1.1.7") && !super::version_newer("v1.1.7", "1.1.7") && !super::version_newer("", "1.1.7"));
     }
 }
 

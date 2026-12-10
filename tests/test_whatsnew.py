@@ -49,3 +49,10 @@ class WhatsNewTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HistoryOrderTests(unittest.TestCase):
+    def test_history_is_in_version_order(self):
+        from siwdash import whatsnew as W
+        vs = [e["version"] for e in W.history("9.9.9")]
+        self.assertEqual(vs, sorted(vs, key=W._vt))

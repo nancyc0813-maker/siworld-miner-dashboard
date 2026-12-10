@@ -78,3 +78,23 @@ def view(store, miner_update=None, app_log_text=None, miner_version_line=None):
         mv = parts[1] if len(parts) > 1 else parts[0] if parts else None
     return {"dashboard": whatsnew.running(), "app": app_ver, "miner": mv, "miner_published": mu.get("published"),
             "app_log_found": bool(text), "entries": entries[:300], "notes": whatsnew.history()}
+
+
+def app_info(text=None, path_pattern=APP_LOG_GLOB, now=None):
+    """For the anonymous report (1.1.7): which desktop-app version last started, how long ago the app last wrote its
+    log, and its last update failure (short). Tells why a PC does not update (app closed, no signature, ...)."""
+    now = now or time.time()
+    age = None
+    if text is None:
+        try:
+            paths = sorted(glob.glob(path_pattern), key=os.path.getmtime, reverse=True)
+            if paths:
+                age = int((now - os.path.getmtime(paths[0])) // 60)
+        except OSError:
+            pass
+        text = _app_log(path_pattern)
+    if not text:
+        return None
+    entries, ver = parse_app_log(text)
+    err = next((e["text"] for e in entries if not e.get("ok")), None)
+    return {"ver": ver, "log_age_min": age, "last_err": err[:120] if err else None}

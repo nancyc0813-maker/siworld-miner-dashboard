@@ -134,6 +134,17 @@ NOTES = [
                            "Wording fix: the automatic resync for a miner stuck at height 0 runs at most once per PC."],
                "todo": ["Nothing. Your settings are unchanged."]},
     }),
+    ("2.0.0", {
+        "zh": {"changes": ['面板重開或更新時，會接著目前的限速慢慢調，不會先掉 10% 再爬回來；因溫度暫停時遇到礦工短暫「同步中」也不會被提早解除；CPU 溫度會記進歷史紀錄，日誌也會寫明每個操作是面板、工具自動還是安裝精靈做的。',
+                              '風扇忽快忽慢修好了：離開電腦時礦工每 10 秒慢慢加 2%，回來用電腦時小差距也是慢慢降，不再一下全速一下全停；限速改用 20 毫秒為單位分配，礦工跑得更平均。', '讓位改看「其他程式實際用多少 CPU」：只是開著網頁、聊天這類輕度使用，礦工照閒置的速度挖；其他程式真的忙起來才立刻讓出來。', '修正礦工重新啟動後，面板顯示 95% 但實際沒限速的錯誤；另外每分鐘自我檢查，設了限速卻沒生效會寫進日誌。', '礦工卡在高度 0、或一啟動就失敗（例如 Xeon 這類電腦），工具會完全照官方的做法自動修：停礦工、只把 3 個舊的區塊鏈檔案搬到旁邊的 old-data 資料夾保留（不刪）、設定完全不動、再啟動。每台電腦最多自動做 1 次；你自己停掉的礦工不會動。', '新增「CPU 溫度」：Windows 電腦按一下「開啟溫度顯示」、在 Windows 跳出的視窗按「是」，就會裝好有數位簽章的官方溫度元件（PawnIO＋LibreHardwareMonitor），之後一直顯示 CPU 溫度，過熱保護也改看真溫度。不想要可以一鍵移除；被防毒擋住也不影響挖礦。', '右上角新增「更新紀錄」按鈕，按過「知道了」之後也能隨時回頭看每一版改了什麼（依版本排序）。', '網路頁顯示官方區塊事件紀錄的備份狀況；記憶體不夠、在用省記憶體模式時會提醒。', '問題回報改成 20 分鐘一次，多帶桌面程式版本和溫度元件狀態（不含地址、錢包、IP）。'],
+               "todo": ['不用做任何事，你的設定都沒改。', '想看 CPU 溫度的話，按面板上的「開啟溫度顯示」，Windows 問的時候按「是」（只要一次）。']},
+        "zh-CN": {"changes": ['面板重开或更新时，会接着当前的限速慢慢调，不会先掉 10% 再爬回来；因温度暂停时遇到矿工短暂「同步中」也不会被提前解除；CPU 温度会记进历史记录，日志也会写明每个操作是面板、工具自动还是设置向导做的。',
+                              '风扇忽快忽慢修好了：离开电脑时矿工每 10 秒慢慢加 2%，回来用电脑时小差距也是慢慢降，不再一下全速一下全停；限速改用 20 毫秒为单位分配，矿工跑得更平均。', '让位改看「其他程序实际用多少 CPU」：只是开着网页、聊天这类轻度使用，矿工照闲置的速度挖；其他程序真的忙起来才立刻让出来。', '修正矿工重新启动后，面板显示 95% 但实际没限速的错误；另外每分钟自我检查，设了限速却没生效会写进日志。', '矿工卡在高度 0、或一启动就失败（例如 Xeon 这类电脑），工具会完全照官方的做法自动修：停矿工、只把 3 个旧的区块链文件搬到旁边的 old-data 文件夹保留（不删）、设置完全不动、再启动。每台电脑最多自动做 1 次；你自己停掉的矿工不会动。', '新增「CPU 温度」：Windows 电脑按一下「开启温度显示」、在 Windows 跳出的窗口按「是」，就会装好有数字签名的官方温度组件（PawnIO＋LibreHardwareMonitor），之后一直显示 CPU 温度，过热保护也改看真温度。不想要可以一键移除；被杀毒软件挡住也不影响挖矿。', '右上角新增「更新记录」按钮，按过「知道了」之后也能随时回头看每一版改了什么（依版本排序）。', '网络页显示官方区块事件记录的备份状况；内存不够、在用省内存模式时会提醒。', '问题回报改成 20 分钟一次，多带桌面程序版本和温度组件状态（不含地址、钱包、IP）。'],
+                  "todo": ['不用做任何事，你的设置都没改。', '想看 CPU 温度的话，按面板上的「开启温度显示」，Windows 问的时候按「是」（只要一次）。']},
+        "en": {"changes": ["When the dashboard restarts or updates it continues from the limit in place and glides, instead of dropping 10 points and climbing back; an overheat pause is no longer lifted by a moment of 'syncing'; the CPU temperature is kept in the history, and the log says whether each action came from the dashboard, the tool itself or the setup wizard.",
+                              'Fan surging fixed: when you leave the PC the miner climbs 2 points every 10 s, and coming back lowers small gaps gradually too, instead of jumping between full speed and a hard limit; the limit is now enforced over 20 ms periods so the miner runs evenly.', 'Yielding now looks at how much CPU other programs really use: light use (a browser, chat) keeps the idle speed; the miner steps aside at once only when other programs are really busy.', 'Fixed: after a miner restart the dashboard showed 95% while no limit was applied; a self-check every minute now logs a limit that is set but not in effect.', 'A miner stuck at height 0 or failing at every start (e.g. some Xeon PCs) is repaired exactly the way the SIWORLD team describes: stop, move only the 3 old chain files into an old-data folder next to them (nothing deleted), configuration untouched, start. At most once per PC; a miner you stopped is left alone.', 'New CPU temperature on Windows: press "Show temperature" and choose Yes in the Windows prompt; the digitally signed official component (PawnIO + LibreHardwareMonitor) is installed, the temperature is shown from then on and overheat protection uses it. One click removes it; if an antivirus blocks it, mining is not affected.', 'New "Update history" button (top right): every version\'s changes stay available after "Got it", sorted by version.', 'The Network page shows the block-event backup; a hint appears when the PC mines in the slower light (low-memory) mode.', 'Problem reports every 20 minutes, now with the desktop app version and the temperature component state (no address, wallet or IP).'],
+               "todo": ['Nothing. Your settings are unchanged.', 'To see the CPU temperature, press "Show temperature" on the dashboard and choose Yes when Windows asks (once).']},
+    }),
 ]
 
 # Installs from before this note existed recorded nothing: treat them as coming from the last release without it.
@@ -181,7 +192,8 @@ def _hot_notes(current):
 
 
 def _all(current):
-    return list(NOTES) + _hot_notes(current)
+    # oldest first by version number (the list in this file is not in order: 1.1.5 came before 1.1.4)
+    return sorted(list(NOTES) + _hot_notes(current), key=lambda e: _vt(e[0]))
 
 
 def unseen(seen, current=None):

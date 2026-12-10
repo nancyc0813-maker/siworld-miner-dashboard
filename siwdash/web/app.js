@@ -35,7 +35,7 @@
     $('#langBtn').textContent = LANG_BTN[S.lang] || 'EN'; $('#langBtn').setAttribute('aria-label', t('k_lang'));
     $('#wnLang').textContent = LANG_BTN[S.lang] || 'EN'; $('#wnLang').setAttribute('aria-label', t('k_lang'));
     renderRules(); fillThrottleForm(); if (S.snap) render(S.snap); renderTimeline(); renderLogs(true); if (S.chain) renderChain();
-    updFx(); (window.SIW ? SIW.onLang : []).forEach(f => f()); moveInd();
+    updFx(); (window.SIW ? SIW.onLang : []).forEach(f => f()); moveInd(); if (S.advHint) S.advHint();
   }
 
   // ---------- formatting ----------
@@ -119,11 +119,18 @@
     if (svc.active_state === 'failed') return ['bad', 'st_failed'];
     if (svc.active_state === 'activating') return ['sync', 'st_starting'];
     if (!st.running) return ['bad', 'st_stopped'];
-    if (st.sync_status && st.sync_status !== 'caught_up') return ['sync', 'st_syncing'];
+    // 1.1.7 (owner: "why syncing again?"): a new block arrived and the official miner waits ~30-60 s for it to be
+    // validated; the node calls that "not caught up" for a moment though it is at most one block behind. Not syncing.
+    const tip = s.network_tip, h = st.local_height;
+    // same rule as the desktop app (diag.rs BETWEEN_BLOCKS / behind): an unknown network height is not "behind"
+    const behind = Number.isFinite(h) && Number.isFinite(tip) && tip > h + 1;
+    const betweenBlocks = ['awaiting_validated_parent_state', 'preparing', 'refilling', 'networking', 'committing', 'waiting_for_padding'].includes(st.phase)
+      && Number.isFinite(h) && h > 0 && !behind;
+    if (st.sync_status && st.sync_status !== 'caught_up' && !betweenBlocks) return ['sync', 'st_syncing'];
     if (st.phase === 'mining') return ['ok', 'st_mining'];
     // caught up and running, but briefly between blocks (e.g. awaiting_validated_parent_state right after a new block):
     // still mining from the user's point of view, so no yellow "syncing" pill and no raw internal phase name.
-    if (st.sync_status === 'caught_up' && st.phase && st.phase !== 'unconfigured') return ['ok', 'st_mining_wait'];
+    if ((st.sync_status === 'caught_up' || betweenBlocks) && st.phase && st.phase !== 'unconfigured') return ['ok', 'st_mining_wait'];
     return ['sync', st.phase ? null : 'st_unknown', st.phase];
   }
 
@@ -168,30 +175,43 @@ function renderMined(blocks, eco) {
     $('#statePill').className = 'pill ' + cls; $('#stateText').textContent = key ? t(key) : raw;
     $('#demoBadge').hidden = !stc.demo; $('#demoBlock').hidden = !stc.demo;
     $('#dashVer').textContent = stc.dashboard_version ? 'v' + stc.dashboard_version : '';
+    renderTemp(s);
+    renderRec(s);
+    const ar = s.block_archive;
+    $('#archInfo').textContent = !ar ? t('arch_wait') : t('arch_v', { n: ar.files, src: ar.src_files, mb: ar.mb,
+      at: ar.last ? new Date(ar.last).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—' });
     const ban = $('#banner');
     const hl = s.health || {}, jobBusy = s.job && s.job.state === 'running';
-    if (s.status_error) { ban.hidden = false; ban.className = 'banner'; ban.textContent = t('status_err') + s.status_error; }
+    if (s.status_error) { ban.hidden = false; ban.className = 'banner'; banHtml(ban, esc(t('status_err') + s.status_error)); }
     else if (hl.stuck_h0 && hl.stuck_h0.alert) {
       ban.hidden = false; ban.className = 'banner';
-      ban.innerHTML = `${esc(t('h0_stuck', { m: hl.stuck_h0.minutes, tip: hl.stuck_h0.tip }))} <button class="btn small" id="fixResync" ${jobBusy ? 'disabled' : ''}>${esc(t('h0_fix'))}</button>`;
+      banHtml(ban, `${esc(t('h0_stuck', { m: hl.stuck_h0.minutes, tip: hl.stuck_h0.tip }))} <button class="btn small" id="fixResync" ${jobBusy ? 'disabled' : ''}>${esc(t('h0_fix'))}</button>`);
       $('#fixResync').onclick = () => control('resync', null, t('h0_fix'), t('h0_fix_body'));
     } else if (hl.threads_low) {
       ban.hidden = false; ban.className = 'banner info';
-      ban.innerHTML = `${esc(t('thr_low', { n: hl.threads_low.threads, r: hl.threads_low.recommended }))} <button class="btn small" id="fixThreads" ${jobBusy ? 'disabled' : ''}>${esc(t('thr_fix', { r: hl.threads_low.recommended }))}</button>`;
+      banHtml(ban, `${esc(t('thr_low', { n: hl.threads_low.threads, r: hl.threads_low.recommended }))} <button class="btn small" id="fixThreads" ${jobBusy ? 'disabled' : ''}>${esc(t('thr_fix', { r: hl.threads_low.recommended }))}</button>`);
       $('#fixThreads').onclick = () => control('threads', String(hl.threads_low.recommended), t('thr_fix', { r: hl.threads_low.recommended }), t('thr_fix_body'));
     } else if (hl.mem_low && !dismissed('memLow', hl.mem_low.mode)) {
       const ml = hl.mem_low;
       ban.hidden = false; ban.className = 'banner info';
-      ban.innerHTML = `${esc(t('mem_low', { g: ml.avail_gb }))} ${ml.mode === 'fast' ? `<button class="btn small" id="fixMem" ${jobBusy ? 'disabled' : ''}>${esc(t('mem_light'))}</button>` : ''} <button class="btn small ghost" id="skipMem">${esc(t('thr_keep'))}</button>`;
+      banHtml(ban, `${esc(t('mem_low', { g: ml.avail_gb }))} ${ml.mode === 'fast' ? `<button class="btn small" id="fixMem" ${jobBusy ? 'disabled' : ''}>${esc(t('mem_light'))}</button>` : ''} <button class="btn small ghost" id="skipMem">${esc(t('thr_keep'))}</button>`);
       if ($('#fixMem')) $('#fixMem').onclick = () => control('randomx', 'light', t('mem_light'), t('confirm_cfg_b'));
       $('#skipMem').onclick = () => { setDismissed('memLow', ml.mode); ban.hidden = true; };
+    } else if (tempBanner(s.temp_component, ban, true)) {
+      // shown by tempBanner(): an install / remove in progress
+    } else if (hl.light_mode && !dismissed('lightMode', 'light')) {
+      ban.hidden = false; ban.className = 'banner info';
+      banHtml(ban, `${esc(t('light_hint', { g: hl.light_mode.linux_gb ?? '—' }))} <button class="btn small ghost" id="skipLight">${esc(t('wn_ok'))}</button>`);
+      $('#skipLight').onclick = () => { setDismissed('lightMode', 'light'); ban.hidden = true; };
     } else if (hl.threads_over_cache && !overCacheDismissed(hl.threads_over_cache)) {
       const oc = hl.threads_over_cache;
       ban.hidden = false; ban.className = 'banner info';
-      ban.innerHTML = `${esc(t('thr_cache', { n: oc.threads, f: oc.fit, l3: oc.l3_mib }))} <button class="btn small" id="fixThreads" ${jobBusy ? 'disabled' : ''}>${esc(t('thr_fix', { r: oc.fit }))}</button> <button class="btn small ghost" id="skipThreads">${esc(t('thr_keep'))}</button>`;
+      banHtml(ban, `${esc(t('thr_cache', { n: oc.threads, f: oc.fit, l3: oc.l3_mib }))} <button class="btn small" id="fixThreads" ${jobBusy ? 'disabled' : ''}>${esc(t('thr_fix', { r: oc.fit }))}</button> <button class="btn small ghost" id="skipThreads">${esc(t('thr_keep'))}</button>`);
       $('#fixThreads').onclick = () => control('threads', String(oc.fit), t('thr_fix', { r: oc.fit }), t('thr_fix_body'));
-      $('#skipThreads').onclick = () => { try { localStorage.setItem('siwdash.keepThreads', oc.threads + '/' + oc.fit); } catch (e) { /* ignore */ } ban.hidden = true; };
-    } else { ban.hidden = true; ban.dataset.k = ''; }
+      $('#skipThreads').onclick = () => { try { localStorage.setItem('siwdash.keepThreads', oc.threads + '/' + oc.fit); } catch (e) { /* ignore */ } setDismissed('recThr', (s.recommend && s.recommend.threads || {}).value); ban.hidden = true; };
+    } else if (tempBanner(s.temp_component, ban, false)) {
+      // shown by tempBanner(): its outcome or the offer, after every other hint (1.1.7 review)
+    } else { ban.hidden = true; ban.dataset.k = ''; ban.dataset.html = ''; }
 
     // gauge
     const cur = hr.current ?? hr.m1;
@@ -409,6 +429,96 @@ function renderMined(blocks, eco) {
       $('#modalYes').onclick = () => done(true); $('#modalNo').onclick = () => done(false);
     });
   }
+  // ---------- CPU temperature component (1.1.7) ----------
+  function tempMsg(tc) {
+    const j = (tc && tc.job) || {}, st = (tc && tc.setup) || {};
+    if (j.state === 'running') return t(j.action === 'remove' ? 'temp_removing' : 'temp_running');
+    if (j.state === 'declined') return t('temp_declined');
+    if (j.state === 'failed' && j.code === 'reboot_needed') return t('temp_reboot');
+    if (j.state === 'failed') return (j.code === 'blocked' || /BLOCKED/.test(j.error || '')) ? t('temp_blocked') : t('temp_failed', { e: (j.error || '').slice(0, 120) });
+    return '';
+  }
+  // write the banner only when its content changed: rebuilding it on every snapshot (3 s) could swallow a click
+  function banHtml(ban, html) { if (ban.dataset.html !== html) { ban.innerHTML = html; ban.dataset.html = html; } }
+  function tempBanner(tc, ban, runningOnly) {
+    if (!tc || !tc.available) return false;
+    const j = tc.job || {};
+    if (j.state === 'running') {
+      ban.hidden = false; ban.className = 'banner info'; banHtml(ban, esc(tempMsg(tc)));
+      return true;
+    }
+    if (runningOnly) return false;
+    if ((j.state === 'failed' || j.state === 'declined') && !dismissed('tempOutcome', String(j.started))) {
+      ban.hidden = false; ban.className = 'banner info';
+      banHtml(ban, esc(tempMsg(tc)) + ` <button class="btn small ghost" id="skipTempD">${esc(t('wn_ok'))}</button>`);
+      $('#skipTempD').onclick = () => { setDismissed('tempOutcome', String(j.started)); ban.hidden = true; };
+      return true;
+    }
+    if (!tc.installed && !j.state && !dismissed('tempOffer', '1')) {
+      ban.hidden = false; ban.className = 'banner info';
+      banHtml(ban, `${esc(t('temp_offer'))} <button class="btn small" id="tempOnB">${esc(t('temp_on'))}</button> <button class="btn small ghost" id="skipTemp">${esc(t('temp_later'))}</button>`);
+      $('#tempOnB').onclick = () => tempAction('install');
+      $('#skipTemp').onclick = () => { setDismissed('tempOffer', '1'); ban.hidden = true; };
+      return true;
+    }
+    return false;
+  }
+  async function tempAction(action) {
+    if (!await confirmBox(t(action === 'install' ? 'temp_on' : 'temp_off'), t(action === 'install' ? 'temp_on_b' : 'temp_off_b'))) return;
+    try { await api('/api/temp', { action }); toast(t(action === 'install' ? 'temp_running' : 'temp_removing')); } catch (e) { toast('✗ ' + e.message, 'error'); }
+  }
+  // ---------- suggestions next to settings (1.1.7, owner): shown only when the user's value differs from what this PC
+  // should use; "Keep mine" hides it until the suggestion itself changes (other hardware, temperature component) ----------
+  function recBox(el, key, sugg, cur, html, onApply, onKeep) {
+    const show = sugg != null && cur != null && String(sugg) !== String(cur) && !dismissed(key, sugg);
+    el.hidden = !show;
+    if (!show) { el.dataset.html = ''; return; }
+    const full = html + ` <button class="btn small" data-r="apply">${esc(t('rec_apply'))}</button> <button class="btn small ghost" data-r="keep">${esc(t('rec_keep'))}</button>`;
+    if (el.dataset.html !== full) { el.innerHTML = full; el.dataset.html = full; }
+    el.querySelector('[data-r=apply]').onclick = onApply;
+    el.querySelector('[data-r=keep]').onclick = () => { setDismissed(key, sugg); if (onKeep) onKeep(); el.hidden = true; };
+  }
+  function renderRec(s) {
+    const r = s.recommend || {}, st = s.status || {}, jobBusy = s.job && s.job.state === 'running';
+    const th = r.threads;
+    recBox($('#thrRec'), 'recThr', th && th.value, st.threads,
+      th ? esc(t('rec_threads', { v: th.value, why: th.why === 'cache' ? t('rec_threads_cache', { l3: th.l3_mib }) : t('rec_threads_official') })) : '',
+      () => { if (!jobBusy) control('threads', String(th.value), t('thr_fix', { r: th.value }), t('thr_fix_body')); },
+      // the cache banner says the same thing: keeping mine hides both
+      () => { try { localStorage.setItem('siwdash.keepThreads', st.threads + '/' + (th.fit ?? th.value)); } catch (e) { /* ignore */ } });
+    const rx = r.randomx;
+    recBox($('#rxRec'), 'recRx', rx && rx.value, st.randomx_mode, rx ? esc(t('rec_rx', { v: String(rx.value).toUpperCase() })) : '',
+      () => { if (!jobBusy) control('randomx', rx.value, t('confirm_rx', { v: rx.value }), t('confirm_cfg_b')); });
+    const tp = r.max_temp_c, cur = S.cfg && S.cfg.throttle ? S.cfg.throttle.max_temp_c : null;
+    recBox($('#tempRec'), 'recTemp', tp && tp.value, cur, tp ? esc(t('rec_temp', { v: tp.value, why: t('rec_temp_' + tp.why) })) : '',
+      () => saveThrottle({ max_temp_c: tp.value }));
+  }
+
+  function renderTemp(s) {
+    const tc = s.temp_component, m = ((s.throttle || {}).metrics) || {};
+    const chip = $('#tempChip');
+    // 1.1.7: show the 30 s average (the package sensor jumps several degrees between readings)
+    const tAvg = (s.throttle || {}).cpu_temp_avg ?? m.cpu_temp;
+    chip.hidden = tAvg == null;
+    if (tAvg != null) { chip.textContent = '🌡 ' + tAvg.toFixed(0) + '°C'; chip.title = t('temp_avg_hint'); }
+    const box = $('#tempBox');
+    box.hidden = !(tc && tc.available);
+    if (box.hidden) return;
+    const msg = tempMsg(tc);
+    // a working component needs no extra line (the reading is already in the tile and the top chip): only the
+    // remove button, and the line again for anything to tell (installing, failed, no reading, not installed)
+    const quiet = !msg && tc.installed && tc.temp != null;
+    $('#tempText').hidden = quiet;
+    $('#tempText').textContent = msg || (tc.installed
+      ? (tc.temp != null ? t('temp_ok', { c: (tAvg ?? tc.temp).toFixed(0), s: tc.sensor || '' }) : tc.age_s == null ? t('temp_partial') : t('temp_nosensor'))
+      : t('temp_offer'));
+    const busy = (tc.job || {}).state === 'running';
+    $('#tempOn').hidden = tc.installed || busy; $('#tempOn').textContent = t('temp_on');
+    $('#tempOff').hidden = !tc.installed || busy; $('#tempOff').textContent = t('temp_off');
+  }
+  $('#tempOn').onclick = () => tempAction('install');
+  $('#tempOff').onclick = () => tempAction('remove');
+
   async function control(action, value, title, body) {
     if (!await confirmBox(title, body)) return;
     try { const r = await api('/api/control', { action, value }); renderJob(r.job); S.thrDirty = false; } catch (e) { toast('✗ ' + e.message, 'error'); }
@@ -433,7 +543,10 @@ function renderMined(blocks, eco) {
     const d = e.data || {};
     if (e.kind === 'alert') return (d.title || d.rule) + (d.body ? ' — ' + d.body : '');
     if (e.kind === 'throttle') return '⚖ ' + thEvText(d);
-    const k = 'ev_' + e.kind; const s = t(k, Object.fromEntries(Object.entries(d).map(([a, b]) => [a, b ?? '']))); return s === k ? e.kind + ' ' + JSON.stringify(d) : s;
+    const k = 'ev_' + e.kind;
+    const v = Object.fromEntries(Object.entries(d).map(([a, b]) => [a, b ?? '']));
+    v.source = d.source ? tf('src_' + d.source, d.source) : '';       // 1.1.7: who made a change (older events: none)
+    const s = t(k, v).replace(/（）| \(\)/g, ''); return s === k ? e.kind + ' ' + JSON.stringify(d) : s;
   }
   function renderTimeline() {
     const f = S.tl;
@@ -550,7 +663,7 @@ function renderMined(blocks, eco) {
   });
   $('#thLegend').innerHTML = '<span><i style="background:#22e5ff"></i><b data-i18n="th_cpu_series"></b></span><span><i style="background:#ff9b3d"></i><b data-i18n="th_others_series"></b></span><span><i style="background:#3dff9e"></i><b data-i18n="th_level_series"></b></span>';
   const RS_BAD = new Set(['cpu_hot', 'gpu_hot', 'ram_low']);
-  const RS_GOOD = new Set(['full_power', 'cap', 'idle_boost', 'user_active_share', 'verify_boost']);
+  const RS_GOOD = new Set(['full_power', 'cap', 'idle_boost', 'user_active_share', 'verify_boost', 'light_use', 'user_busy']);
   const CFG_LBL = { custom_cap: 'f_custom_cap', smart_active_cap: 'f_smart_active', smart_idle_cap: 'f_smart_idle', smart_idle_s: 'f_smart_idle_s',
     verify_boost: 'f_verify_boost', huge_pages: 'f_huge', enabled: 'enabled', profile: 'sched_profile', schedule: 'schedule' };
   function cfgVal(k, v) {
@@ -584,7 +697,7 @@ function renderMined(blocks, eco) {
     FX.cores($('#thCores'), cores, t('core_grid'));
     const known = cores.filter(v => v != null); $('#ccAvg').textContent = known.length ? Math.round(known.reduce((a, b) => a + b, 0) / known.length) + '%' : '';
     const ck = th.check || {};
-    $('#thReasons').innerHTML = (ck.state === 'over_limit' ? `<span class="chip bad">${esc(t('chk_over', { a: ck.allowed_cpus, u: ck.used_cpus }))}</span>` : ck.state === 'ok' ? `<span class="chip good">${esc(t('chk_ok'))}</span>` : ck.state === 'under' ? `<span class="chip warn">${esc(t('chk_under', { a: ck.allowed_cpus, u: ck.used_cpus }))}</span>` : '') +
+    $('#thReasons').innerHTML = (ck.state === 'over_limit' ? `<span class="chip bad">${esc(t('chk_over', { a: ck.allowed_cpus, u: ck.used_cpus }))}</span>` : ck.state === 'ok' ? `<span class="chip good">${esc(t('chk_ok'))}</span>` : ck.state === 'under' ? `<span class="chip warn">${esc(t('chk_under', { a: ck.allowed_cpus, u: ck.used_cpus }))}</span>` : ck.state === 'no_limit' ? `<span class="chip bad">${esc(t('chk_nolimit'))}</span>` : '') +
       (th.resume_in_s != null ? `<span class="chip warn">${esc(t('th_resume_in', { n: th.resume_in_s }))}</span>` : '') +
       (th.reasons || []).map(r => `<span class="chip ${RS_BAD.has(r) ? 'bad' : RS_GOOD.has(r) ? 'good' : 'warn'}">${esc(tf('rs_' + r, r))}</span>`).join('');
     $$('#thProfile button').forEach(b => b.classList.toggle('on', b.dataset.p === th.configured_profile));
@@ -600,7 +713,7 @@ function renderMined(blocks, eco) {
       ['m_measured', (th.check && th.check.measured_pct != null) ? th.check.measured_pct + '%' : NA(), th.check ? th.check.measured_pct : null, !!(th.check && th.check.state === 'over_limit')],
       ['m_gpu', pct(m.gpu), m.gpu, (th.reasons || []).includes('gpu_busy')],
       m.cpu_temp != null
-        ? ['m_ctemp', m.cpu_temp.toFixed(0) + ' °C' + (m.cpu_temp_src ? ' · ' + tf('tsrc_' + m.cpu_temp_src, m.cpu_temp_src) : ''), m.cpu_temp / 1.1, (th.reasons || []).includes('cpu_hot')]
+        ? ['m_ctemp', (th.cpu_temp_avg ?? m.cpu_temp).toFixed(0) + ' °C ' + t('temp_avg_short') + (m.cpu_temp_src ? ' · ' + tf('tsrc_' + m.cpu_temp_src, m.cpu_temp_src) : ''), (th.cpu_temp_avg ?? m.cpu_temp) / 1.1, (th.reasons || []).includes('cpu_hot')]
         : m.perf_limit != null
           ? ['m_cthrottle', m.perf_limit < 90 ? t('cthr_yes', { p: Math.round(m.perf_limit) }) : t('cthr_no'), 100 - m.perf_limit, m.perf_limit < 90]
           : ['m_ctemp', NA(), null, false],
@@ -678,6 +791,15 @@ function renderMined(blocks, eco) {
     const v = S.wnView; S.wnView = null;
     if (v && !v.history) { try { await api('/api/whatsnew/seen', {}); } catch (e) { /* shown again next time */ } }
   }
+  // advanced settings: open by default (new installs see them); a user who closes them keeps them closed
+  (function advPanel() {
+    const d = $('#thAdv'); if (!d) return;
+    let saved = null; try { saved = localStorage.getItem('siwdash.advOpen'); } catch (e) { /* ignore */ }
+    if (saved === '0') d.open = false;
+    const hint = () => { $('#advHint').textContent = t(d.open ? 'adv_hint_close' : 'adv_hint_open'); };
+    hint(); S.advHint = hint;
+    d.addEventListener('toggle', () => { try { localStorage.setItem('siwdash.advOpen', d.open ? '1' : '0'); } catch (e) { /* ignore */ } hint(); });
+  })();
   function goTo(where) {
     if (where === 'throttle') { showPage('throttle'); return; }
     if (where === 'huge_pages') {
@@ -691,6 +813,7 @@ function renderMined(blocks, eco) {
   $('#wnLang').onclick = () => $('#langBtn').click();
   $('#whatsnew').addEventListener('click', e => { if (e.target.id === 'whatsnew') closeWn(); });
   $('#wnHistory').onclick = e => { e.preventDefault(); openWn(S.wnHistory, true); };
+  $('#wnTop').onclick = () => openWn(S.wnHistory, true);   // always visible: past update notes stay one click away
 
   // Update log (Logs page): versions running here and every update attempt with its result
   async function loadUpdates() {

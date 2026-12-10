@@ -28,7 +28,9 @@ import urllib.request
 from . import __version__, ed25519, hotguard
 
 REPO = "nancyc0813-maker/siworld-miner-dashboard"
-MANIFEST_URL = "https://raw.githubusercontent.com/%s/hotfix/hotfix-manifest.json" % REPO
+# one manifest per installed version (1.1.7+), so PCs still on an older version keep getting their own fixes from
+# hotfix-manifest.json (the name 1.1.6 reads) while newer versions read hotfix-manifest-<version>.json
+MANIFEST_URL = "https://raw.githubusercontent.com/%s/hotfix/hotfix-manifest-%s.json" % (REPO, __version__)
 FILE_URL = "https://raw.githubusercontent.com/" + REPO + "/%(commit)s/%(path)s"
 PUBKEY_B64 = "TZAsqOx2DuK1JGV6RNnF3aome/rW9sYmhYEDfBryPX4="
 MAX_FILES = 40
@@ -37,6 +39,8 @@ MAX_MANIFEST_BYTES = 64 * 1024
 FIRST_CHECK_S = 120
 INTERVAL_S = 600
 STAGE = ".hotfix-stage"
+# one apply at a time (the GitHub check and the desktop-folder watch run in two threads)
+APPLY_LOCK = __import__("threading").Lock()
 PATH_RX = re.compile(r"^siwdash/[A-Za-z0-9_][A-Za-z0-9_./-]*$")
 EXTS = (".py", ".js", ".css", ".html", ".json", ".md", ".txt", ".svg")
 # a package or compiled module with a protected name would shadow the protected file itself
@@ -59,11 +63,52 @@ def _path_ok(rel):
     return top not in PROTECTED_NAMES
 
 
-def check_and_apply(app, fetch=_fetch, pubkey_b64=PUBKEY_B64, version=__version__, install_id=None):
-    """One check. Returns {"applied": patch, ...}, {"skip": reason, ...} or {"error": text}."""
+# 1.1.7 (owner, 2026-12-10: "update my own PC first, test it there, then publish" - the RobinCat way): a signed patch
+# dropped into a folder on the Windows desktop is applied within seconds, without GitHub and without waiting for
+# the 10-minute check. Same rules as a hot update: the owner's signature, base version, file list and SHA-256.
+# It runs even with auto_hotfix off (that switch is about the public GitHub channel); only the owner can sign.
+LOCAL_DIR_GLOBS = ("/mnt/*/Users/*/Desktop/挖礦/面板更新", "/mnt/*/Users/*/OneDrive/Desktop/挖礦/面板更新")
+LOCAL_POLL_S = 10
+
+
+FINAL_SKIPS = ("signature", "base ", "not newer", "failed before", "test patch for other PCs", "manifest format",
+               "path not allowed", "sha256 format", "too many files", "commit format", "bad signature file", "manifest too large")
+
+
+def _final(r):
+    """A local check whose answer cannot change until the folder's content changes."""
+    sk = str((r or {}).get("skip") or "")
+    return bool(sk) and any(x in sk for x in FINAL_SKIPS)
+
+
+def local_dirs():
+    import glob
+    out = []
+    for g in LOCAL_DIR_GLOBS:
+        out += [d for d in sorted(glob.glob(g)) if os.path.isfile(os.path.join(d, "hotfix-manifest.json"))]
+    return out
+
+
+def _local_fetch(folder):
+    def fetch(url, limit):
+        path = os.path.realpath(url)
+        root = os.path.realpath(folder)
+        if not path.startswith(root + os.sep):
+            raise OSError("outside the update folder")
+        with open(path, "rb") as f:
+            return f.read(limit + 1)
+    return fetch
+
+
+def check_and_apply(app, fetch=_fetch, pubkey_b64=PUBKEY_B64, version=__version__, install_id=None, local=None):
+    """One check. Returns {"applied": patch, ...}, {"skip": reason, ...} or {"error": text}.
+    local: a folder holding hotfix-manifest.json(.sig) and the files at their siwdash/... paths."""
     # test-only overrides (a local copy of the repository); the owner's signature is still required
     murl = os.environ.get("SIWDASH_HOTFIX_MANIFEST") or MANIFEST_URL
     furl = os.environ.get("SIWDASH_HOTFIX_FILES") or FILE_URL
+    if local:
+        murl, fetch = os.path.join(local, "hotfix-manifest.json"), _local_fetch(local)
+        furl = os.path.join(local.replace("%", "%%"), "%(path)s")
     try:
         raw = fetch(murl, MAX_MANIFEST_BYTES)
         sig_txt = fetch(murl + ".sig", 1024)
@@ -182,13 +227,14 @@ class HotUpdater:
                 return False
         return not self.busy()
 
-    def check_once(self):
+    def check_once(self, local=None):
         """One round; returns the result. Restarts the dashboard (not the miner) after a patch is applied."""
         if self.busy():
             r = {"skip": "a miner job is running; checking later"}
         else:
             try:
-                r = check_and_apply(self.app, install_id=self.install_id())
+                with APPLY_LOCK:
+                    r = check_and_apply(self.app, install_id=self.install_id(), local=local)
             except Exception as e:  # noqa: BLE001 - never stop the update thread
                 r = {"error": "%s: %s" % (type(e).__name__, e)}
         self.state.update(checked=int(time.time()), result=r)
@@ -203,7 +249,30 @@ class HotUpdater:
                 restart_self()
         return r
 
+    def local_loop(self):
+        """Watch the desktop update folder; a new or changed signed manifest there is applied at once."""
+        seen = {}
+        while not self.stop_evt.wait(LOCAL_POLL_S):
+            for d in local_dirs():
+                m = os.path.join(d, "hotfix-manifest.json")
+                try:
+                    key = (os.path.getmtime(m), os.path.getsize(m))
+                except OSError:
+                    continue
+                if seen.get(d) == key:
+                    continue
+                r = self.check_once(local=d)
+                if r.get("applied"):
+                    return               # restarted (or about to): the new dashboard watches again
+                if _final(r):
+                    seen[d] = key        # nothing will change until the folder does
+                # anything else (half-copied folder, a miner job running, a patch still pending, a read error)
+                # is tried again on the next round
+
     def loop(self):
+        if not self.demo:
+            import threading
+            threading.Thread(target=self.local_loop, daemon=True).start()
         if self.demo or not self.cfg.get("auto_hotfix", True):
             return
         first = int(os.environ.get("SIWDASH_HOTFIX_FIRST_S") or FIRST_CHECK_S + random.randint(0, 60))  # env: tests only

@@ -32,6 +32,24 @@ DROPIN_LOW = "CPUWeight=1\n"
 DROPIN_THP = "Environment=GLIBC_TUNABLES=glibc.malloc.hugetlb=1\n"
 # Phases where the miner is not hashing but verifying/preparing: give it room so it gets back to hashing sooner.
 VERIFY_PHASES = ("awaiting_validated_parent_state", "preparing", "refilling")
+# 1.1.6 hot fix (owner: the fan surged up and down since 1.1.4 made the caps real): the idle boost climbs
+# RAMP_STEP points every RAMP_S seconds instead of jumping, so a short pause at the PC no longer spins the fan up;
+# coming back to the PC still lowers the limit at once.
+RAMP_STEP = 2
+RAMP_S = 10
+# Coming back to the PC also steps down when the gap is small (the owner's 95 -> 85): the user still has the CPUs
+# the miner does not use, and the fan no longer drops and surges with every short visit. A big gap (e.g. idle 90 ->
+# active 40), busy programs, overheating or a slowdown still lower the limit at once.
+# 1.1.7 (owner: decide by what the PC's other programs really use, not by mouse/keyboard activity): while the
+# user is at the PC, other programs under BUSY_OFF % of the machine count as light use (the miner keeps the idle
+# cap); at BUSY_ON % or more they count as busy (the miner drops to the active cap at once). Hysteresis in between.
+BUSY_ON = 25.0
+BUSY_OFF = 15.0
+RAMP_BIG = 20                # also for going up: after busy programs (floor -> 95) the limit returns at once
+# The quota is enforced over a short period (systemd default 100 ms): the whole miner, its block verification
+# and networking included, is never frozen for long stretches (kernel sched-bwc: a small period gives a
+# consistent latency response). Older systemd without CPUQuotaPeriodSec keeps the plain quota.
+QUOTA_PERIOD = "20ms"
 
 
 def dropin_text(tc):
@@ -105,6 +123,29 @@ SUSTAIN = 3
 # CPU slowing itself down (Windows "% Performance Limit", which drops when the CPU throttles for heat or power)
 # stands in for "too hot": the miner is lowered by SLOW_STEP points (never paused) until the CPU runs freely again.
 SLOW_ON_PCT, SLOW_OFF_PCT, SLOW_STEP = 90, 98, 20
+# 1.1.7 (temperature component): a real CPU temperature never slows the miner down (owner 2026-12-10: "the
+# temperature jumps around, cutting the speed is no solution"). Her i7-8700 "CPU Package" reads 84-91 C from one
+# reading to the next while mining. The temperature shown and used is smoothed (about 30 s), and only the safety
+# net stays: the miner pauses when the SMOOTHED temperature has been at or over the user's limit for HOT_SUSTAIN
+# readings in a row (after TEMP_WARMUP readings and the usual SUSTAIN check: about a minute and a half at one
+# reading every 3 s), never right after a start or on single spikes, and resumes once the smoothed temperature is
+# HOT_OFF degrees under the limit (then the user's "resume after" wait).
+TEMP_ALPHA, TEMP_WARMUP, HOT_SUSTAIN, HOT_OFF, TEMP_GAP = 0.1, 10, 20, 5, 10
+
+
+def _temp_ema(temp, state):
+    """Smoothed CPU temperature (about 30 s at one reading every 3 s). A missing reading keeps the average and an
+    overheat pause in place; only TEMP_GAP missing readings in a row drop them (the sensor is gone)."""
+    if temp is None:
+        state["temp_miss"] = state.get("temp_miss", 0) + 1
+        if state["temp_miss"] >= TEMP_GAP:
+            state["temp_ema"], state["temp_n"], state["hot_n"], state["hot_on"] = None, 0, 0, False
+        return state.get("temp_ema")
+    state["temp_miss"] = 0
+    ema = state.get("temp_ema")
+    ema = float(temp) if ema is None else ema + TEMP_ALPHA * (float(temp) - ema)
+    state["temp_ema"], state["temp_n"] = ema, state.get("temp_n", 0) + 1
+    return ema
 
 
 def _smart(tc, m, state, now):
@@ -127,6 +168,12 @@ def _smart(tc, m, state, now):
         mode, reason = "active", "gpu_in_use"            # gamepad games / video do not move the mouse
     elif idle >= need:
         mode, reason = "idle", "idle_boost"
+    elif tc.get("smart_by_cpu", True) and state.get("others_ema") is not None:
+        busy = state.get("user_busy", False)
+        o = state["others_ema"]
+        busy = o >= BUSY_ON or (busy and o > BUSY_OFF)
+        state["user_busy"] = busy
+        mode, reason = ("active", "user_busy") if busy else ("idle", "light_use")
     else:
         mode, reason = "active", "user_active_share"
     if mode != prev:
@@ -181,7 +228,22 @@ def decide(tc, m, state, now):
             cap = PROFILES.get(profile, 55)
     raw = []
     temp = m.get("cpu_temp")
-    if temp is not None and tc.get("max_temp_c") and temp >= tc["max_temp_c"]:
+    # the pause uses the smoothed temperature too: a package sensor jumps several degrees from one reading to the next.
+    # Throttle.tick() keeps the average up to date on every tick (also while it does not decide); called alone,
+    # decide() updates it itself.
+    temp_s = state.get("temp_ema") if state.get("_ema_by_tick") else _temp_ema(temp, state)
+    lim = tc.get("max_temp_c")
+    if temp_s is None or not lim:
+        state["hot_n"], state["hot_on"] = 0, False
+    elif temp is None:
+        pass                                               # a missing reading changes nothing (see _temp_ema)
+    elif state.get("hot_on"):
+        state["hot_on"] = temp_s >= lim - HOT_OFF          # resume only once it is clearly cooler
+    else:
+        hot = state.get("temp_n", 0) >= TEMP_WARMUP and temp_s >= lim
+        state["hot_n"] = state.get("hot_n", 0) + 1 if hot else 0
+        state["hot_on"] = state["hot_n"] >= HOT_SUSTAIN
+    if state.get("hot_on"):
         raw.append("cpu_hot")
     gtemp = m.get("gpu_temp")
     if gtemp is not None and tc.get("max_gpu_temp_c") and gtemp >= tc["max_gpu_temp_c"]:
@@ -285,13 +347,78 @@ class Throttle:
         if self.dry:
             return True, val + " (demo)"
         if self.mechanism == "cgroup":
-            rc, out = _run(["systemctl", "--user", "set-property", "--runtime", self.unit, val])
+            base = ["systemctl", "--user", "set-property", "--runtime", self.unit, val]
+            period = "CPUQuotaPeriodSec=" + ("" if level is None else QUOTA_PERIOD)
+            tried = False
+            if not self.__dict__.get("_no_period"):
+                rc, out = _run(base + [period])
+                if rc == 0:
+                    return True, val + (" /" + QUOTA_PERIOD if level is not None else "")
+                tried = True
+            first_out = out if tried else ""
+            rc, out = _run(base)
             if rc == 0:
+                if tried and ("CPUQuotaPeriod" in first_out or "nknown" in first_out or "not supported" in first_out):
+                    self._no_period = True      # only the period was refused: this systemd does not know it
                 return True, val
             self.last_error = out[:200]
             self.mechanism = "signal"
         self._duty(level)
         return True, "duty-cycle %s" % ("off" if level is None else "%d%%" % level)
+
+    def _level_from_cgroup(self, m):
+        """The level matching the CPU limit now on the miner (cpu.max "quota period"), or None (no limit/unreadable)."""
+        raw = self._real_cpu_max_full()
+        if not raw or raw[0] == "max":
+            return None
+        try:
+            cpus = int(raw[0]) / float(raw[1])
+        except (ValueError, ZeroDivisionError, IndexError):
+            return None
+        ncpu = max(1, int(m.get("linux_ncpu") or os.cpu_count() or 1))
+        lv = int(round(cpus / miner_cpus(self.threads, ncpu) * 100))
+        return lv if 1 <= lv <= 100 else None
+
+    def _real_cpu_max_full(self):
+        if self.dry or self.mechanism != "cgroup":
+            return None
+        fn = self.__dict__.get("cpu_max_full_fn")
+        if fn:
+            return fn()
+        if self._real_cpu_max() is None:            # also finds the cgroup path
+            return None
+        cg = self.__dict__.get("_cg")
+        if not cg:
+            return None
+        try:
+            with open("/sys/fs/cgroup" + cg + "/cpu.max") as f:
+                return f.read().split()
+        except OSError:
+            return None
+
+    def _real_cpu_max(self):
+        """The limit systemd really put on the miner's cgroup: "max" (none) or a number; None if it cannot be read."""
+        if self.dry or self.mechanism != "cgroup":
+            return None
+        fn = self.__dict__.get("cpu_max_fn")
+        if fn:
+            return fn()
+        cg = self.__dict__.get("_cg")
+        if not cg:
+            unit = self.cfg.get("service")
+            if not unit:
+                return None
+            rc, out = _run(["systemctl", "--user", "show", "-p", "ControlGroup", "--value", unit])
+            cg = out.strip() if rc == 0 else ""
+            if not cg.startswith("/"):
+                return None
+            self._cg = cg
+        try:
+            with open("/sys/fs/cgroup" + cg + "/cpu.max") as f:
+                return f.read().split()[0]
+        except (OSError, IndexError):
+            self._cg = None
+            return None
 
     def _duty(self, level):
         if level is None:
@@ -390,6 +517,12 @@ class Throttle:
         self.threads = threads
         if threads:
             m["threads"] = threads
+        # the CPU temperature average follows every reading, whatever the throttle does (it is also what the
+        # panel shows); a miner that is not running (and not paused by the throttle) starts its warm-up again
+        self.state["_ema_by_tick"] = True
+        _temp_ema(m.get("cpu_temp"), self.state)
+        if not miner_running and not self.paused and not self.stopped_by_throttle:
+            self.state["temp_n"], self.state["hot_n"], self.state["hot_on"] = 0, 0, False
         o = m.get("others_cpu")
         if o is not None:
             ema = self.state["others_ema"]
@@ -429,7 +562,9 @@ class Throttle:
             running_ok = svc_active and miner_running
             if self.stopped_by_throttle and svc_active:
                 self.stopped_by_throttle = False
-        if running_ok and m.get("syncing") and not self.stopped_by_throttle:
+        # (audit 2026-12-10 21:40: a paused miner reported "syncing" for a moment and the overheat pause was lifted
+        # without a trace) a pause holds through syncing; it ends only by its own resume rule
+        if running_ok and m.get("syncing") and not self.stopped_by_throttle and not self.paused:
             # starting / first sync: never limit it (official defaults); the limit applies once it mines
             self.status, self.reasons = "standby", ["miner_syncing"]
             if self.level is not None or self.paused or not self.__dict__.get("_lifted"):
@@ -458,8 +593,20 @@ class Throttle:
             # a quick restart (missed by this loop) removed the limit at start: put it back without logging
             self._set_quota(self.level if not self.paused else tc.get("pause_level", 1))
             self._asserted = now
+        if self.level is None and not self.paused and not self.__dict__.get("_adopted") and self.threads:
+            # (audit: every dashboard start dropped the limit by 10 at once) a limit left in place by the previous
+            # dashboard is still in the miner's cgroup: take it as the current level, so a change from there glides.
+            # Only once the miner's thread count is known (the conversion needs it).
+            self._adopted = True
+            lv = self._level_from_cgroup(m)
+            if lv is not None:
+                # continue gliding from here to the target (2026-12-10 23:32 on the owner's PC: adopted 84 with a
+                # target of 90 stayed at 84, because a 6-point gap is inside the hysteresis when not gliding)
+                self.level, self.last_change, self._glide = lv, now - 3600, True
+                self.log("level", {"from": None, "to": lv, "reason": "adopted_from_cgroup", "how": "kept the limit in place"})
         target, pause, reasons, profile = decide(tc, m, self.state, now)
         self.profile, self.reasons = profile, reasons
+        self._target = None if pause else target     # what the user's settings ask for right now (None = no limit)
         hyst = tc.get("hysteresis", 8)
         since = now - self.last_change
         if pause:
@@ -481,7 +628,34 @@ class Throttle:
                 up_wait = min(15, tc.get("up_interval_s", 90)) if mode == "idle" and since_sw < 120 else tc.get("up_interval_s", 90)
                 if "verify_boost" in reasons:
                     up_wait = 0   # verification runs for seconds, not minutes
-                if tgt < cur - hyst and since >= down_wait:
+                # glide: a smart switch with a small gap (the owner's 85 <-> 95) moves RAMP_STEP points every RAMP_S
+                # seconds, in both directions. Once started it continues until the level equals the current target,
+                # even if the target changes on the way (a short visit to the PC no longer leaves it stuck between).
+                gliding = self.__dict__.get("_glide", False)
+                # every smart switch glides, including "cannot see the user" (sampler restarting) and a busy GPU:
+                # seen on the owner's PC 2026-12-10 22:24, a 10-point jump when the desktop app restarted
+                smart_sw = bool({"idle_boost", "user_active_share", "light_use", "idle_unknown", "gpu_in_use"} & set(reasons))
+                glide_ok = (target is not None and self.level is not None and smart_sw and abs(tgt - cur) <= RAMP_BIG
+                            and not {"verify_boost", "cpu_slowdown", "others_busy"} & set(reasons))
+                if not glide_ok:
+                    self._glide = gliding = False
+                if self.level is None and target is not None:
+                    # no limit in place (first tick, or lifted for a miner restart) but the user set one: apply it
+                    # whatever the hysteresis says, or a 95 % cap would never come back (owner's PC, 1.1.6)
+                    self._glide = False
+                    self._apply(target, reasons)
+                elif glide_ok and tgt != cur and (
+                        (gliding and since >= RAMP_S)
+                        or (not gliding and tgt < cur - hyst and since >= down_wait)
+                        or (not gliding and tgt > cur + hyst and since >= up_wait)):
+                    nxt = min(tgt, cur + RAMP_STEP) if tgt > cur else max(tgt, cur - RAMP_STEP)
+                    self._glide = nxt != tgt
+                    self._apply(nxt, reasons + (["ramp"] if self._glide else []))
+                elif gliding and tgt == cur:
+                    self._glide = False
+                elif glide_ok and gliding:
+                    pass                                    # next step after RAMP_S
+                elif tgt < cur - hyst and since >= down_wait:
                     self._apply(target, reasons)
                 elif tgt > cur + hyst and since >= up_wait:
                     self._apply(target, reasons)
@@ -580,6 +754,39 @@ class Throttle:
             c["allowed_cpus"] = None
         else:
             c["allowed_cpus"] = round(quota_percent(self.level, self.threads, ncpu) / 100.0, 2)
+        # the panel shows a limit from the user's settings but none is in place (found on the owner's PC 2026-12-10:
+        # "95 %" on screen, no quota after a miner restart): a data mismatch, reported like a limit that does not hold
+        # (not during the self-test: its full-speed step has no limit on purpose). 1.1.7 review: also read the
+        # limit systemd really applied, so "the tool thinks a limit is set but the cgroup has none" is caught too.
+        base_ok = (not self.paused and not self.override and self.tc().get("enabled") and m.get("phase") == "mining"
+                   and self.mechanism == "cgroup" and not self.dry and now - self.last_change >= self.CHECK_SETTLE_S)
+        real = self._real_cpu_max() if base_ok else None
+        c["cpu_max"] = real
+        no_limit = base_ok and ((self.level is None and self.__dict__.get("_target") is not None)
+                                or (self.level is not None and real == "max"))
+        if no_limit:
+            c["nolimit"] = c.get("nolimit", 0) + 1
+            if c["nolimit"] == self.CHECK_TICKS:
+                # put the missing limit back (once per episode), then report it
+                want = self.level if self.level is not None else self._target
+                ok, _how = self._set_quota(want)
+                if ok and self.level is None:
+                    self.level, self.last_change = want, now
+            if c["nolimit"] >= self.CHECK_TICKS and c.get("state") != "no_limit":
+                c["state"] = "no_limit"
+                if now - (c.get("last_alert") or 0) >= self.CHECK_ALERT_EVERY_S:
+                    c["last_alert"] = now
+                    info = {"level": self.level, "should_be": self.level if self.level is not None else self._target,
+                            "cgroup": real, "threads": self.threads, "ncpu": ncpu,
+                            "allowed_cpus": None, "used_cpus": used, "mechanism": self.mechanism}
+                    self.log("mismatch", info)
+                    if self.on_mismatch:
+                        try:
+                            self.on_mismatch(dict(info, kind="limit_missing"))
+                        except Exception:  # noqa: BLE001
+                            pass
+            return
+        c["nolimit"] = 0
         steady = (m.get("phase") == "mining" and self.mechanism == "cgroup" and not self.dry
                   and now - self.last_change >= self.CHECK_SETTLE_S and c["allowed_cpus"] is not None)
         if not steady or used is None:
@@ -642,6 +849,7 @@ class Throttle:
                 "reasons": self.reasons, "mechanism": self.mechanism, "last_error": self.last_error,
                 "last_change": int(self.last_change * 1000) if self.last_change else None,
                 "others_ema": self.state.get("others_ema"), "metrics": self.last_metrics,
+                "cpu_temp_avg": None if self.state.get("temp_ema") is None else round(self.state["temp_ema"], 1),
                 "stopped_by_throttle": self.stopped_by_throttle, "cap": self._cap_view(tc),
                 "smart_need_idle_s": self.state.get("smart_need"),
                 "unit": "miner", "threads": self.threads, "check": dict(self.check), "selftest": self.selftest,

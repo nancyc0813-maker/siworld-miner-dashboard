@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import threading
+import subprocess
 import time
 import urllib.request
 
@@ -47,6 +48,28 @@ def syncing(st):
 
 
 _L3 = {}
+
+
+def recommend(st, l3_kib=None, temp_component=False):
+    """1.1.7 (owner): what this PC should use, from its own hardware. New installs get it set once
+    automatically (auto_tune); afterwards it is only shown as a suggestion next to each setting.
+      threads  - the official recommendation, but no more than the L3 cache holds (RandomX: about 2 MiB per thread)
+      randomx  - the official recommendation (fast when there is enough memory, else light)
+      max_temp_c - with a real temperature: 95 C (Intel desktop CPUs are rated to 100 C) or 90 C for AMD"""
+    hw = (st or {}).get("hardware") or {}
+    out = {}
+    rec = hw.get("recommended_threads")
+    fit = max(1, l3_kib // 2048) if l3_kib else None
+    if rec or fit:
+        n = min(x for x in (rec, fit) if x)
+        out["threads"] = {"value": int(n), "why": "cache" if fit and (not rec or fit < rec) else "official",
+                          "official": rec, "fit": fit, "l3_mib": round(l3_kib / 1024) if l3_kib else None}
+    if hw.get("recommended_mode") in ("fast", "light"):
+        out["randomx"] = {"value": hw["recommended_mode"], "why": hw.get("mode_reason") or "official"}
+    if temp_component:
+        amd = "AMD" in str(hw.get("cpu_model") or "").upper()
+        out["max_temp_c"] = {"value": 90 if amd else 95, "why": "amd" if amd else "intel"}
+    return out
 
 
 def l3_cache_kib():
@@ -109,6 +132,20 @@ def archive_block_events(src_dir, dst_dir, max_bytes=ARCHIVE_MAX_BYTES):
         except OSError:
             continue
     return copied
+
+
+def archive_state(src_dir, dst_dir):
+    """What the block-event backup holds now (shown on the Network page and in reports, so the copy promised to the
+    SIWORLD team can be checked on every PC): files in the node folder, files and MB kept, newest copy time."""
+    def files(d):
+        try:
+            return [os.path.join(d, n) for n in os.listdir(d) if n.startswith("native-block-events-") and n.endswith(".jsonl")]
+        except OSError:
+            return []
+    kept = files(dst_dir)
+    return {"src_files": len(files(src_dir)), "files": len(kept),
+            "mb": round(sum(os.path.getsize(p) for p in kept) / 1024 ** 2, 1),
+            "last": int(max((os.path.getmtime(p) for p in kept), default=0) * 1000) or None, "checked": int(time.time() * 1000)}
 
 
 class Collector:
@@ -186,8 +223,24 @@ class Collector:
             "service_name": self.cfg["service"],
             "miner_bin": self.cfg["miner_bin"],
             "demo": self.miner.demo,
+            # where the official fix would move chain.redb & co. from (relative to the miner folder; read-only check)
+            "chain_dirs": self._chain_dirs_rel(),
             "refreshed": int(time.time() * 1000),
         }
+
+    def _temp_status(self):
+        try:
+            from . import wintemp
+            return wintemp.status()
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _chain_dirs_rel(self):
+        try:
+            home = self.miner.home.rstrip("/")
+            return [os.path.relpath(d, home) for d in self.miner.chain_dirs()]
+        except Exception:  # noqa: BLE001 - demo miner or unreadable folder
+            return None
 
     @staticmethod
     def _running_version():
@@ -375,42 +428,121 @@ class Collector:
             "public_age_s": (int(time.time() - self.public["fetched"]) if self.public.get("fetched") else None),
             "uptime_ms": (int(time.time() * 1000) - started) if started else None,
             "job": self.miner.job, "intentional_stop": time.time() < self.intentional_until,
+            "user_stopped": str(self.store.kv_get("user_stopped") or "0") == "1",
             "last_watchdog_text": self.last_watchdog_text,
             "network_tip": tip, "sip_per_block": round(vb["available"] / economics.ATOMS, 4),
             "static": self.static,
             "throttle": self.throttle.view(),
             "setup": self.setup_view(st, svc),
             "health": self.health_view(st, local_h, tip),
+            "recommend": recommend(st, l3_cache_kib(), bool((self._temp_status() or {}).get("installed"))),
             "miner_update": self.updater.view() if getattr(self, "updater", None) else None,
             "hotfix": self.hotfix.view() if getattr(self, "hotfix", None) else None,
+            "block_archive": getattr(self, "archive", None),
+            "temp_component": self._temp_status(),
             "miner_tail": list(self.miner_tail),
             "report": self.reporter.view() if getattr(self, "reporter", None) else None,
         }
         return snap
 
     # ---------- problems the user should fix (shown as banners with a one-click fix) ----------
-    def auto_resync(self, health, now=None):
-        """Stuck at height 0 for a long time (the official 0.1.0-data limitation): run the official fix without the
-        user having to find a button. Never for a miner the user stopped (it is not running, so no stuck_h0), at
-        most once a day, never while another control action runs."""
+    def auto_resync(self, health, now=None, snap=None):
+        """Run the official fix for 0.1.0 chain data (SIWORLD e-mail 2026-12-10) without the user having to find a
+        button, in both cases the team named: stuck at height 0 for a long time, or exiting at start until systemd
+        gives up (svc failed, exit code). Never for a miner the user stopped, never before setup, once per PC
+        (a kept old-data-*/.stuck-* folder means it was done), at most once a day, never during another action."""
         mins = int(self.cfg.get("auto_resync_minutes", 90) or 0)
+        if not mins:
+            return False
         h0 = (health or {}).get("stuck_h0")
-        if not mins or not h0 or h0.get("minutes", 0) < mins:
+        s = snap or {}
+        svc = s.get("service") or {}
+        # 1.1.7 review: "the user stopped it" is kept until the user starts it again (not only 10 minutes), and a miner
+        # the throttle stopped is not a start failure
+        user_stopped = bool(s.get("intentional_stop")) or str(self.store.kv_get("user_stopped") or "0") == "1"
+        start_fail = (svc.get("active_state") == "failed" and svc.get("result") == "exit-code"
+                      and not user_stopped and not (s.get("throttle") or {}).get("stopped_by_throttle")
+                      and (s.get("setup") or {}).get("configured") is not False and bool(s))
+        if user_stopped:
+            return False
+        if not (start_fail or (h0 and h0.get("minutes", 0) >= mins)):
             return False
         now = now or time.time()
-        # automatic only once per PC: if an earlier resync's kept data already exists, leave it to the user's button
-        # (a PC that is still stuck after one fresh start has another problem, and each kept copy takes disk space)
         home = getattr(self.miner, "home", None)
-        if home and glob.glob(home.rstrip("/") + ".stuck-*"):
+        if home and (glob.glob(home.rstrip("/") + ".stuck-*") or glob.glob(os.path.join(home, "old-data-*"))
+                     or glob.glob(os.path.join(home, "*", "old-data-*"))):
             return False
         last = float(self.store.kv_get("auto_resync_at") or 0)
         if (last and now - last < 86400) or (self.miner.job and self.miner.job.get("state") == "running"):
             return False
+        if self._miner_update_running():    # never at the same time as an official miner update
+            return False
         self.store.kv_set("auto_resync_at", int(now))
-        ok, msg = self.control("resync", None)
-        self.broadcast("event", self.store.add_event("auto_resync", "warning" if ok else "error",
-                                                     {"minutes": h0.get("minutes"), "started": ok, "msg": msg}))
+        ok, msg = self.control("resync", None, source="auto")
+        self.broadcast("event", self.store.add_event("auto_resync" if ok else "auto_resync_skip", "warning" if ok else "error",
+                                                     {"why": "start_fail" if start_fail else "stuck_h0",
+                                                      "minutes": (h0 or {}).get("minutes"), "started": ok, "msg": msg,
+                                                      "log": list(getattr(self, "miner_tail", []))[-3:] if start_fail else None}))
         return ok
+
+    def _pickup_install_flag(self):
+        """A new install configured by the installer (desktop app, preset address) leaves auto-tune-pending in the
+        data folder: set that PC up once (auto_tune). An install that was ever tuned or kept is never touched."""
+        flag = os.path.join(self.cfg.data_dir, "auto-tune-pending")
+        if not os.path.exists(flag):
+            return
+        if self.store.kv_get("auto_tune") is None:
+            self.store.kv_set("auto_tune", "pending")
+        try:
+            os.remove(flag)
+        except OSError:
+            pass
+
+    def auto_tune(self, snap):
+        """Once, for a new install only (owner 2026-12-10): apply this PC's recommended threads (and the temperature
+        limit for AMD CPUs) when the miner is configured and has reported its hardware. Existing installs are never
+        changed; they only see suggestions. Logged like any other settings change (source "auto")."""
+        if self.store.kv_get("auto_tune") != "pending":
+            return False
+        st = snap.get("status") or {}
+        if not st.get("running") or st.get("phase") in (None, "unconfigured", "starting") or syncing(st):
+            return False                    # never interrupt the first sync with a restart
+        if not ((st.get("hardware") or {}).get("recommended_threads")):
+            return False                    # wait until the miner has reported its hardware
+        if self.miner.job and self.miner.job.get("state") == "running":
+            return False
+        rec = snap.get("recommend") or {}
+        self.store.kv_set("auto_tune", "done")
+        changes = []
+        th = (rec.get("threads") or {}).get("value")
+        if th and st.get("threads") and int(st["threads"]) != int(th):
+            ok, _msg = self.control("threads", str(th), source="auto")
+            if ok:
+                changes.append({"key": "threads", "from": st.get("threads"), "to": th})
+        tc = self.cfg["throttle"]
+        tl = (rec.get("max_temp_c") or {}).get("value")
+        if tl and tc.get("max_temp_c") == 95 and tl != 95:
+            tc["max_temp_c"] = tl
+            self.cfg.save()
+            changes.append({"key": "max_temp_c", "from": 95, "to": tl})
+        summary = ", ".join("%s %s→%s" % (c["key"], c["from"], c["to"]) for c in changes) or "-"
+        self.broadcast("event", self.store.add_event("auto_tune", "info", {"changes": changes, "summary": summary}))
+        return True
+
+    def _clear_user_stop(self, svc, now=None):
+        if ((svc or {}).get("active_state") == "active" and (now or time.time()) >= self.intentional_until
+                and str(self.store.kv_get("user_stopped") or "0") == "1"):
+            self.store.kv_set("user_stopped", 0)
+
+    def _miner_update_running(self):
+        u = (getattr(getattr(self, "updater", None), "state", None) or {}).get("running")
+        if not u:
+            return False
+        try:
+            return subprocess.run(["systemctl", "--user", "is-active", "--quiet", u], timeout=10,
+                                  capture_output=True, stdin=subprocess.DEVNULL).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
 
     def health_view(self, st, local_h, tip):
         now = time.time()
@@ -433,8 +565,12 @@ class Collector:
             self.store.kv_set("h0_since", 0)   # height moved, or the miner is not running
         th = (st or {}).get("threads")
         rec = ((st or {}).get("hardware") or {}).get("recommended_threads")
-        if running and th and rec and th < max(1, rec // 2):
-            out["threads_low"] = {"threads": th, "recommended": rec}
+        l3 = l3_cache_kib()
+        fit = max(1, l3 // 2048) if l3 else None
+        best = min(x for x in (rec, fit) if x) if (rec or fit) else None
+        # "too few threads" only below half of what this PC should use (cache included), never after auto_tune
+        if running and th and best and th < max(1, best // 2):
+            out["threads_low"] = {"threads": th, "recommended": best}
         # RandomX needs about 2 MiB of L3 cache per mining thread (RandomX README FAQ); more threads than the
         # cache can hold usually add nothing or slow the PC down. Only a suggestion: the user decides.
         # memory nearly full while mining: the PC gets slow. Official needs (siworld.io/mining.html): fast mode
@@ -443,6 +579,11 @@ class Collector:
         avail = hw.get("effective_available_memory_bytes") or hw.get("available_memory_bytes")
         if running and isinstance(avail, (int, float)) and avail < 1.5 * 1024 ** 3:
             out["mem_low"] = {"avail_gb": round(avail / 1024 ** 3, 1), "mode": (st or {}).get("randomx_mode")}
+        # 1.1.7: light mode (not enough memory for fast). Official: Fast needs 12 GiB available inside WSL; for Windows
+        # siworld.io/mining.html recommends 24 GB or more installed. A hint only; nothing is changed.
+        if running and (st or {}).get("randomx_mode") == "light":
+            tot = hw.get("total_memory_bytes")
+            out["light_mode"] = {"linux_gb": round(tot / 1024 ** 3, 1) if isinstance(tot, (int, float)) else None}
         l3 = l3_cache_kib()
         if running and th and l3:
             fit = max(1, l3 // 2048)
@@ -476,6 +617,9 @@ class Collector:
         else:                       # "official": no tool limit (default)
             tc["enabled"] = False
         self.cfg.data["setup_done"] = True
+        if not configured:
+            # a brand-new install: set it up for this PC once the miner has reported its hardware (auto_tune)
+            self.store.kv_set("auto_tune", "pending")
         self.cfg.save()
         changes = [{"key": k, "from": before[k], "to": tc.get(k)} for k in before if before[k] != tc.get(k)]
         if changes:     # the first-run wizard's choice goes into the log like any other settings change
@@ -483,7 +627,8 @@ class Collector:
                                                                               "enabled": tc.get("enabled"), "changes": changes, "source": "setup"}))
         if start:
             self.intentional_until = 0
-        self.broadcast("event", self.store.add_event("control", "info", {"action": "setup", "value": "address %s…%s" % (address[:8], address[-4:])}))
+            self.store.kv_set("user_stopped", 0)
+        self.broadcast("event", self.store.add_event("control", "info", {"action": "setup", "value": "address %s…%s" % (address[:8], address[-4:]), "source": "setup"}))
         return True, msg
 
     def wallet_open(self):
@@ -546,6 +691,9 @@ class Collector:
             "rss": st.get("miner_rss_bytes") or snap["system"]["proc"]["rss"], "running": st.get("running"),
             "sys_cpu": (snap.get("throttle") or {}).get("metrics", {}).get("cpu_total"),
             "others": (snap.get("throttle") or {}).get("metrics", {}).get("others_cpu"),
+            # 1.1.7 (audit): CPU temperature kept with every sample (raw reading, and the 30 s average the throttle uses)
+            "temp": (snap.get("throttle") or {}).get("metrics", {}).get("cpu_temp"),
+            "temp_avg": (snap.get("throttle") or {}).get("cpu_temp_avg"),
             "level": None if not (snap.get("throttle") or {}).get("enabled") or (snap.get("throttle") or {}).get("status") in ("standby", "off")
             else (0 if snap["throttle"]["paused"] else (100 if snap["throttle"]["level"] is None else snap["throttle"]["level"])),
         })
@@ -561,6 +709,9 @@ class Collector:
         if prev and psvc.get("active_state") != svc.get("active_state") and svc.get("active_state"):
             sev = "error" if svc.get("active_state") == "failed" else ("warning" if svc.get("active_state") != "active" else "success")
             self.broadcast("event", self.store.add_event("service", sev, {"from": psvc.get("active_state"), "to": svc.get("active_state")}))
+        # 1.1.7 review: the desktop app and a reboot start the miner without the dashboard's Start button; once the
+        # miner really runs again, it is no longer "stopped by the user" (else the automatic repair would never run)
+        self._clear_user_stop(svc)
         if prev and pst.get("watchdog_restarts") is not None and (st.get("watchdog_restarts") or 0) > pst["watchdog_restarts"]:
             self.broadcast("event", self.store.add_event("watchdog_restart", "warning", {"count": st["watchdog_restarts"]}))
         if prev and pst.get("phase") != st.get("phase") and st.get("phase") and pst.get("phase"):
@@ -570,6 +721,7 @@ class Collector:
 
     def run(self):
         self.refresh_static()
+        self._pickup_install_flag()
         self.metrics.start()
         if not self.miner.demo:
             try:
@@ -614,7 +766,8 @@ class Collector:
                 self.record(snap)
                 self.alerts.evaluate(snap)
                 if not self.miner.demo:
-                    self.auto_resync(snap.get("health"))
+                    self.auto_resync(snap.get("health"), snap=snap)
+                    self.auto_tune(snap)
                 self.snapshot = snap
                 self.broadcast("snapshot", snap)
                 self.poll_logs()
@@ -625,18 +778,21 @@ class Collector:
                     self.store.prune(int(self.cfg["history_days"]))
                 if n % 1200 == 20:      # a minute after start, then hourly
                     if not self.miner.demo:
-                        archive_block_events(os.path.join(self.miner.home, "node"),
-                                             os.path.join(self.cfg.data_dir, "block-events"))
+                        src, dst = os.path.join(self.miner.home, "node"), os.path.join(self.cfg.data_dir, "block-events")
+                        archive_block_events(src, dst)
+                        self.archive = archive_state(src, dst)
             except Exception as e:  # noqa: BLE001 - keep the loop alive
                 self.add_log(int(time.time() * 1000), "dashboard", "error", "collector error: %s: %s" % (type(e).__name__, e))
             self.stop_evt.wait(max(1.0, float(self.cfg["poll_seconds"]) - (time.time() - t0)))
 
-    def control(self, action, value):
+    def control(self, action, value, source="panel"):
         st = (self.snapshot.get("status") or {})
         max_threads = (st.get("hardware") or {}).get("maximum_threads")
         ok, msg = self.miner.control(action, value, max_threads=max_threads)
         if ok:
             if action != "service" or value in ("stop", "restart"):
                 self.intentional_until = time.time() + 600
-            self.broadcast("event", self.store.add_event("control", "info", {"action": action, "value": value}))
+            if action == "service" and value in ("stop", "start", "restart"):
+                self.store.kv_set("user_stopped", 1 if value == "stop" else 0)
+            self.broadcast("event", self.store.add_event("control", "info", {"action": action, "value": value, "source": source}))
         return ok, msg

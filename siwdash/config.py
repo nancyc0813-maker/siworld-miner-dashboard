@@ -60,10 +60,11 @@ DEFAULTS = {
         "huge_pages": False,           # opt-in: transparent huge pages for the RandomX dataset (applies on next miner start)
         "smart_idle_cap": 90,
         "smart_idle_s": 60,
+        "smart_by_cpu": True,          # 1.1.7: at the PC but other programs need little CPU -> keep the idle cap
         # 0 = off. Public build (2.0): only real CPU overheating pauses mining; busy programs lower the share.
         "heavy_app_percent": 0,        # other programs above this -> pause mining (off: they only lower the share)
         "pause_gpu_percent": 0,        # GPU busy -> pause (off: the CPU miner does not compete with games' GPU)
-        "max_temp_c": 95,              # CPU temperature limit (needs a readable sensor), sustained ~15 s
+        "max_temp_c": 95,              # CPU temperature limit (needs a readable sensor): pause after ~1.5 min of the 30 s average at/over it
         "max_gpu_temp_c": 0,           # GPU temperature -> pause (off: a CPU miner does not heat the GPU)
         "min_free_ram_gib": 0,         # low RAM -> pause (off: a CPU-quota pause frees no RAM anyway)
         "idle_only": False,            # only mine after N idle minutes (Windows input idle time)

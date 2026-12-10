@@ -1,5 +1,7 @@
+import os
 import time
 import unittest
+from unittest import mock
 
 from siwdash.config import DEFAULTS
 from siwdash.throttle import decide, schedule_profile
@@ -7,7 +9,7 @@ from siwdash.throttle import decide, schedule_profile
 
 def tc(**kw):
     # the throttle's own behaviour, with the feature switched on (a new install has it off)
-    d = dict(DEFAULTS["throttle"], enabled=True, verify_boost=True, low_priority=True)
+    d = dict(DEFAULTS["throttle"], enabled=True, verify_boost=True, low_priority=True, smart_by_cpu=False)
     d.update(kw)
     return d
 
@@ -47,20 +49,23 @@ class DecideTests(unittest.TestCase):
         self.assertIsNone(pause)
 
     def test_cpu_overheat_needs_to_be_sustained(self):
+        # 1.1.7: a smoothed temperature over the limit for about a minute (never a few readings after a start)
         st = {"others_ema": 5.0}
         m = {"cpu_temp": 97}
-        self.assertIsNone(decide(tc(), m, st, time.time())[1])
-        self.assertIsNone(decide(tc(), m, st, time.time())[1])
+        acts = [decide(tc(), m, st, time.time())[1] for _ in range(30)]
+        self.assertNotIn("pause", acts[:25])
         _, pause, reasons, _ = decide(tc(), m, st, time.time())
         self.assertEqual((pause, reasons), ("pause", ["cpu_hot"]))
-        # one cool reading resets the count
-        decide(tc(), {"cpu_temp": 60}, st, time.time())
-        self.assertIsNone(decide(tc(), m, st, time.time())[1])
+        # it stays paused until the smoothed temperature is clearly cooler, then resumes
+        for _ in range(5):
+            self.assertEqual(decide(tc(), {"cpu_temp": 88}, st, time.time())[1], "pause")
+        acts = [decide(tc(), {"cpu_temp": 60}, st, time.time())[1] for _ in range(40)]
+        self.assertIsNone(acts[-1])
 
     def test_opt_in_rules_still_work(self):
         m = {"gpu": 80, "cpu_temp": 90, "mem_avail_bytes": 1 * 1024 ** 3}
         c = tc(pause_gpu_percent=50, max_temp_c=85, min_free_ram_gib=2)
-        _, pause, reasons, _ = self.decide_n(c, m, {"others_ema": 5.0})
+        _, pause, reasons, _ = self.decide_n(c, m, {"others_ema": 5.0}, 40)
         self.assertEqual(pause, "pause")
         self.assertEqual(set(reasons), {"gpu_busy", "cpu_hot", "ram_low"})
 
@@ -151,7 +156,7 @@ class SmartProfileTests(unittest.TestCase):
     def test_overheat_still_pauses(self):
         c, st = tc(profile="smart", max_temp_c=90), {"others_ema": 0.0}
         out = None
-        for _ in range(3):
+        for _ in range(40):
             out = decide(c, {"idle_s": 999, "cpu_temp": 97}, st, time.time())
         self.assertEqual(out[1], "pause")
 
@@ -221,7 +226,7 @@ class SmartTickTests(unittest.TestCase):
         self.assertEqual(th.level, 40)
         th.last_change = time.time() - 20
         th.tick({"idle_s": 120, "others_cpu": 0.0}, True, True)
-        self.assertEqual(th.level, 90)
+        self.assertEqual(th.level, 90)   # a big gap (40 -> 90) still jumps; small gaps glide (SmoothAndPeriodTests)
 
 class SmartReviewFixTests(unittest.TestCase):
     def test_unknown_idle_is_labelled_unknown_not_active(self):
@@ -495,7 +500,7 @@ class ReviewFixes114Tests(unittest.TestCase):
         clock = [1000.0]
         with mock.patch("siwdash.throttle.time.time", side_effect=lambda: clock[0]):
             th.start_selftest(step_s=120)
-            for _ in range(6):
+            for _ in range(40):
                 th.tick(self.m(cpu_temp=97), True, True, 6)
                 clock[0] += 5
         self.assertNotEqual(th.selftest["state"], "running")
@@ -568,3 +573,393 @@ class CpuSlowdownWithoutTemperature(unittest.TestCase):
     def test_never_below_floor(self):
         r = self.run_ticks([50] * 5, tc=dict(self.TC, custom_cap=25))
         self.assertEqual(r[-1][0], 15)
+
+
+class SmoothAndPeriodTests(unittest.TestCase):
+    """1.1.6 hot fix: the idle boost climbs a few points at a time (no fan surges), the user's return still
+    drops at once, and the quota is enforced over a short period (no long freezes of the whole miner)."""
+
+    def make(self):
+        return SmartTickTests.make(self)
+
+    def owner(self):
+        th = self.make()
+        th.cfg["throttle"].update(smart_active_cap=85, smart_idle_cap=95)
+        return th
+
+    def tick(self, th, idle, n=1, wait=11):
+        for _ in range(n):
+            th.last_change = time.time() - wait
+            th.tick({"idle_s": idle, "others_cpu": 0.0}, True, True)
+
+    def test_idle_boost_climbs_in_small_steps(self):
+        th = self.owner()
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 85)
+        self.tick(th, 300, wait=20)
+        self.assertEqual(th.level, 87)                       # not straight to 95
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 87)                       # next step only after RAMP_S
+        self.tick(th, 300, n=10)
+        self.assertEqual(th.level, 95)
+        steps = [b - a for a, b in zip(th.applied, th.applied[1:])]
+        self.assertTrue(max(steps) <= 2, steps)
+
+    def test_short_visit_mid_glide_still_reaches_the_idle_cap(self):
+        # review finding: back for a few seconds (95 -> 93 -> 91), then idle again: it must climb back to 95
+        th = self.owner()
+        self.tick(th, 300)
+        self.assertEqual(th.level, 95)
+        self.tick(th, 1)
+        self.tick(th, 1)
+        self.assertEqual(th.level, 91)
+        self.tick(th, 300, n=5)
+        self.assertEqual(th.level, 95)
+
+    def test_coming_back_waits_between_steps_from_the_first_step_on(self):
+        # review finding: right after the switch down_wait is 0; later steps must still wait RAMP_S
+        th = self.owner()
+        self.tick(th, 300)
+        self.tick(th, 1)
+        self.assertEqual(th.level, 93)
+        self.tick(th, 1, n=3, wait=4)                         # 3 s polls: no extra steps
+        self.assertEqual(th.level, 93)
+
+    def test_return_to_pc_still_drops_at_once_mid_ramp(self):
+        th = self.owner()
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
+        self.tick(th, 300, wait=20)
+        self.tick(th, 300)
+        self.assertEqual(th.level, 89)
+        self.tick(th, 1)
+        self.assertEqual(th.level, 87)                       # small gap: steps down too (no fan drop)
+        self.tick(th, 1, n=3)
+        self.assertEqual(th.level, 85)                       # stops at the user's active cap
+
+    def test_owner_95_to_85_steps_down_and_big_gap_drops_at_once(self):
+        th = self.make()
+        th.cfg["throttle"].update(smart_active_cap=85, smart_idle_cap=95)
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 95)
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 93)
+        for _ in range(10):
+            th.last_change = time.time() - 11
+            th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 85)
+        self.assertTrue(all(abs(b - a) <= 2 for a, b in zip(th.applied[1:], th.applied[2:])), th.applied)
+        th2 = self.make()                                    # default 40 / 90: a big gap still drops at once
+        th2.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
+        th2.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th2.level, 40)
+
+    def test_busy_programs_still_drop_at_once(self):
+        th = self.make()
+        th.cfg["throttle"].update(smart_active_cap=85, smart_idle_cap=95)
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
+        th.state["others_ema"] = 90.0
+        th.tick({"idle_s": 1, "others_cpu": 90.0}, True, True)
+        self.assertLess(th.level, 85)
+
+    def test_verify_boost_is_not_slowed_down(self):
+        th = self.make()
+        th.tick({"idle_s": 1, "others_cpu": 0.0, "ncpu": 12}, True, True, threads=6)
+        self.assertEqual(th.level, 40)
+        th.tick({"idle_s": 1, "others_cpu": 0.0, "ncpu": 12, "phase": "preparing"}, True, True, threads=6)
+        self.assertEqual(th.level, 50)                       # straight to the boost, same as before
+
+    def test_quota_uses_short_period_and_falls_back(self):
+        from siwdash import throttle as T
+        th = self.make()
+        del th._set_quota
+        th.cfg["service"], th.threads = "siworld-miner.service", 6
+        calls = []
+
+        def old_systemd(argv, timeout=20):
+            calls.append(argv)
+            bad = any(a.startswith("CPUQuotaPeriodSec") for a in argv)
+            return (1, "Unknown assignment") if bad else (0, "")
+        orig, T._run = T._run, old_systemd
+        try:
+            ok, how = th._set_quota(85)
+        finally:
+            T._run = orig
+        self.assertTrue(ok)
+        self.assertIn("CPUQuotaPeriodSec=%s" % T.QUOTA_PERIOD, calls[0])
+        self.assertEqual(calls[1][-1], "CPUQuota=%d%%" % T.quota_percent(85, 6, os.cpu_count() or 1))
+        self.assertEqual(th.mechanism, "cgroup")              # an old systemd never falls back to SIGSTOP
+        self.assertEqual(T.QUOTA_PERIOD, "20ms")
+        n = len(calls)
+        T._run = old_systemd
+        try:
+            th._set_quota(70)                                  # remembered: no failing attempt every time
+        finally:
+            T._run = orig
+        self.assertEqual(len(calls), n + 1)
+        calls.clear()
+        th = self.make()                                       # a current systemd: period every time
+        del th._set_quota
+        th.cfg["service"], th.threads = "siworld-miner.service", 6
+        T._run = lambda argv, timeout=20: (calls.append(argv), (0, ""))[1]
+        try:
+            th._set_quota(70)
+            th._set_quota(None)                                # lifting also resets the period
+        finally:
+            T._run = orig
+        self.assertIn("CPUQuotaPeriodSec=%s" % T.QUOTA_PERIOD, calls[0])
+        self.assertEqual(calls[-1][-2:], ["CPUQuota=", "CPUQuotaPeriodSec="])
+
+
+class CapComesBackTests(unittest.TestCase):
+    """Found on the owner's PC 2026-12-10 18:23: after a miner restart the quota is lifted; an idle cap of 95 is
+    within the hysteresis of 'unlimited' (100), so the limit never came back: the panel said 95 %, the miner ran
+    without any limit."""
+
+    def test_high_cap_is_applied_again_after_a_restart(self):
+        th = SmartTickTests.make(self, smart_idle_cap=95, smart_active_cap=85)
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, False)    # restarting: lifted
+        self.assertIsNone(th.level)
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)     # mining again
+        self.assertEqual(th.level, 95)
+
+    def test_unlimited_profile_stays_unlimited(self):
+        th = SmartTickTests.make(self)
+        th.cfg["throttle"]["profile"] = "max"
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
+        self.assertIsNone(th.level)
+
+
+class PeriodTransientTests(unittest.TestCase):
+    def test_a_transient_failure_does_not_drop_the_period_for_good(self):
+        # review finding: a bus timeout made both calls fail; that is not "this systemd lacks the property"
+        from siwdash import throttle as T
+        th = SmartTickTests.make(self)
+        del th._set_quota
+        th.cfg["service"], th.threads = "siworld-miner.service", 6
+        th.pid_fn = lambda: None
+        orig, T._run = T._run, (lambda argv, timeout=20: (1, "Connection timed out"))
+        try:
+            th._set_quota(85)
+        finally:
+            T._run = orig
+            th._duty(None)                                     # stop the SIGSTOP fallback thread this left running
+        self.assertFalse(th.__dict__.get("_no_period", False))
+
+
+class NoLimitCheckTests(unittest.TestCase):
+    def test_missing_limit_is_reported_as_a_mismatch(self):
+        th = SmartTickTests.make(self)
+        logged = []
+        th.log = lambda kind, data: logged.append((kind, data))
+        th.threads, th._target, th.level, th.last_change = 6, 95, None, 0
+        for _ in range(th.CHECK_TICKS):
+            th._check_limit({"phase": "mining", "linux_ncpu": 12, "miner_proc_pct": 50}, time.time())
+        self.assertEqual(th.check["state"], "no_limit")
+        self.assertEqual(logged[0][0], "mismatch")
+        self.assertEqual(logged[0][1]["should_be"], 95)
+        self.assertEqual(th.level, 95)                     # and the limit is put back
+
+    def test_max_profile_without_limit_is_fine(self):
+        th = SmartTickTests.make(self)
+        th.threads, th._target, th.level, th.last_change = 6, None, None, 0
+        for _ in range(10):
+            th._check_limit({"phase": "mining", "linux_ncpu": 12, "miner_proc_pct": 50}, time.time())
+        self.assertNotEqual(th.check["state"], "no_limit")
+
+
+    def test_selftest_full_speed_step_is_not_a_missing_limit(self):
+        th = SmartTickTests.make(self)
+        th.threads, th._target, th.level, th.last_change = 6, 40, None, 0
+        th.override = {"level": None, "until": time.time() + 300}
+        for _ in range(th.CHECK_TICKS + 2):
+            th._check_limit({"phase": "mining", "linux_ncpu": 12, "miner_proc_pct": 50}, time.time())
+        self.assertNotEqual(th.check["state"], "no_limit")
+
+    def test_limit_missing_in_the_cgroup_is_put_back_and_reported(self):
+        th = SmartTickTests.make(self)
+        logged, applied = [], []
+        th.log = lambda kind, data: logged.append((kind, data))
+        th._set_quota = lambda lv: applied.append(lv) or (True, "")
+        th.cpu_max_fn = lambda: "max"
+        th.threads, th._target, th.level, th.last_change = 6, 85, 85, 0
+        for _ in range(th.CHECK_TICKS):
+            th._check_limit({"phase": "mining", "linux_ncpu": 12, "miner_proc_pct": 50}, time.time())
+        self.assertEqual(th.check["state"], "no_limit")
+        self.assertEqual(applied, [85])
+        self.assertEqual(logged[0][1]["cgroup"], "max")
+
+    def test_limit_in_place_in_the_cgroup_is_fine(self):
+        th = SmartTickTests.make(self)
+        th.cpu_max_fn = lambda: "102000"
+        th.threads, th._target, th.level, th.last_change = 6, 85, 85, 0
+        for _ in range(th.CHECK_TICKS + 2):
+            th._check_limit({"phase": "mining", "linux_ncpu": 12, "miner_proc_pct": 50}, time.time())
+        self.assertNotEqual(th.check["state"], "no_limit")
+
+
+class PeriodRefusalTests(unittest.TestCase):
+    def test_transient_failure_keeps_the_period(self):
+        from siwdash import throttle as T
+        th = SmartTickTests.make(self)
+        th.cfg["service"] = "siworld-miner.service"
+        th.mechanism, th.dry = "cgroup", False
+        del th._set_quota                       # the helper stubs it; test the real one
+        calls = iter([(1, "Failed to connect to bus"), (0, "")])
+        with mock.patch.object(T, "_run", side_effect=lambda argv: next(calls)):
+            th._set_quota(85)
+        self.assertFalse(th.__dict__.get("_no_period"))
+
+    def test_unknown_property_drops_the_period(self):
+        from siwdash import throttle as T
+        th = SmartTickTests.make(self)
+        th.cfg["service"] = "siworld-miner.service"
+        th.mechanism, th.dry = "cgroup", False
+        del th._set_quota                       # the helper stubs it; test the real one
+        calls = iter([(1, "Unknown assignment: CPUQuotaPeriodSec=20ms"), (0, "")])
+        with mock.patch.object(T, "_run", side_effect=lambda argv: next(calls)):
+            th._set_quota(85)
+        self.assertTrue(th._no_period)
+
+
+class SmartByCpuTests(unittest.TestCase):
+    """1.1.7: at the PC, decide by what other programs really use (owner's request), not by input alone."""
+
+    def c(self):
+        return tc(profile="smart", smart_by_cpu=True, smart_active_cap=85, smart_idle_cap=95, smart_idle_s=20)
+
+    def test_light_use_keeps_the_idle_cap(self):
+        level, _, reasons, _ = decide(self.c(), {"idle_s": 1, "ncpu": 12, "threads": 6}, {"others_ema": 8.0}, time.time())
+        self.assertEqual((level, reasons[0]), (95, "light_use"))
+
+    def test_busy_programs_drop_to_the_active_cap_with_hysteresis(self):
+        st, c = {"others_ema": 30.0}, self.c()
+        level, _, reasons, _ = decide(c, {"idle_s": 1, "ncpu": 12, "threads": 6}, st, time.time())
+        self.assertEqual((level, reasons[0]), (85, "user_busy"))
+        st["others_ema"] = 20.0                                    # between BUSY_OFF and BUSY_ON: stays busy
+        self.assertEqual(decide(c, {"idle_s": 1, "ncpu": 12, "threads": 6}, st, time.time())[2][0], "user_busy")
+        st["others_ema"] = 12.0
+        self.assertEqual(decide(c, {"idle_s": 1, "ncpu": 12, "threads": 6}, st, time.time())[2][0], "light_use")
+
+    def test_no_windows_metrics_falls_back_to_input(self):
+        level, _, reasons, _ = decide(self.c(), {"idle_s": 1, "ncpu": 12, "threads": 6}, {"others_ema": None}, time.time())
+        self.assertEqual((level, reasons[0]), (85, "user_active_share"))
+
+    def test_switch_off_restores_the_old_rule(self):
+        c = self.c(); c["smart_by_cpu"] = False
+        self.assertEqual(decide(c, {"idle_s": 1, "ncpu": 12, "threads": 6}, {"others_ema": 5.0}, time.time())[2][0], "user_active_share")
+
+    def test_busy_drops_at_once_on_the_tick(self):
+        th = SmartTickTests.make(self)
+        th.cfg["throttle"].update(smart_by_cpu=True, smart_active_cap=85, smart_idle_cap=95)
+        th.tick({"idle_s": 1, "others_cpu": 5.0, "ncpu": 12}, True, True, threads=6)
+        self.assertEqual(th.level, 95)                             # light use
+        th.state["others_ema"] = 40.0
+        th.tick({"idle_s": 1, "others_cpu": 40.0, "ncpu": 12}, True, True, threads=6)
+        self.assertEqual(th.level, 85)                             # busy: no glide, straight down
+
+
+class SmoothedTemperatureTests(unittest.TestCase):
+    """1.1.7 (owner): the temperature never slows the miner down; spikes never pause it; only a smoothed
+    temperature over the limit for about a minute pauses it. Owner's i7-8700 package reads 84-92 C while mining."""
+
+    def run_temps(self, temps, limit=95, st=None):
+        c = tc(profile="custom", custom_cap=90, max_temp_c=limit)
+        st = st if st is not None else {"others_ema": 0.0}
+        return [decide(c, {"ncpu": 12, "threads": 6, "cpu_temp": t}, st, time.time()) for t in temps], st
+
+    def test_owner_readings_never_slow_or_pause(self):
+        for limit in (95, 90):
+            outs, _ = self.run_temps([92, 86, 83, 88, 84, 87, 86, 86, 95, 84, 91, 85] * 20, limit)
+            self.assertTrue(all(o[1] is None and o[0] == 90 for o in outs), limit)
+
+    def test_high_first_reading_after_a_start_does_not_pause(self):
+        # 2026-12-10 21:39: the dashboard restarted, the first readings were high and the miner was paused at once
+        outs, _ = self.run_temps([96, 97, 96, 90, 86, 85, 87], 95)
+        self.assertTrue(all(o[1] is None for o in outs))
+
+    def test_smoothed_value_is_shown(self):
+        _, st = self.run_temps([80] * 30 + [95])
+        self.assertLess(st["temp_ema"], 83)
+
+    def test_average_follows_readings_while_the_throttle_does_not_decide(self):
+        th = SmartTickTests.make(self)
+        th.tc()["enabled"] = False
+        for _ in range(25):
+            th.tick({"idle_s": 1, "others_cpu": 0.0, "cpu_temp": 88}, True, True, 6)
+        for _ in range(50):
+            th.tick({"idle_s": 1, "others_cpu": 0.0, "cpu_temp": 45}, True, True, 6)
+        self.assertLess(th.state["temp_ema"], 50)
+
+    def test_a_missing_reading_keeps_an_overheat_pause(self):
+        c = tc(profile="custom", custom_cap=90, max_temp_c=90)
+        st = {"others_ema": 0.0}
+        for _ in range(40):
+            decide(c, {"ncpu": 12, "threads": 6, "cpu_temp": 100}, st, time.time())
+        self.assertEqual(decide(c, {"ncpu": 12, "threads": 6, "cpu_temp": None}, st, time.time())[1], "pause")
+        self.assertEqual(decide(c, {"ncpu": 12, "threads": 6, "cpu_temp": 99}, st, time.time())[1], "pause")
+
+    def test_sampler_restart_glides_instead_of_jumping(self):
+        from siwdash import throttle as T
+        th = SmartTickTests.make(self, smart_active_cap=80, smart_idle_cap=90)
+        levels = []
+        clock = [10000.0]
+        th._apply = lambda lv, reasons: (levels.append(lv), setattr(th, "level", lv), setattr(th, "last_change", clock[0]))
+        th.level, th.last_change = 90, 0.0
+        for _ in range(40):
+            clock[0] += 3
+            with mock.patch.object(T.time, "time", return_value=clock[0]):
+                th.tick({"idle_s": None, "others_cpu": 0.0, "phase": "mining", "ncpu": 12}, True, True, threads=6)
+        self.assertEqual(th.level, 80)
+        steps = [b - a for a, b in zip([90] + levels, levels)]
+        self.assertTrue(all(abs(d) <= 2 for d in steps), levels)
+
+    def test_start_adopts_the_limit_left_in_the_cgroup_and_glides(self):
+        # audit: every dashboard start dropped 90 -> 80 at once
+        from siwdash import throttle as T
+        th = SmartTickTests.make(self, smart_active_cap=80, smart_idle_cap=90)
+        th.cpu_max_full_fn = lambda: ["108000", "20000"]          # 5.4 CPUs = 90 % of 6 threads
+        levels, clock = [], [10000.0]
+        th._apply = lambda lv, reasons: (levels.append(lv), setattr(th, "level", lv), setattr(th, "last_change", clock[0]))
+        for _ in range(30):
+            clock[0] += 3
+            with mock.patch.object(T.time, "time", return_value=clock[0]):
+                th.tick({"idle_s": None, "others_cpu": 0.0, "phase": "mining", "ncpu": 12, "linux_ncpu": 12}, True, True, threads=6)
+        self.assertEqual(levels[0], 88, levels)
+        self.assertTrue(all(abs(b - a) <= 2 for a, b in zip([90] + levels, levels)), levels)
+
+    def test_a_pause_holds_through_syncing(self):
+        th = SmartTickTests.make(self)
+        th.paused, th.level = True, None
+        lifted = []
+        th._set_quota = lambda lv: (lifted.append(lv), (True, ""))[1]
+        th.tick({"idle_s": 1, "others_cpu": 0.0, "syncing": True}, True, True, threads=6)
+        self.assertTrue(th.paused)
+        self.assertNotIn(None, lifted)                    # the pause limit may be re-asserted, never lifted
+
+    def test_adoption_is_logged_and_waits_for_the_thread_count(self):
+        from siwdash import throttle as T
+        th = SmartTickTests.make(self, smart_active_cap=80, smart_idle_cap=90)
+        th.cpu_max_full_fn = lambda: ["108000", "20000"]
+        logged = []
+        th.log = lambda kind, data: logged.append((kind, data))
+        th._apply = lambda lv, reasons: setattr(th, "level", lv)
+        with mock.patch.object(T.time, "time", return_value=10000.0):
+            th.tick({"idle_s": None, "others_cpu": 0.0, "phase": "mining", "linux_ncpu": 12}, True, True, threads=None)
+        self.assertFalse(th.__dict__.get("_adopted"))       # 5.4 CPUs of 12 would read as 45: wait
+        th.level = None
+        with mock.patch.object(T.time, "time", return_value=10003.0):
+            th.tick({"idle_s": None, "others_cpu": 0.0, "phase": "mining", "linux_ncpu": 12}, True, True, threads=6)
+        self.assertIn(("level", {"from": None, "to": 90, "reason": "adopted_from_cgroup", "how": "kept the limit in place"}), logged)
+
+    def test_adopted_level_keeps_gliding_to_a_close_target(self):
+        from siwdash import throttle as T
+        th = SmartTickTests.make(self, smart_active_cap=80, smart_idle_cap=90, smart_idle_s=20)
+        th.cpu_max_full_fn = lambda: ["100800", "20000"]          # 84 % of 6 threads
+        levels, clock = [], [10000.0]
+        th._apply = lambda lv, reasons: (levels.append(lv), setattr(th, "level", lv), setattr(th, "last_change", clock[0]))
+        for _ in range(30):
+            clock[0] += 3
+            with mock.patch.object(T.time, "time", return_value=clock[0]):
+                th.tick({"idle_s": 999, "others_cpu": 0.0, "phase": "mining", "ncpu": 12, "linux_ncpu": 12}, True, True, threads=6)
+        self.assertEqual(th.level, 90, levels)
+        self.assertEqual(levels, [86, 88, 90])

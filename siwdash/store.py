@@ -36,19 +36,19 @@ class Store:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.executescript(SCHEMA)
             cols = {r[1] for r in self.db.execute("PRAGMA table_info(samples)")}
-            for c in ("sys_cpu REAL", "others REAL", "level REAL", "pow_d INTEGER", "dt_ms INTEGER"):
+            for c in ("sys_cpu REAL", "others REAL", "level REAL", "pow_d INTEGER", "dt_ms INTEGER", "temp REAL", "temp_avg REAL"):
                 if c.split()[0] not in cols:
                     self.db.execute("ALTER TABLE samples ADD COLUMN " + c)
 
     def add_sample(self, s):
         with self.lock:
             self.db.execute(
-                "INSERT OR REPLACE INTO samples (ts,hr,hr1,hr10,height,tip,peers,cpu,mem_used,rss,running,sys_cpu,others,level,pow_d,dt_ms)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO samples (ts,hr,hr1,hr10,height,tip,peers,cpu,mem_used,rss,running,sys_cpu,others,level,pow_d,dt_ms,temp,temp_avg)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (s["ts"], s.get("hr"), s.get("hr1"), s.get("hr10"), s.get("height"), s.get("tip"),
                  s.get("peers"), s.get("cpu"), s.get("mem_used"), s.get("rss"),
                  None if s.get("running") is None else int(bool(s["running"])), s.get("sys_cpu"), s.get("others"), s.get("level"),
-                 s.get("pow_d"), s.get("dt_ms")))
+                 s.get("pow_d"), s.get("dt_ms"), s.get("temp"), s.get("temp_avg")))
 
     def history(self, seconds, points=360):
         now = int(time.time() * 1000)
@@ -58,10 +58,10 @@ class Store:
             rows = self.db.execute(
                 """SELECT (ts/?)*? AS b, AVG(hr), AVG(hr1), AVG(hr10), MAX(height), MAX(tip), AVG(peers),
                           AVG(cpu), AVG(mem_used), AVG(rss), MIN(running),
-                          AVG(sys_cpu), AVG(others), AVG(level)
+                          AVG(sys_cpu), AVG(others), AVG(level), MAX(temp), AVG(temp_avg)
                    FROM samples WHERE ts>=? GROUP BY b ORDER BY b""",
                 (bucket, bucket, since)).fetchall()
-        cols = ["ts", "hr", "hr1", "hr10", "height", "tip", "peers", "cpu", "mem_used", "rss", "running", "sys_cpu", "others", "level"]
+        cols = ["ts", "hr", "hr1", "hr10", "height", "tip", "peers", "cpu", "mem_used", "rss", "running", "sys_cpu", "others", "level", "temp_max", "temp_avg"]
         return {"bucket_ms": bucket, "since": since, "rows": [dict(zip(cols, r)) for r in rows]}
 
     def avg_effective(self, seconds):

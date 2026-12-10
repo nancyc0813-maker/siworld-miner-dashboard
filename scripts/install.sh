@@ -301,7 +301,8 @@ except Exception: print('unknown')")
     if [ "$CONFIGURED" = "no" ]; then
       if [ "$HAS_SYSTEMD" = 1 ] && systemctl --user is-active --quiet siworld-miner.service; then systemctl --user stop siworld-miner.service; fi
       if "$MINER" config init "$PRESET" --reward-mode voyager >/dev/null; then say "miner configured with the preset payout address (Voyager reward mode)"; else die "miner rejected the preset address"; fi
-      # threads: the official default (no change here)
+      # threads: the official default here; the dashboard sets this new install up for its PC once (1.1.7 auto_tune)
+      : > "$DATA/auto-tune-pending" || true
     else
       warn "the miner is already configured; leaving its mining config untouched"
     fi
