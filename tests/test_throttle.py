@@ -950,3 +950,16 @@ class SmoothedTemperatureTests(unittest.TestCase):
         with mock.patch.object(T.time, "time", return_value=10003.0):
             th.tick({"idle_s": None, "others_cpu": 0.0, "phase": "mining", "linux_ncpu": 12}, True, True, threads=6)
         self.assertIn(("level", {"from": None, "to": 90, "reason": "adopted_from_cgroup", "how": "kept the limit in place"}), logged)
+
+    def test_adopted_level_keeps_gliding_to_a_close_target(self):
+        from siwdash import throttle as T
+        th = SmartTickTests.make(self, smart_active_cap=80, smart_idle_cap=90, smart_idle_s=20)
+        th.cpu_max_full_fn = lambda: ["100800", "20000"]          # 84 % of 6 threads
+        levels, clock = [], [10000.0]
+        th._apply = lambda lv, reasons: (levels.append(lv), setattr(th, "level", lv), setattr(th, "last_change", clock[0]))
+        for _ in range(30):
+            clock[0] += 3
+            with mock.patch.object(T.time, "time", return_value=clock[0]):
+                th.tick({"idle_s": 999, "others_cpu": 0.0, "phase": "mining", "ncpu": 12, "linux_ncpu": 12}, True, True, threads=6)
+        self.assertEqual(th.level, 90, levels)
+        self.assertEqual(levels, [86, 88, 90])

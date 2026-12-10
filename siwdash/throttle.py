@@ -600,7 +600,9 @@ class Throttle:
             self._adopted = True
             lv = self._level_from_cgroup(m)
             if lv is not None:
-                self.level, self.last_change = lv, now - 3600
+                # continue gliding from here to the target (2026-12-10 23:32 on the owner's PC: adopted 84 with a
+                # target of 90 stayed at 84, because a 6-point gap is inside the hysteresis when not gliding)
+                self.level, self.last_change, self._glide = lv, now - 3600, True
                 self.log("level", {"from": None, "to": lv, "reason": "adopted_from_cgroup", "how": "kept the limit in place"})
         target, pause, reasons, profile = decide(tc, m, self.state, now)
         self.profile, self.reasons = profile, reasons
