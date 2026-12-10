@@ -163,16 +163,12 @@
           </div>
           <div class="hint small" id="thMeta"></div>
         </div>
-        <div class="th-metrics" id="thMetrics"></div>
-        <div class="row-between" id="tempBox" hidden><span class="hint" id="tempText"></span><span><button class="btn small" id="tempOn" hidden></button> <button class="btn small ghost" id="tempOff" hidden></button></span></div>
-        <div class="th-chart">
-          <div class="cc-head"><span data-i18n="core_grid">礦工環境核心（WSL）</span><b class="mono" id="ccAvg"></b></div>
-          <div class="cc-grid" id="thCores"></div>
-          <div class="chart" id="thChart"></div>
-          <div class="legend" id="thLegend"></div>
-          <ol class="th-hist" id="thHist"></ol>
+        <div class="th-mcol">
+          <div class="th-metrics" id="thMetrics"></div>
+          <div class="row-between" id="tempBox" hidden><span class="hint" id="tempText"></span><span><button class="btn small" id="tempOn" hidden></button> <button class="btn small ghost" id="tempOff" hidden></button></span></div>
         </div>
       </div>
+      <!-- owner 2026-12-10: the settings come second, right under the state, not at the bottom -->
       <details class="th-adv">
         <summary data-i18n="advanced">進階設定與排程</summary>
         <div class="th-form" id="thForm">
@@ -199,6 +195,13 @@
         <div class="row-between"><small class="hint" data-i18n="th_note">百分比是「礦工全速」的百分比。</small>
           <button class="btn primary" id="thSave" data-i18n="save">儲存</button></div>
       </details>
+      <div class="th-chart th-chart-full">
+        <div class="cc-head"><span data-i18n="core_grid">礦工環境核心（WSL）</span><b class="mono" id="ccAvg"></b></div>
+        <div class="cc-grid" id="thCores"></div>
+        <div class="chart" id="thChart"></div>
+        <div class="legend" id="thLegend"></div>
+        <ol class="th-hist" id="thHist"></ol>
+      </div>
     </article>
   </section>
 

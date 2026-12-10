@@ -270,7 +270,9 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 @keyframes numflash{from{color:var(--cy);text-shadow:0 0 16px var(--cy)}}
 
 /* throttle */
-.th-grid{display:grid;grid-template-columns:260px minmax(0,1fr) minmax(0,1.3fr);gap:18px;align-items:start}
+.th-grid{display:grid;grid-template-columns:260px minmax(0,1fr);gap:18px;align-items:start}
+.th-mcol{display:flex;flex-direction:column;gap:10px;min-width:0}
+.th-chart-full{margin-top:14px}
 .th-state{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center}
 .big-ring{width:170px;height:170px}.big-ring .ring-center b{font-size:30px}.big-ring .ring-center span{max-width:110px}
 .th-state .seg button{padding:5px 7px;font-size:11px}
@@ -299,7 +301,7 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 .sched-cap{display:inline-flex;align-items:center;gap:3px}.sched-cap input{width:64px}
 .sched .days button{width:28px;height:28px;border-radius:8px;border:1px solid var(--line2);background:none;cursor:pointer;font-size:11px;color:var(--tx3)}
 .sched .days button.on{background:rgba(34,229,255,.2);color:var(--tx);border-color:var(--cy)}
-@media (max-width:1280px){.th-grid{grid-template-columns:240px 1fr}.th-chart{grid-column:1/-1}}
+@media (max-width:1280px){.th-grid{grid-template-columns:240px 1fr}}
 @media (max-width:760px){.th-grid{grid-template-columns:1fr}}
 @media (max-width:1280px){.hero{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:1240px){.topbar{flex-wrap:wrap}.nav{order:3;flex-basis:100%;margin:6px 0 0;width:max-content;max-width:100%}}
