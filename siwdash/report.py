@@ -8,6 +8,7 @@ own check results, temperatures when readable, and short problem codes. Never: t
 keys, file names or paths, logs, or anything typed by the user. The Worker does not store the IP address.
 Off with config "report.enabled": false. Sending never affects mining: every failure is ignored."""
 import json
+import re
 import os
 import threading
 import time
@@ -28,6 +29,31 @@ def _num(v, nd=1):
         return None if v is None else round(float(v), nd)
     except (TypeError, ValueError):
         return None
+
+
+_SECRETS = re.compile(r"sivf1[0-9a-z]+|/home/[^\s/]+|/Users/[^\s/]+|[A-Za-z]:\\Users\\[^\s\\]+", re.I)
+
+
+def _clean(text, n=120):
+    """Error text for a report: no address, no user/home folder names, short."""
+    if not text:
+        return None
+    return _SECRETS.sub("<x>", str(text))[:n]
+
+
+def _diag(s, st, hw):
+    """Why a PC is not mining: service state, restarts, memory, setup and the user's own stop (1.1.5)."""
+    svc = s.get("service") or {}
+    setup = s.get("setup") or {}
+    gib = lambda v: _num(v / 1024 ** 3, 1) if isinstance(v, (int, float)) else None
+    return {"svc": svc.get("active_state"), "sub": svc.get("sub_state"), "result": svc.get("result"),
+            "restarts": svc.get("n_restarts"), "exit": svc.get("exec_main_status"), "mem_gb": gib(svc.get("memory_current")),
+            "avail_gb": gib(hw.get("effective_available_memory_bytes") or hw.get("available_memory_bytes")),
+            "fast_need_gb": gib(hw.get("fast_memory_bytes")), "rec_mode": hw.get("recommended_mode"),
+            "wd_restarts": st.get("watchdog_restarts"), "stall": bool(st.get("stall_alarm")),
+            "prod_fail": _clean(st.get("production_failure"), 80),
+            "err": _clean(s.get("status_error")), "user_stop": bool(s.get("intentional_stop")),
+            "configured": setup.get("configured"), "setup_done": setup.get("done")}
 
 
 def build(snapshot, install_id, problems):
@@ -58,7 +84,9 @@ def build(snapshot, install_id, problems):
         "pc": {"cpu_total": _num(met.get("cpu_total")), "miner_cpu": _num(met.get("miner_cpu")),
                "others": _num(met.get("others_cpu")), "cpu_temp": _num(met.get("cpu_temp")), "gpu_temp": _num(met.get("gpu_temp")),
                "vm_over": _num(met.get("vm_overhead_cpu")), "src": met.get("cpu_src") or met.get("source"),
-               "win_cpu": _num(met.get("win_cpu_total")), "util": _num(met.get("win_util"))},
+               "win_cpu": _num(met.get("win_cpu_total")), "util": _num(met.get("win_util")),
+               "temp_src": met.get("cpu_temp_src"), "perf_limit": _num(met.get("perf_limit")), "max_freq": _num(met.get("max_freq_pct"))},
+        "diag": _diag(s, st, hw),
         "problems": problems[:10],
     }
     raw = json.dumps(body, separators=(",", ":"))

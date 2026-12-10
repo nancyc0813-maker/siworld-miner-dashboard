@@ -361,6 +361,12 @@ class Collector:
             out["threads_low"] = {"threads": th, "recommended": rec}
         # RandomX needs about 2 MiB of L3 cache per mining thread (RandomX README FAQ); more threads than the
         # cache can hold usually add nothing or slow the PC down. Only a suggestion: the user decides.
+        # memory nearly full while mining: the PC gets slow. Official needs (siworld.io/mining.html): fast mode
+        # 16 GiB installed, light 12 GiB. Suggest light only when running fast; the user decides.
+        hw = (st or {}).get("hardware") or {}
+        avail = hw.get("effective_available_memory_bytes") or hw.get("available_memory_bytes")
+        if running and isinstance(avail, (int, float)) and avail < 1.5 * 1024 ** 3:
+            out["mem_low"] = {"avail_gb": round(avail / 1024 ** 3, 1), "mode": (st or {}).get("randomx_mode")}
         l3 = l3_cache_kib()
         if running and th and l3:
             fit = max(1, l3 // 2048)
@@ -387,6 +393,7 @@ class Collector:
         if not ok:
             return False, msg
         tc = self.cfg["throttle"]
+        before = {"profile": tc.get("profile"), "enabled": tc.get("enabled")}
         if profile in ("smart", "max", "balanced", "eco"):
             tc["profile"] = profile
             tc["enabled"] = True
@@ -394,6 +401,10 @@ class Collector:
             tc["enabled"] = False
         self.cfg.data["setup_done"] = True
         self.cfg.save()
+        changes = [{"key": k, "from": before[k], "to": tc.get(k)} for k in before if before[k] != tc.get(k)]
+        if changes:     # the first-run wizard's choice goes into the log like any other settings change
+            self.broadcast("event", self.store.add_event("throttle", "info", {"action": "config", "profile": tc.get("profile"),
+                                                                              "enabled": tc.get("enabled"), "changes": changes, "source": "setup"}))
         if start:
             self.intentional_until = 0
         self.broadcast("event", self.store.add_event("control", "info", {"action": "setup", "value": "address %s…%s" % (address[:8], address[-4:])}))

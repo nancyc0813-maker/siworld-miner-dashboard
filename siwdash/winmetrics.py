@@ -22,6 +22,43 @@ public static class SiwIdle {
     if (!GetLastInputInfo(ref l)) return -1; return ((uint)Environment.TickCount - l.dwTime) / 1000.0; }
 }
 "@
+# 1.1.5: CPU temperature without installing anything. Windows lets only drivers read the CPU's sensors, so
+# this reads what a monitoring app the user ALREADY runs publishes: HWiNFO's shared memory (layout as
+# documented by namazso's HWiNFOSharedMem reimplementation), AIDA64's shared memory, or LibreHardwareMonitor /
+# OpenHardwareMonitor over WMI (below). Read only; nothing is installed or started.
+$tempOk = $true
+try { Add-Type -ReferencedAssemblies System.Core -TypeDefinition @"
+using System; using System.IO.MemoryMappedFiles; using System.Text; using System.Text.RegularExpressions;
+public static class SiwTemp {
+  public static double Hwinfo() {
+    try { using (var m = MemoryMappedFile.OpenExisting("Global\\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
+          using (var v = m.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read)) {
+      if (v.ReadUInt32(0) != 0x53695748u) return -1;
+      uint off = v.ReadUInt32(0x20), size = v.ReadUInt32(0x24), n = v.ReadUInt32(0x28);
+      if (size < 0x13C || n > 4096) return -1;
+      double best = -1; var name = new byte[128];
+      for (uint i = 0; i < n; i++) {
+        long e = off + (long)i * size;
+        if (v.ReadUInt32(e) != 1) continue;                       // 1 = temperature
+        v.ReadArray(e + 0x0C, name, 0, 128);
+        string s = Encoding.ASCII.GetString(name).Split('\0')[0];
+        if (!Regex.IsMatch(s, "^(CPU Package|CPU \\(Tctl/Tdie\\)|Core Max|CPU Die)", RegexOptions.IgnoreCase)) continue;
+        double t = v.ReadDouble(e + 0x11C);
+        if (t > 0 && t < 125 && t > best) best = t;
+      }
+      return best; } } catch { return -1; }
+  }
+  public static double Aida64() {
+    try { using (var m = MemoryMappedFile.OpenExisting("AIDA64_SensorValues", MemoryMappedFileRights.Read))
+          using (var v = m.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read)) {
+      int len = (int)Math.Min(v.Capacity, 65536); var b = new byte[len]; v.ReadArray(0, b, 0, len);
+      string x = Encoding.ASCII.GetString(b).Split('\0')[0];
+      var mm = Regex.Match(x, "<temp><id>(TCPUPKG|TCPU)</id><label>[^<]*</label><value>([0-9.]+)</value>");
+      if (mm.Success) return double.Parse(mm.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+      return -1; } } catch { return -1; }
+  }
+}
+"@ } catch { $tempOk = $false }
 $ncpu = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
 $totalMB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
 $paths = @('\Processor(_Total)\% Processor Time', '\Memory\Available MBytes', '\Process(vmmem*)\% Processor Time')
@@ -61,7 +98,9 @@ while ($true) {
   $o.vm_cpu = $vm / [math]::Max(1, $ncpu)
   if ($hvCim) { try { $o.hv_total = [double](Get-CimInstance -ClassName $hvClass -Filter "Name='_Total'" -ErrorAction Stop).PercentTotalRunTime } catch {} }
   # what Task Manager shows (frequency-scaled "utility"), for comparison in reports only
-  if ($utilOk) { try { $o.util = [double](Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'" -ErrorAction Stop).PercentProcessorUtility } catch { $utilOk = $false } }
+  # and whether Windows is holding the CPU below its full speed (heat or power limits): no driver needed
+  if ($utilOk) { try { $pi = Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'" -ErrorAction Stop
+    $o.util = [double]$pi.PercentProcessorUtility; $o.perf_limit = [double]$pi.PercentPerformanceLimit; $o.max_freq_pct = [double]$pi.PercentofMaximumFrequency } catch { $utilOk = $false } }
   # Same method as Task Manager: add up the processes on EACH engine, then take the busiest engine.
   # (Summing every instance of every engine/adapter over-counts: two 3D engines or iGPU+dGPU gave >100%.)
   $g = $null; try { $g = (Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage' -ErrorAction Stop).CounterSamples } catch {}
@@ -80,8 +119,12 @@ while ($true) {
     $o.gpu3d = [math]::Round([math]::Max(0, [math]::Min(100, [double]$mx)), 1)
   }
   $o.idle_s = [SiwIdle]::Seconds()
-  if ($lhm) { $t = Get-CimInstance -Namespace $lhm -ClassName Sensor -Filter "SensorType='Temperature'" | Where-Object { $_.Name -match 'CPU Package|Tctl|Core Max|CPU Core' } | Measure-Object Value -Maximum; if ($t.Count) { $o.cpu_temp = $t.Maximum; $o.cpu_temp_src = $lhm } }
-  elseif ($acpi) { $t = Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature | Measure-Object CurrentTemperature -Maximum; if ($t.Count) { $o.cpu_temp = [math]::Round($t.Maximum / 10 - 273.15, 1); $o.cpu_temp_src = 'acpi' } }
+  $nloop = [int]$nloop + 1
+  if (-not $lhm -and ($nloop % 15) -eq 0) { foreach ($ns in 'root/LibreHardwareMonitor','root/OpenHardwareMonitor') { if (Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue | Select-Object -First 1) { $lhm = $ns; break } } }
+  if ($tempOk) { $ht = [SiwTemp]::Hwinfo(); if ($ht -gt 0) { $o.cpu_temp = $ht; $o.cpu_temp_src = 'hwinfo' } else { $at = [SiwTemp]::Aida64(); if ($at -gt 0) { $o.cpu_temp = $at; $o.cpu_temp_src = 'aida64' } } }
+  if ($o.cpu_temp) { }
+  elseif ($lhm) { $t = Get-CimInstance -Namespace $lhm -ClassName Sensor -Filter "SensorType='Temperature'" | Where-Object { $_.Name -match 'CPU Package|Tctl|Core Max|CPU Core' } | Measure-Object Value -Maximum; if ($t.Count) { $o.cpu_temp = $t.Maximum; $o.cpu_temp_src = $lhm } }
+  elseif ($acpi) { $t = Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature | Measure-Object CurrentTemperature -Maximum; if ($t.Count -and ($t.Maximum / 10 - 273.15) -ge 30) { $o.cpu_temp = [math]::Round($t.Maximum / 10 - 273.15, 1); $o.cpu_temp_src = 'acpi' } }
   $o.ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   [Console]::Out.WriteLine(($o | ConvertTo-Json -Compress))
   [Console]::Out.Flush()
@@ -250,6 +293,12 @@ class MachineMetrics:
             out["gpu_temp"] = self.gpu["temp"]
             out["gpu_name"] = self.gpu["name"]
         out["cpu_temp"] = (w or {}).get("cpu_temp") if (w or {}).get("cpu_temp") is not None else (linux_system or {}).get("temp_c")
+        out["cpu_temp_src"] = (w or {}).get("cpu_temp_src") if (w or {}).get("cpu_temp") is not None else (
+            "linux" if (linux_system or {}).get("temp_c") is not None else None)
+        pl = (w or {}).get("perf_limit")
+        out["perf_limit"] = float(pl) if isinstance(pl, (int, float)) and 0 <= pl <= 100 else None
+        mf = (w or {}).get("max_freq_pct")
+        out["max_freq_pct"] = float(mf) if isinstance(mf, (int, float)) and 0 <= mf <= 400 else None
         # measured inside Linux, where the CPU limit is applied: used to check that the limit really holds
         out["miner_proc_pct"] = proc.get("cpu_pct")
         out["linux_ncpu"] = len((linux_system or {}).get("cores") or []) or os.cpu_count()

@@ -474,7 +474,7 @@ class Throttle:
     def start_selftest(self, step_s=None, levels=None):
         if self.selftest and self.selftest.get("state") == "running":
             return False, "already running"
-        step = int(step_s or self.SELFTEST_STEP_S)
+        step = max(self.SELFTEST_SKIP_S + 60, int(step_s or self.SELFTEST_STEP_S))   # at least a minute of measuring
         lv = list(levels) if levels else list(self.SELFTEST_LEVELS)
         self.selftest = {"state": "running", "started": time.time(), "step_s": step, "levels": lv, "i": -1, "results": []}
         self.log("selftest", {"text": "start %s" % ",".join("full" if x is None else "%d%%" % x for x in lv)})

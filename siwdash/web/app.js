@@ -129,7 +129,13 @@
 
   // "what have I mined": totals and per-day rows from the blocks this dashboard recorded
   function dayKey(ms) { const d = new Date(ms); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
-  function overCacheDismissed(oc) {
+  function dismissed(k, v) {
+  try { return localStorage.getItem('siwdash.keep.' + k) === String(v); } catch (e) { return false; }
+}
+function setDismissed(k, v) {
+  try { localStorage.setItem('siwdash.keep.' + k, String(v)); } catch (e) { /* ignore */ }
+}
+function overCacheDismissed(oc) {
   try { return localStorage.getItem('siwdash.keepThreads') === oc.threads + '/' + oc.fit; } catch (e) { return false; }
 }
 
@@ -173,6 +179,12 @@ function renderMined(blocks, eco) {
       ban.hidden = false; ban.className = 'banner info';
       ban.innerHTML = `${esc(t('thr_low', { n: hl.threads_low.threads, r: hl.threads_low.recommended }))} <button class="btn small" id="fixThreads" ${jobBusy ? 'disabled' : ''}>${esc(t('thr_fix', { r: hl.threads_low.recommended }))}</button>`;
       $('#fixThreads').onclick = () => control('threads', String(hl.threads_low.recommended), t('thr_fix', { r: hl.threads_low.recommended }), t('thr_fix_body'));
+    } else if (hl.mem_low && !dismissed('memLow', hl.mem_low.mode)) {
+      const ml = hl.mem_low;
+      ban.hidden = false; ban.className = 'banner info';
+      ban.innerHTML = `${esc(t('mem_low', { g: ml.avail_gb }))} ${ml.mode === 'fast' ? `<button class="btn small" id="fixMem" ${jobBusy ? 'disabled' : ''}>${esc(t('mem_light'))}</button>` : ''} <button class="btn small ghost" id="skipMem">${esc(t('thr_keep'))}</button>`;
+      if ($('#fixMem')) $('#fixMem').onclick = () => control('randomx', 'light', t('mem_light'), t('confirm_cfg_b'));
+      $('#skipMem').onclick = () => { setDismissed('memLow', ml.mode); ban.hidden = true; };
     } else if (hl.threads_over_cache && !overCacheDismissed(hl.threads_over_cache)) {
       const oc = hl.threads_over_cache;
       ban.hidden = false; ban.className = 'banner info';
@@ -545,7 +557,7 @@ function renderMined(blocks, eco) {
     if (d.action === 'mismatch') return t('a_mismatch') + ' · ' + t('mm_text', { a: d.allowed_cpus, u: d.used_cpus });
     if (d.action === 'config' && Array.isArray(d.changes)) {
       const ch = d.changes.map(c => t('cfg_from', { k: tf(CFG_LBL[c.key] || ('f_' + c.key), c.key), from: cfgVal(c.key, c.from), to: cfgVal(c.key, c.to) }));
-      return t('a_config') + (ch.length ? ' · ' + ch.join('；') : '') + ' · ' + t(d.source === 'panel' ? 'src_panel' : 'src_api');
+      return t('a_config') + (ch.length ? ' · ' + ch.join('；') : '') + ' · ' + t(d.source === 'panel' ? 'src_panel' : d.source === 'setup' ? 'src_setup' : 'src_api');
     }
     const a = tf('a_' + d.action, d.action);
     const r = (d.reason || '').split(',').filter(Boolean).map(x => tf('rs_' + x, x)).join(' · ');
@@ -581,7 +593,11 @@ function renderMined(blocks, eco) {
       ...(m.vm_overhead_cpu != null ? [['m_vmover', pct(m.vm_overhead_cpu), m.vm_overhead_cpu, false]] : []),
       ['m_measured', (th.check && th.check.measured_pct != null) ? th.check.measured_pct + '%' : NA(), th.check ? th.check.measured_pct : null, !!(th.check && th.check.state === 'over_limit')],
       ['m_gpu', pct(m.gpu), m.gpu, (th.reasons || []).includes('gpu_busy')],
-      ['m_ctemp', m.cpu_temp == null ? NA() : m.cpu_temp.toFixed(0) + ' °C', m.cpu_temp == null ? null : m.cpu_temp / 1.1, (th.reasons || []).includes('cpu_hot')],
+      m.cpu_temp != null
+        ? ['m_ctemp', m.cpu_temp.toFixed(0) + ' °C' + (m.cpu_temp_src ? ' · ' + tf('tsrc_' + m.cpu_temp_src, m.cpu_temp_src) : ''), m.cpu_temp / 1.1, (th.reasons || []).includes('cpu_hot')]
+        : m.perf_limit != null
+          ? ['m_cthrottle', m.perf_limit < 90 ? t('cthr_yes', { p: Math.round(m.perf_limit) }) : t('cthr_no'), 100 - m.perf_limit, m.perf_limit < 90]
+          : ['m_ctemp', NA(), null, false],
       ['m_gtemp', m.gpu_temp == null ? NA() : m.gpu_temp.toFixed(0) + ' °C', m.gpu_temp == null ? null : m.gpu_temp / 1.1, (th.reasons || []).includes('gpu_hot')],
       ['m_ram', bytes(m.mem_avail_bytes), m.mem_avail_bytes && m.mem_total_bytes ? 100 * m.mem_avail_bytes / m.mem_total_bytes : null, (th.reasons || []).includes('ram_low')],
       ['m_idle', m.idle_s == null ? NA() : dur(m.idle_s), m.idle_s == null ? null : Math.min(100, m.idle_s / (th.profile === 'smart' ? (th.smart_need_idle_s || cfg.smart_idle_s || 60) : (cfg.idle_minutes || 5) * 60) * 100), (th.reasons || []).includes('user_active')],
