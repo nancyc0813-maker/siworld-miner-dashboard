@@ -87,6 +87,8 @@ class Collector:
         self.clients = set()
         self.clients_lock = threading.Lock()
         self.logs = collections.deque(maxlen=4000)
+        # the miner's own last output lines (not systemd's), so a report can say WHY a miner does not start (1.1.6)
+        self.miner_tail = collections.deque(maxlen=5)
         self.log_id = 0
         self.snapshot = {}
         self.public = {"stats": None, "blocks": [], "error": None, "fetched": None}
@@ -243,6 +245,8 @@ class Collector:
         for e in self.miner.journal():
             lvl = "error" if e["prio"] is not None and e["prio"] <= 3 else ("warn" if e["prio"] == 4 else "info")
             self.add_log(e["ts_ms"], "journal", lvl, "%s: %s" % (e["ident"] or "", e["msg"]))
+            if (e["ident"] or "") != "systemd" and (e["msg"] or "").strip():
+                self.miner_tail.append(str(e["msg"]).strip())
         now = int(time.time() * 1000)
         for p in self.miner.miner_log():
             lvl = "warn" if parsers.is_watchdog_event(p) else "info"
@@ -349,6 +353,7 @@ class Collector:
             "health": self.health_view(st, local_h, tip),
             "miner_update": self.updater.view() if getattr(self, "updater", None) else None,
             "hotfix": self.hotfix.view() if getattr(self, "hotfix", None) else None,
+            "miner_tail": list(self.miner_tail),
             "report": self.reporter.view() if getattr(self, "reporter", None) else None,
         }
         return snap
@@ -547,7 +552,8 @@ class Collector:
         self.updater = MinerUpdater(self.cfg, self.miner, self.store, self.broadcast, self.stop_evt)
         threading.Thread(target=self.updater.loop, daemon=True).start()
         from .hotfix import HotUpdater
-        self.hotfix = HotUpdater(self.cfg, self.store, self.stop_evt, demo=self.miner.demo)
+        self.hotfix = HotUpdater(self.cfg, self.store, self.stop_evt, demo=self.miner.demo,
+                                 busy=lambda: bool(self.miner.job and self.miner.job.get("state") == "running"))
         threading.Thread(target=self.hotfix.loop, daemon=True).start()
         if not self.miner.demo:
             from .report import Reporter

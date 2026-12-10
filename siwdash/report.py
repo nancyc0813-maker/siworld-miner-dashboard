@@ -46,6 +46,17 @@ def _clean(text, n=120):
     return _SECRETS.sub("<x>", str(text))[:n]
 
 
+_LOG_SECRETS = re.compile(r"sivf1[0-9a-z]+|si1[0-9a-z]{20,}|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b|\b[0-9a-f]{32,}\b|"
+                          r"/home/[^\s/]+|/Users/[^\s/]+|[A-Za-z]:\\Users\\[^\s\\]+", re.I)
+
+
+def _clean_log(text, n=160):
+    """A miner output line for a report: no address, IP, key-like hex or user folder name; short."""
+    if not text:
+        return None
+    return _LOG_SECRETS.sub("<x>", str(text))[:n]
+
+
 def _diag(s, st, hw):
     """Why a PC is not mining: service state, restarts, memory, setup and the user's own stop (1.1.5)."""
     svc = s.get("service") or {}
@@ -58,7 +69,9 @@ def _diag(s, st, hw):
             "wd_restarts": st.get("watchdog_restarts"), "stall": bool(st.get("stall_alarm")),
             "prod_fail": _clean(st.get("production_failure"), 80),
             "err": _clean(s.get("status_error")), "user_stop": bool(s.get("intentional_stop")),
-            "configured": setup.get("configured"), "setup_done": setup.get("done")}
+            "configured": setup.get("configured"), "setup_done": setup.get("done"),
+            # only when not mining: the miner's last 3 output lines, scrubbed (1.1.6), to see why it does not start
+            "log": [_clean_log(x) for x in (s.get("miner_tail") or [])[-3:]] if st.get("phase") != "mining" else None}
 
 
 def build(snapshot, install_id, problems):

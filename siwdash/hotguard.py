@@ -108,6 +108,10 @@ def on_boot(app=None):
         return "ok"
     if not st.get("pending"):
         return "ok"
+    if st.get("swapped") is False:
+        # the swap was interrupted (power cut, error): never keep a half-applied patch
+        rollback(app, st)
+        return "rolled_back"
     st["boots"] = int(st.get("boots") or 0) + 1
     if st["boots"] > MAX_BOOTS:
         rollback(app, st)
@@ -130,22 +134,40 @@ def confirm(app=None):
     return False
 
 
-def watch(port, app=None, wait_s=None, attempts=3, fetch=None):
-    """Run in a thread after start: when a patch is pending, check our own API and confirm, else exit so the
-    service manager starts us again (each start counts toward the rollback)."""
+def start_deadline(app=None, seconds=None):
+    """Right after on_boot: if the pending patch is not confirmed in time (the dashboard hangs instead of
+    crashing), end the process so the service manager starts it again; each start counts toward the rollback."""
+    import threading
     app = app or app_dir()
     if not load(app).get("pending"):
         return None
-    import urllib.request
-    fetch = fetch or (lambda url: urllib.request.urlopen(url, timeout=10).read())  # nosec - our own localhost API
-    time.sleep(wait_s if wait_s is not None else int(os.environ.get("SIWDASH_HOTFIX_CONFIRM_S") or 90))  # env: tests only
-    for _ in range(attempts):
+    seconds = seconds if seconds is not None else int(os.environ.get("SIWDASH_HOTFIX_DEADLINE_S") or 300)  # env: tests
+
+    def run():
+        end = time.time() + seconds
+        while time.time() < end:
+            time.sleep(5)
+            if not load(app).get("pending"):
+                return
+        os._exit(75)
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t
+
+
+def watch(ready, app=None, wait_s=None, tries=10):
+    """In-process check (works with LAN mode and any bind address): once the dashboard has produced a snapshot,
+    keep the pending patch. If it never does, start_deadline() ends the process."""
+    app = app or app_dir()
+    if not load(app).get("pending"):
+        return None
+    time.sleep(wait_s if wait_s is not None else int(os.environ.get("SIWDASH_HOTFIX_CONFIRM_S") or 90))  # env: tests
+    for _ in range(tries):
         try:
-            body = json.loads(fetch("http://127.0.0.1:%d/api/snapshot" % port))
-            if isinstance(body, dict) and "ts" in body:
+            if ready():
                 confirm(app)
                 return True
-        except Exception:  # noqa: BLE001 - any failure means "not working yet"
+        except Exception:  # noqa: BLE001 - not working yet
             pass
         time.sleep(15)
-    os._exit(75)
+    return False

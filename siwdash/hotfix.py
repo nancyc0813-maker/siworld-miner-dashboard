@@ -38,6 +38,9 @@ FIRST_CHECK_S = 120
 INTERVAL_S = 600
 STAGE = ".hotfix-stage"
 PATH_RX = re.compile(r"^siwdash/[A-Za-z0-9_][A-Za-z0-9_./-]*$")
+EXTS = (".py", ".js", ".css", ".html", ".json", ".md", ".txt", ".svg")
+# a package or compiled module with a protected name would shadow the protected file itself
+PROTECTED_NAMES = ("__init__", "__main__", "hotguard")
 
 
 def _fetch(url, limit):
@@ -47,8 +50,13 @@ def _fetch(url, limit):
 
 
 def _path_ok(rel):
-    return (isinstance(rel, str) and PATH_RX.match(rel) is not None and ".." not in rel.split("/")
-            and "//" not in rel and not rel.endswith("/") and rel not in hotguard.PROTECTED)
+    if not (isinstance(rel, str) and PATH_RX.match(rel) and rel.endswith(EXTS)):
+        return False
+    parts = rel.split("/")
+    if ".." in parts or "" in parts or "__pycache__" in parts or rel in hotguard.PROTECTED:
+        return False
+    top = parts[1].split(".")[0]        # siwdash/<top>... : no hotguard/ package, no hotguard.xyz, no __main__/
+    return top not in PROTECTED_NAMES
 
 
 def check_and_apply(app, fetch=_fetch, pubkey_b64=PUBKEY_B64, version=__version__):
@@ -131,12 +139,14 @@ def check_and_apply(app, fetch=_fetch, pubkey_b64=PUBKEY_B64, version=__version_
     new_state = {"base": version, "patch": patch, "commit": commit, "pending": True, "boots": 0,
                  "prev_patch": int(st.get("patch") or 0), "replaced": replaced, "added": added,
                  "bad": st.get("bad") or [], "notes": man.get("notes") or {}, "applied_ts": int(time.time()),
-                 "prev_state": prev_state}
+                 "prev_state": prev_state, "swapped": False}
     hotguard.save(app, new_state)          # saved first: an interrupted swap is still rolled back
     for rel in files:
         dst = os.path.join(app, rel)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         os.replace(os.path.join(stage, rel), dst)
+    new_state["swapped"] = True
+    hotguard.save(app, new_state)
     shutil.rmtree(stage, ignore_errors=True)
     return {"applied": patch, "files": len(files)}
 
@@ -147,9 +157,11 @@ def restart_self():
 
 
 class HotUpdater:
-    def __init__(self, cfg, store, stop_evt, demo=False, app=None):
+    def __init__(self, cfg, store, stop_evt, demo=False, app=None, busy=None):
         self.cfg, self.store, self.stop_evt, self.demo = cfg, store, stop_evt, demo
         self.app = app or hotguard.app_dir()
+        # True while the dashboard runs a miner job (threads, mode, resync...): never restart in the middle of one
+        self.busy = busy or (lambda: False)
         self.state = {"checked": None, "result": None}
 
     def view(self):
@@ -158,6 +170,34 @@ class HotUpdater:
                 "pending": bool(st.get("pending")), "rolled_back": st.get("rolled_back"),
                 "checked": self.state["checked"], "result": self.state["result"]}
 
+    def _wait_idle(self, max_s=3600):
+        end = time.time() + max_s
+        while self.busy() and time.time() < end:
+            if self.stop_evt.wait(10):
+                return False
+        return not self.busy()
+
+    def check_once(self):
+        """One round; returns the result. Restarts the dashboard (not the miner) after a patch is applied."""
+        if self.busy():
+            r = {"skip": "a miner job is running; checking later"}
+        else:
+            try:
+                r = check_and_apply(self.app)
+            except Exception as e:  # noqa: BLE001 - never stop the update thread
+                r = {"error": "%s: %s" % (type(e).__name__, e)}
+        self.state.update(checked=int(time.time()), result=r)
+        if r.get("applied"):
+            try:
+                self.store.add_event("hotfix", "info", {"version": "%s.%d" % (__version__, r["applied"]),
+                                                        "files": r.get("files")})
+            except Exception:  # noqa: BLE001
+                pass
+            if self._wait_idle():      # a job that started during the download finishes first
+                time.sleep(1)
+                restart_self()
+        return r
+
     def loop(self):
         if self.demo or not self.cfg.get("auto_hotfix", True):
             return
@@ -165,15 +205,6 @@ class HotUpdater:
         if self.stop_evt.wait(first):
             return
         while not self.stop_evt.is_set():
-            r = check_and_apply(self.app)
-            self.state.update(checked=int(time.time()), result=r)
-            if r.get("applied"):
-                try:
-                    self.store.add_event("hotfix", "info", {"version": "%s.%d" % (__version__, r["applied"]),
-                                                            "files": r.get("files")})
-                except Exception:  # noqa: BLE001
-                    pass
-                time.sleep(1)
-                restart_self()
+            self.check_once()
             if self.stop_evt.wait(int(os.environ.get("SIWDASH_HOTFIX_INTERVAL_S") or INTERVAL_S + random.randint(0, 120))):
                 return

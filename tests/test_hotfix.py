@@ -175,7 +175,10 @@ class ManifestRules(Fixture):
 
     def test_paths_outside_dashboard_or_bootstrap_refused(self):
         for bad in ("scripts/install.sh", "siwdash/../x.py", "/etc/passwd", "siwdash/__init__.py",
-                    "siwdash/__main__.py", "siwdash/hotguard.py", "siwdash\\x.py", "siwdash/a b.py"):
+                    "siwdash/__main__.py", "siwdash/hotguard.py", "siwdash\\x.py", "siwdash/a b.py",
+                    # reviewer 1.1.6: a package, compiled module or cache file would shadow the protected guard
+                    "siwdash/hotguard/__init__.py", "siwdash/hotguard.so", "siwdash/__pycache__/hotguard.cpython-310.pyc",
+                    "siwdash/__main__/x.py", "siwdash/x.so", "siwdash/web//a.js"):
             self.publish(1, {bad: "X\n"})
             r = self.apply()
             self.assertIn("path", r["skip"], bad)
@@ -198,6 +201,58 @@ class ManifestRules(Fixture):
         r = self.apply()
         self.assertIn("error", r)
         self.assertEqual(self.read("siwdash/collector.py"), "OLD = 1\n")
+
+
+class ReviewFixes(Fixture):
+    def test_allowed_paths_still_work(self):
+        self.publish(1, {"siwdash/web/i18n.js": "x\n", "siwdash/web/app.css": "y\n", "siwdash/sub/__init__.py": "z\n"})
+        self.assertEqual(self.apply()["applied"], 1)
+
+    def test_interrupted_swap_is_undone_at_once(self):
+        self.publish(1, {"siwdash/collector.py": "HALF\n"})
+        self.apply()
+        st = hotguard.load(self.app)
+        st["swapped"] = False                      # as if power was cut in the middle of the swap
+        hotguard.save(self.app, st)
+        self.assertEqual(hotguard.on_boot(self.app), "rolled_back")
+        self.assertEqual(self.read("siwdash/collector.py"), "OLD = 1\n")
+
+    def test_busy_miner_job_blocks_apply(self):
+        import threading
+        self.publish(1, {"siwdash/collector.py": "NEW\n"})
+        u = hotfix.HotUpdater({}, None, threading.Event(), app=self.app, busy=lambda: True)
+        r = u.check_once()
+        self.assertIn("miner job", r["skip"])
+        self.assertEqual(self.read("siwdash/collector.py"), "OLD = 1\n")
+
+    def test_watch_confirms_in_process_without_http(self):
+        self.publish(1, {"siwdash/collector.py": "NEW\n"})
+        self.apply()
+        self.assertTrue(hotguard.watch(lambda: True, app=self.app, wait_s=0))
+        self.assertFalse(hotguard.load(self.app)["pending"])
+
+    def test_watch_does_not_confirm_when_never_ready(self):
+        self.publish(1, {"siwdash/collector.py": "NEW\n"})
+        self.apply()
+        import unittest.mock as m
+        with m.patch.object(hotguard.time, "sleep", lambda s: None):
+            self.assertFalse(hotguard.watch(lambda: False, app=self.app, wait_s=0, tries=2))
+        self.assertTrue(hotguard.load(self.app)["pending"])
+
+
+class ReportLog(unittest.TestCase):
+    def test_miner_lines_scrubbed_and_only_when_not_mining(self):
+        from siwdash import report
+        line = ("Error: /home/usernancy/.x/chain.redb exists; peer 13.228.247.215:40201 "
+                "sivf1ahjyuzsqqq si1pant7whzrl9x04phkaqcmhuwlhs3r0z a58323fabfb873fc70a7402dd48ff23c9cca3e88186fc859ba4b90b033ea405f")
+        snap = {"status": {"phase": "stopped"}, "miner_tail": ["a", "b", line]}
+        log = report.build(snap, "id", [])["diag"]["log"]
+        self.assertEqual(len(log), 3)
+        for secret in ("usernancy", "13.228.247.215", "sivf1", "si1pant", "a58323fa"):
+            self.assertNotIn(secret, log[2])
+        self.assertIn("chain.redb exists", log[2])
+        snap["status"]["phase"] = "mining"
+        self.assertIsNone(report.build(snap, "id", [])["diag"]["log"])
 
 
 class BootGuard(Fixture):
