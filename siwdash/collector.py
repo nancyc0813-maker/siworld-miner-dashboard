@@ -1,5 +1,6 @@
 """Polls the miner, keeps history, evaluates alerts and broadcasts snapshots to the browser."""
 import collections
+import glob
 import json
 import os
 import threading
@@ -356,6 +357,11 @@ class Collector:
         if not mins or not h0 or h0.get("minutes", 0) < mins:
             return False
         now = now or time.time()
+        # automatic only once per PC: if an earlier resync's kept data already exists, leave it to the user's button
+        # (a PC that is still stuck after one fresh start has another problem, and each kept copy takes disk space)
+        home = getattr(self.miner, "home", None)
+        if home and glob.glob(home.rstrip("/") + ".stuck-*"):
+            return False
         last = float(self.store.kv_get("auto_resync_at") or 0)
         if (last and now - last < 86400) or (self.miner.job and self.miner.job.get("state") == "running"):
             return False

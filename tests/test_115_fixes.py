@@ -125,7 +125,7 @@ class AutoResyncTests(unittest.TestCase):
         c.store.kv_set.side_effect = kv.__setitem__
         c.store.add_event.return_value = {}
         c.broadcast = lambda *a: None
-        c.miner = mock.Mock(job=None)
+        c.miner = mock.Mock(job=None, home="/nonexistent/siworld-node")
         c.calls = []
         c.control = lambda a, v: (c.calls.append(a), (True, "started"))[1]
         return c
@@ -143,6 +143,13 @@ class AutoResyncTests(unittest.TestCase):
         c = self.make()
         c.miner.job = {"state": "running"}
         self.assertFalse(c.auto_resync({"stuck_h0": {"minutes": 120}}, now=5000))
+
+    def test_only_once_per_pc(self):
+        c = self.make()
+        with tempfile.TemporaryDirectory() as d:
+            c.miner.home = os.path.join(d, "node")
+            os.makedirs(c.miner.home + ".stuck-20261210-120000")
+            self.assertFalse(c.auto_resync({"stuck_h0": {"minutes": 500}}, now=500000))
 
     def test_off_when_set_to_zero(self):
         c = self.make()
