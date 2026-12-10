@@ -38,6 +38,7 @@
   </nav>
   <div class="top-right">
     <span id="demoBadge" class="badge demo" hidden>DEMO</span>
+    <span id="tempChip" class="pill" hidden></span>
     <span id="statePill" class="pill"><i class="dot"></i><b id="stateText">…</b></span>
     <span id="live" class="live" title="SSE"><i></i><span id="liveText">LIVE</span></span>
     <button class="btn small" id="wnTop" data-i18n="wn_history">更新紀錄</button>
@@ -163,6 +164,7 @@
           <div class="hint small" id="thMeta"></div>
         </div>
         <div class="th-metrics" id="thMetrics"></div>
+        <div class="row-between" id="tempBox" hidden><span class="hint" id="tempText"></span><span><button class="btn small" id="tempOn" hidden></button> <button class="btn small ghost" id="tempOff" hidden></button></span></div>
         <div class="th-chart">
           <div class="cc-head"><span data-i18n="core_grid">礦工環境核心（WSL）</span><b class="mono" id="ccAvg"></b></div>
           <div class="cc-grid" id="thCores"></div>

@@ -121,7 +121,10 @@ while ($true) {
   $o.idle_s = [SiwIdle]::Seconds()
   $nloop = [int]$nloop + 1
   if (-not $lhm -and ($nloop % 15) -eq 0) { foreach ($ns in 'root/LibreHardwareMonitor','root/OpenHardwareMonitor') { if (Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue | Select-Object -First 1) { $lhm = $ns; break } } }
-  if ($tempOk) { $ht = [SiwTemp]::Hwinfo(); if ($ht -gt 0) { $o.cpu_temp = $ht; $o.cpu_temp_src = 'hwinfo' } else { $at = [SiwTemp]::Aida64(); if ($at -gt 0) { $o.cpu_temp = $at; $o.cpu_temp_src = 'aida64' } } }
+  # 1.1.7: the dashboard's own temperature component (SYSTEM task, see siwdash/wintemp) comes first when fresh
+  $own = Join-Path $env:ProgramData 'SIWORLD Miner\cpu-temp.json'
+  if (Test-Path $own) { try { $j = Get-Content $own -Raw | ConvertFrom-Json; if ($j.temp -and (([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - $j.ts) -lt 20000)) { $o.cpu_temp = [double]$j.temp; $o.cpu_temp_src = 'siwtemp' } } catch {} }
+  if ($tempOk -and -not $o.cpu_temp) { $ht = [SiwTemp]::Hwinfo(); if ($ht -gt 0) { $o.cpu_temp = $ht; $o.cpu_temp_src = 'hwinfo' } else { $at = [SiwTemp]::Aida64(); if ($at -gt 0) { $o.cpu_temp = $at; $o.cpu_temp_src = 'aida64' } } }
   if ($o.cpu_temp) { }
   elseif ($lhm) { $t = Get-CimInstance -Namespace $lhm -ClassName Sensor -Filter "SensorType='Temperature'" | Where-Object { $_.Name -match 'CPU Package|Tctl|Core Max|CPU Core' } | Measure-Object Value -Maximum; if ($t.Count) { $o.cpu_temp = $t.Maximum; $o.cpu_temp_src = $lhm } }
   elseif ($acpi) { $t = Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature | Measure-Object CurrentTemperature -Maximum; if ($t.Count -and ($t.Maximum / 10 - 273.15) -ge 30) { $o.cpu_temp = [math]::Round($t.Maximum / 10 - 273.15, 1); $o.cpu_temp_src = 'acpi' } }
