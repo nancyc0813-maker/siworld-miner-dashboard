@@ -1,0 +1,251 @@
+"""1.1.6 hot update: a signed manifest replaces dashboard files in minutes, with no installer build.
+
+Covers the pure-Python Ed25519 check (RFC 8032 vectors, the app's real key, random keys against the
+`cryptography` library), the manifest rules, the file swap, and the boot guard that rolls a bad patch back."""
+import base64
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+import unittest
+
+from siwdash import ed25519, hotguard, hotfix
+
+RFC = [  # RFC 8032 section 7.1, TEST 1-3 (public key, message, signature)
+    ("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "",
+     "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"),
+    ("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", "72",
+     "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"),
+    ("fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025", "af82",
+     "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"),
+]
+APP_SIG = "4p9Lc/nxMXtbgZ1i9YHaS4xVmqAYafPvZAXDtEXDe5AZFs4yGboddobwh8SPZIz4+XfYG12jHzPa7Tqvpmx7Bw=="  # of b"abc  test\n"
+
+
+class Ed25519Verify(unittest.TestCase):
+    def test_rfc_vectors(self):
+        for pub, msg, sig in RFC:
+            self.assertTrue(ed25519.verify(bytes.fromhex(pub), bytes.fromhex(msg), bytes.fromhex(sig)))
+
+    def test_rfc_vectors_reject_changes(self):
+        for pub, msg, sig in RFC:
+            m = bytes.fromhex(msg) + b"x"
+            self.assertFalse(ed25519.verify(bytes.fromhex(pub), m, bytes.fromhex(sig)))
+            s = bytearray(bytes.fromhex(sig))
+            s[5] ^= 1
+            self.assertFalse(ed25519.verify(bytes.fromhex(pub), bytes.fromhex(msg), bytes(s)))
+
+    def test_app_key(self):
+        pub = base64.b64decode(hotfix.PUBKEY_B64)
+        self.assertTrue(ed25519.verify(pub, b"abc  test\n", base64.b64decode(APP_SIG)))
+        self.assertFalse(ed25519.verify(pub, b"abc  test2\n", base64.b64decode(APP_SIG)))
+
+    def test_same_key_as_desktop_app(self):
+        rs = open(os.path.join(os.path.dirname(__file__), "..", "desktop", "src-tauri", "src", "common.rs")).read()
+        self.assertIn('"%s"' % hotfix.PUBKEY_B64, rs)
+
+    def test_bad_lengths_and_high_s(self):
+        pub = base64.b64decode(hotfix.PUBKEY_B64)
+        sig = base64.b64decode(APP_SIG)
+        self.assertFalse(ed25519.verify(pub[:31], b"abc  test\n", sig))
+        self.assertFalse(ed25519.verify(pub, b"abc  test\n", sig[:63]))
+        s = int.from_bytes(sig[32:], "little") + ed25519.q   # malleated S >= q must be refused
+        if s < 2 ** 256:
+            self.assertFalse(ed25519.verify(pub, b"abc  test\n", sig[:32] + s.to_bytes(32, "little")))
+
+    def test_against_cryptography(self):
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            from cryptography.hazmat.primitives import serialization as ser
+        except ImportError:
+            self.skipTest("cryptography not installed")
+        for i in range(12):
+            k = Ed25519PrivateKey.generate()
+            pub = k.public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw)
+            msg = os.urandom(i * 37)
+            sig = k.sign(msg)
+            self.assertTrue(ed25519.verify(pub, msg, sig))
+            self.assertFalse(ed25519.verify(pub, msg + b"!", sig))
+
+
+def _keypair():
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization as ser
+    k = Ed25519PrivateKey.generate()
+    return k, base64.b64encode(k.public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw)).decode()
+
+
+class Fixture(unittest.TestCase):
+    """An installed app dir (app/siwdash/...) and a fake remote that serves a signed manifest and files."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.app = os.path.join(self.tmp, "app")
+        os.makedirs(os.path.join(self.app, "siwdash", "web"))
+        self.write("siwdash/__init__.py", '__version__ = "1.1.6"\n')
+        self.write("siwdash/collector.py", "OLD = 1\n")
+        self.write("siwdash/web/app.js", "old js\n")
+        self.key, self.pub = _keypair()
+        self.remote = {}
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write(self, rel, text):
+        p = os.path.join(self.app, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p, "w").write(text)
+
+    def read(self, rel):
+        return open(os.path.join(self.app, rel)).read()
+
+    def publish(self, patch, files, base="1.1.6", commit="c" * 40, sign_with=None, tamper=None, extra=None):
+        man = {"base": base, "patch": patch, "commit": commit,
+               "files": {rel: hashlib.sha256(data.encode()).hexdigest() for rel, data in files.items()},
+               "notes": {"zh": ["測試修正"], "zh-CN": ["测试修正"], "en": ["test fix"]}}
+        man.update(extra or {})
+        raw = json.dumps(man).encode()
+        sig = base64.b64encode((sign_with or self.key).sign(raw)).decode()
+        self.remote = {hotfix.MANIFEST_URL: raw, hotfix.MANIFEST_URL + ".sig": sig.encode()}
+        for rel, data in files.items():
+            self.remote[hotfix.FILE_URL % {"commit": commit, "path": rel}] = (tamper or {}).get(rel, data).encode()
+
+    def fetch(self, url, limit):
+        if url not in self.remote:
+            raise OSError("404 " + url)
+        return self.remote[url][:limit + 1]
+
+    def apply(self):
+        return hotfix.check_and_apply(self.app, fetch=self.fetch, pubkey_b64=self.pub, version="1.1.6")
+
+
+class ManifestRules(Fixture):
+    def test_applies_signed_patch(self):
+        self.publish(1, {"siwdash/collector.py": "NEW = 2\n", "siwdash/web/app.js": "new js\n"})
+        r = self.apply()
+        self.assertEqual(r["applied"], 1, r)
+        self.assertEqual(self.read("siwdash/collector.py"), "NEW = 2\n")
+        self.assertEqual(self.read("siwdash/web/app.js"), "new js\n")
+        st = hotguard.load(self.app)
+        self.assertEqual((st["patch"], st["base"], st["pending"]), (1, "1.1.6", True))
+        self.assertEqual(hotguard.effective_version(self.app, "1.1.6"), "1.1.6.1")
+
+    def test_new_file_is_allowed_and_recorded(self):
+        self.publish(1, {"siwdash/newmod.py": "X = 1\n"})
+        self.assertEqual(self.apply()["applied"], 1)
+        self.assertEqual(hotguard.load(self.app)["added"], ["siwdash/newmod.py"])
+
+    def test_wrong_key_refused(self):
+        other, _ = _keypair()
+        self.publish(1, {"siwdash/collector.py": "EVIL\n"}, sign_with=other)
+        r = self.apply()
+        self.assertIsNone(r.get("applied"))
+        self.assertIn("signature", r["skip"])
+        self.assertEqual(self.read("siwdash/collector.py"), "OLD = 1\n")
+
+    def test_tampered_file_refused_and_nothing_changed(self):
+        self.publish(1, {"siwdash/collector.py": "NEW = 2\n", "siwdash/web/app.js": "new js\n"},
+                     tamper={"siwdash/web/app.js": "evil js\n"})
+        r = self.apply()
+        self.assertIn("sha256", r["skip"])
+        self.assertEqual(self.read("siwdash/collector.py"), "OLD = 1\n")   # all or nothing
+        self.assertEqual(self.read("siwdash/web/app.js"), "old js\n")
+
+    def test_other_base_version_ignored(self):
+        self.publish(1, {"siwdash/collector.py": "NEW\n"}, base="1.1.5")
+        self.assertIn("base", self.apply()["skip"])
+        self.assertEqual(self.read("siwdash/collector.py"), "OLD = 1\n")
+
+    def test_same_or_older_patch_ignored(self):
+        self.publish(2, {"siwdash/collector.py": "P2\n"})
+        self.assertEqual(self.apply()["applied"], 2)
+        hotguard.confirm(self.app)
+        self.publish(2, {"siwdash/collector.py": "P2b\n"})
+        self.assertIn("not newer", self.apply()["skip"])
+        self.publish(1, {"siwdash/collector.py": "P1\n"})
+        self.assertIn("not newer", self.apply()["skip"])
+        self.assertEqual(self.read("siwdash/collector.py"), "P2\n")
+
+    def test_waits_while_previous_patch_unconfirmed(self):
+        self.publish(1, {"siwdash/collector.py": "P1\n"})
+        self.apply()
+        self.publish(2, {"siwdash/collector.py": "P2\n"})
+        self.assertIn("pending", self.apply()["skip"])
+
+    def test_paths_outside_dashboard_or_bootstrap_refused(self):
+        for bad in ("scripts/install.sh", "siwdash/../x.py", "/etc/passwd", "siwdash/__init__.py",
+                    "siwdash/__main__.py", "siwdash/hotguard.py", "siwdash\\x.py", "siwdash/a b.py"):
+            self.publish(1, {bad: "X\n"})
+            r = self.apply()
+            self.assertIn("path", r["skip"], bad)
+        self.assertEqual(self.read("siwdash/__init__.py"), '__version__ = "1.1.6"\n')
+
+    def test_too_many_files_refused(self):
+        self.publish(1, {"siwdash/f%d.py" % i: "x\n" for i in range(hotfix.MAX_FILES + 1)})
+        self.assertIn("too many", self.apply()["skip"])
+
+    def test_patch_that_failed_before_is_not_retried(self):
+        self.publish(1, {"siwdash/collector.py": "BAD\n"})
+        self.apply()
+        for _ in range(hotguard.MAX_BOOTS + 1):
+            hotguard.on_boot(self.app)
+        self.assertEqual(self.read("siwdash/collector.py"), "OLD = 1\n")
+        self.assertIn("failed before", self.apply()["skip"])
+
+    def test_no_manifest_is_quiet(self):
+        self.remote = {}
+        r = self.apply()
+        self.assertIn("error", r)
+        self.assertEqual(self.read("siwdash/collector.py"), "OLD = 1\n")
+
+
+class BootGuard(Fixture):
+    def test_rolls_back_after_failed_boots(self):
+        self.publish(1, {"siwdash/collector.py": "BROKEN\n", "siwdash/newmod.py": "N\n"})
+        self.apply()
+        for _ in range(hotguard.MAX_BOOTS):
+            self.assertEqual(hotguard.on_boot(self.app), "trying")
+        self.assertEqual(hotguard.on_boot(self.app), "rolled_back")
+        self.assertEqual(self.read("siwdash/collector.py"), "OLD = 1\n")
+        self.assertFalse(os.path.exists(os.path.join(self.app, "siwdash", "newmod.py")))
+        st = hotguard.load(self.app)
+        self.assertEqual((st["patch"], st["pending"], st["bad"]), (0, False, [1]))
+        self.assertEqual(hotguard.effective_version(self.app, "1.1.6"), "1.1.6")
+
+    def test_confirm_keeps_patch(self):
+        self.publish(1, {"siwdash/collector.py": "GOOD\n"})
+        self.apply()
+        hotguard.on_boot(self.app)
+        hotguard.confirm(self.app)
+        for _ in range(5):
+            self.assertEqual(hotguard.on_boot(self.app), "ok")
+        self.assertEqual(self.read("siwdash/collector.py"), "GOOD\n")
+
+    def test_second_patch_rollback_returns_to_first(self):
+        self.publish(1, {"siwdash/collector.py": "P1\n"})
+        self.apply()
+        hotguard.confirm(self.app)
+        self.publish(2, {"siwdash/collector.py": "P2 BROKEN\n"})
+        self.apply()
+        for _ in range(hotguard.MAX_BOOTS + 1):
+            hotguard.on_boot(self.app)
+        self.assertEqual(self.read("siwdash/collector.py"), "P1\n")
+        self.assertEqual(hotguard.load(self.app)["patch"], 1)
+
+    def test_new_installer_resets_state(self):
+        self.publish(1, {"siwdash/collector.py": "P1\n"})
+        self.apply()
+        hotguard.confirm(self.app)
+        self.write("siwdash/__init__.py", '__version__ = "1.1.7"\n')   # the app installed a new full version
+        self.assertEqual(hotguard.on_boot(self.app), "ok")
+        self.assertEqual(hotguard.effective_version(self.app, "1.1.7"), "1.1.7")
+        self.assertEqual(hotguard.load(self.app)["patch"], 0)
+
+    def test_no_state_is_ok(self):
+        self.assertEqual(hotguard.on_boot(self.app), "ok")
+        self.assertEqual(hotguard.effective_version(self.app, "1.1.6"), "1.1.6")
+
+
+if __name__ == "__main__":
+    unittest.main()
