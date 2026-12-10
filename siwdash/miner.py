@@ -266,49 +266,49 @@ class RealMiner:
             return False, "unknown action"
         return self._start_job(action, value, steps)
 
+    # The official fix (SIWORLD team, e-mail 2026-12-10): stop the miner, move ONLY these files from the folder that
+    # holds chain.redb into an old-data-<time> folder next to them (never delete), keep the configuration with the
+    # reward address as it is, start 0.1.1 again; it then starts from the latest signed checkpoint.
+    OFFICIAL_OLD_FILES = ("chain.redb", "chain-control.redb", "checkpoint-import.redb")
+
+    def chain_dirs(self):
+        """Folders holding the miner's chain data (chain.redb): the miner folder, its node/ folder or one level down."""
+        cands = [self.home, os.path.join(self.home, "node")] + sorted(glob.glob(os.path.join(self.home, "*")))
+        return [d for d in dict.fromkeys(cands) if os.path.isfile(os.path.join(d, "chain.redb"))]
+
     def _resync_steps(self):
-        """Official fix for a miner stuck at height 0 after an upgrade: stop it, keep the old data directory
-        (renamed, never deleted), configure a fresh directory with the SAME public address and reward mode,
-        keep the user's thread setting, start. Signed-checkpoint bootstrap then syncs the fresh directory."""
-        try:
-            with open(os.path.join(self.home, "miner.json")) as f:
-                old = json.load(f)
-        except (OSError, ValueError):
-            return "cannot read the miner configuration (miner.json)"
-        addr = str(old.get("address") or "")
-        if not validate_address(addr)[0]:
-            return "no full public address in the miner configuration"
-        mode = old.get("reward_mode") if old.get("reward_mode") in ("voyager", "holder") else "voyager"
-        state = {"backup": None}
+        """Official fix for a miner stuck at height 0 or exiting at start after the 0.1.0 -> 0.1.1 upgrade, exactly as
+        the SIWORLD team gave it: stop, move the three chain files aside (kept), configuration untouched, start."""
+        dirs = self.chain_dirs()
+        if not dirs:
+            return "no chain.redb in the miner folder: nothing to move"
         stop = self._config_steps(["--version"])[0][1]
 
         def move():
-            dst = "%s.stuck-%s" % (self.home.rstrip("/"), time.strftime("%Y%m%d-%H%M%S"))
-            try:
-                os.rename(self.home, dst)
-            except OSError as e:
-                return 1, "", str(e)
-            state["backup"] = dst
-            return 0, "old data kept at " + dst, ""
+            if self._is_active() or run(["pgrep", "-x", "siworld-miner"], timeout=10)[0] == 0:
+                return 1, "", "The miner is still running. Please stop it first."
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            moved = []
+            for d in dirs:
+                bk = os.path.join(d, "old-data-" + stamp)
+                try:
+                    os.makedirs(bk, exist_ok=True)
+                    for f in self.OFFICIAL_OLD_FILES:
+                        if os.path.exists(os.path.join(d, f)):
+                            os.rename(os.path.join(d, f), os.path.join(bk, f))
+                            moved.append(f)
+                except OSError as e:
+                    return 1, "", str(e)
+            return 0, "old files moved to %s: %s" % (", ".join(os.path.join(d, "old-data-" + stamp) for d in dirs),
+                                                     ", ".join(moved)), ""
 
-        def init():
-            args = ["config", "init", addr, "--reward-mode", mode] + (["--confirm-holder"] if mode == "holder" else [])
-            r = run([self.cfg.miner_bin] + args, timeout=60, env=self.env)
-            if r[0] != 0 and state["backup"] and not os.path.exists(os.path.join(self.home, "miner.json")):
-                import shutil
-                shutil.rmtree(self.home, ignore_errors=True)
-                os.rename(state["backup"], self.home)   # put the old directory back
-            return r
+        def start():
+            # after systemd gave up on a miner that kept exiting, start is refused until the failure is cleared
+            self._systemctl("reset-failed")
+            return self._systemctl("start")
 
-        def threads():
-            # keep the user's own thread setting; the official recommendation only when none was set
-            st, _ = self.status()
-            n = old.get("threads") or ((st or {}).get("hardware") or {}).get("recommended_threads") or 1
-            return run([self.cfg.miner_bin, "config", "threads", str(int(n))], timeout=30, env=self.env)
-
-        return [("stop miner", stop), ("keep old data (rename)", move),
-                ("siworld-miner config init <same address>", init), ("threads = same as before", threads),
-                ("start miner", lambda: self._systemctl("start"))]
+        return [("stop miner", stop), ("move chain.redb, chain-control.redb, checkpoint-import.redb aside (official fix)", move),
+                ("start miner", start)]
 
     def _config_steps(self, args, label=None):
         state = {"was_active": False}

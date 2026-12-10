@@ -1,3 +1,4 @@
+import glob
 """1.1.5: sync-stuck alert only when really behind, 'no block for a long time' alert, the real (wall-time)
 hashrate, and counting the miner's stops between blocks."""
 import collections
@@ -157,24 +158,94 @@ class AutoResyncTests(unittest.TestCase):
         self.assertFalse(c.auto_resync({"stuck_h0": {"minutes": 500}}, now=5000))
 
 
-class ResyncKeepsThreadsTests(unittest.TestCase):
-    def test_threads_step_keeps_the_users_setting(self):
-        import json as _json
+class OfficialResyncTests(unittest.TestCase):
+    """The SIWORLD team's fix (e-mail 2026-12-10), exactly: only chain.redb, chain-control.redb and
+    checkpoint-import.redb move into old-data-<time> next to them; nothing is deleted; miner.json is untouched."""
+
+    def make(self, d, sub="node"):
+        from siwdash import miner as M
+        home = os.path.join(d, "siworld-miner")
+        data = os.path.join(home, sub) if sub else home
+        os.makedirs(data)
+        for f in ("chain.redb", "chain-control.redb", "checkpoint-import.redb", "peers.redb"):
+            open(os.path.join(data, f), "w").write(f)
+        open(os.path.join(home, "miner.json"), "w").write('{"address": "sivf1x", "threads": 6}')
+        m = M.RealMiner.__new__(M.RealMiner)
+        m.home, m.env = home, {}
+        m.cfg = {"service": "siworld-miner.service"}
+        m.calls = []
+        m._config_steps = lambda args, label=None: [("stop", lambda: (0, "", ""))]
+        m._systemctl = lambda a: (m.calls.append(a), (0, "", ""))[1]
+        m._is_active = lambda: False
+        return M, m, home, data
+
+    def test_moves_exactly_the_three_files_and_keeps_the_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            M, m, home, data = self.make(d)
+            with mock.patch.object(M, "run", return_value=(1, "", "")):     # pgrep: not running
+                steps = dict(M.RealMiner._resync_steps(m))
+                rc, out, _ = steps[[k for k in steps if "official fix" in k][0]]()
+                steps["start miner"]()
+            self.assertEqual(rc, 0, out)
+            bk = glob.glob(os.path.join(data, "old-data-*"))
+            self.assertEqual(len(bk), 1)
+            self.assertEqual(sorted(os.listdir(bk[0])), ["chain-control.redb", "chain.redb", "checkpoint-import.redb"])
+            self.assertTrue(os.path.exists(os.path.join(data, "peers.redb")))        # anything else stays
+            self.assertEqual(open(os.path.join(home, "miner.json")).read(), '{"address": "sivf1x", "threads": 6}')
+            self.assertEqual(m.calls, ["reset-failed", "start"])                     # a gave-up unit starts again
+
+    def test_chain_in_the_miner_folder_itself(self):
+        with tempfile.TemporaryDirectory() as d:
+            M, m, home, data = self.make(d, sub="")
+            self.assertEqual(M.RealMiner.chain_dirs(m), [home])
+
+    def test_refuses_while_the_miner_runs(self):
+        with tempfile.TemporaryDirectory() as d:
+            M, m, home, data = self.make(d)
+            with mock.patch.object(M, "run", return_value=(0, "123", "")):     # pgrep finds siworld-miner
+                steps = dict(M.RealMiner._resync_steps(m))
+                rc, _, err = steps[[k for k in steps if "official fix" in k][0]]()
+            self.assertEqual(rc, 1)
+            self.assertIn("still running", err)
+            self.assertTrue(os.path.exists(os.path.join(data, "chain.redb")))
+
+    def test_nothing_to_move(self):
         from siwdash import miner as M
         with tempfile.TemporaryDirectory() as d:
-            home = os.path.join(d, "node")
-            os.makedirs(home)
-            addr = "sivf1" + "q" * 100
-            with open(os.path.join(home, "miner.json"), "w") as f:
-                _json.dump({"address": addr, "reward_mode": "voyager", "threads": 4}, f)
             m = M.RealMiner.__new__(M.RealMiner)
-            m.home, m.env = home, {}
-            m.cfg = mock.Mock(miner_bin="/bin/true")
-            m.status = lambda: ({"hardware": {"recommended_threads": 10}}, None)
-            m._config_steps = lambda args, label=None: [("stop", lambda: (0, "", ""))]
-            m._systemctl = lambda a: (0, "", "")
-            with mock.patch.object(M, "validate_address", return_value=(True, "")), \
-                 mock.patch.object(M, "run", return_value=(0, "", "")) as run:
-                steps = M.RealMiner._resync_steps(m)
-                dict(steps)["threads = same as before"]()
-            self.assertEqual(run.call_args[0][0][-1], "4")
+            m.home = d
+            self.assertIsInstance(M.RealMiner._resync_steps(m), str)
+
+
+class StartFailAutoResyncTests(unittest.TestCase):
+    """Xeon E5-2686 case (2026-12-10): the miner exited with code 1 at every start until systemd gave up."""
+
+    def make(self):
+        return AutoResyncTests.make(self)
+
+    def failed(self, **kw):
+        s = {"service": {"active_state": "failed", "result": "exit-code", "n_restarts": 6},
+             "intentional_stop": False, "setup": {"configured": True}}
+        s.update(kw)
+        return s
+
+    def test_start_failure_runs_the_official_fix_once(self):
+        c = self.make()
+        self.assertTrue(c.auto_resync({}, now=1000, snap=self.failed()))
+        self.assertEqual(c.calls, ["resync"])
+        self.assertFalse(c.auto_resync({}, now=2000, snap=self.failed()))             # not again the same day
+
+    def test_not_for_a_miner_the_user_stopped_or_a_running_one(self):
+        c = self.make()
+        self.assertFalse(c.auto_resync({}, now=1000, snap=self.failed(intentional_stop=True)))
+        self.assertFalse(c.auto_resync({}, now=1000, snap={"service": {"active_state": "active", "result": "success"}}))
+        self.assertFalse(c.auto_resync({}, now=1000, snap=self.failed(setup={"configured": False})))
+        self.assertEqual(c.calls, [])
+
+    def test_once_per_pc_old_data_folder(self):
+        c = self.make()
+        with tempfile.TemporaryDirectory() as d:
+            c.miner.home = d
+            os.makedirs(os.path.join(d, "node", "old-data-20261210-190000"))
+            self.assertFalse(c.auto_resync({}, now=1000, snap=self.failed()))
+

@@ -389,19 +389,26 @@ class Collector:
         return snap
 
     # ---------- problems the user should fix (shown as banners with a one-click fix) ----------
-    def auto_resync(self, health, now=None):
-        """Stuck at height 0 for a long time (the official 0.1.0-data limitation): run the official fix without the
-        user having to find a button. Never for a miner the user stopped (it is not running, so no stuck_h0), at
-        most once a day, never while another control action runs."""
+    def auto_resync(self, health, now=None, snap=None):
+        """Run the official fix for 0.1.0 chain data (SIWORLD e-mail 2026-12-10) without the user having to find a
+        button, in both cases the team named: stuck at height 0 for a long time, or exiting at start until systemd
+        gives up (svc failed, exit code). Never for a miner the user stopped, never before setup, once per PC
+        (a kept old-data-*/.stuck-* folder means it was done), at most once a day, never during another action."""
         mins = int(self.cfg.get("auto_resync_minutes", 90) or 0)
+        if not mins:
+            return False
         h0 = (health or {}).get("stuck_h0")
-        if not mins or not h0 or h0.get("minutes", 0) < mins:
+        s = snap or {}
+        svc = s.get("service") or {}
+        start_fail = (svc.get("active_state") == "failed" and svc.get("result") == "exit-code"
+                      and not s.get("intentional_stop") and (s.get("setup") or {}).get("configured") is not False
+                      and bool(s))
+        if not (start_fail or (h0 and h0.get("minutes", 0) >= mins)):
             return False
         now = now or time.time()
-        # automatic only once per PC: if an earlier resync's kept data already exists, leave it to the user's button
-        # (a PC that is still stuck after one fresh start has another problem, and each kept copy takes disk space)
         home = getattr(self.miner, "home", None)
-        if home and glob.glob(home.rstrip("/") + ".stuck-*"):
+        if home and (glob.glob(home.rstrip("/") + ".stuck-*") or glob.glob(os.path.join(home, "old-data-*"))
+                     or glob.glob(os.path.join(home, "*", "old-data-*"))):
             return False
         last = float(self.store.kv_get("auto_resync_at") or 0)
         if (last and now - last < 86400) or (self.miner.job and self.miner.job.get("state") == "running"):
@@ -409,7 +416,9 @@ class Collector:
         self.store.kv_set("auto_resync_at", int(now))
         ok, msg = self.control("resync", None)
         self.broadcast("event", self.store.add_event("auto_resync", "warning" if ok else "error",
-                                                     {"minutes": h0.get("minutes"), "started": ok, "msg": msg}))
+                                                     {"why": "start_fail" if start_fail else "stuck_h0",
+                                                      "minutes": (h0 or {}).get("minutes"), "started": ok, "msg": msg,
+                                                      "log": list(getattr(self, "miner_tail", []))[-3:] if start_fail else None}))
         return ok
 
     def health_view(self, st, local_h, tip):
@@ -614,7 +623,7 @@ class Collector:
                 self.record(snap)
                 self.alerts.evaluate(snap)
                 if not self.miner.demo:
-                    self.auto_resync(snap.get("health"))
+                    self.auto_resync(snap.get("health"), snap=snap)
                 self.snapshot = snap
                 self.broadcast("snapshot", snap)
                 self.poll_logs()
