@@ -128,7 +128,7 @@ class AutoResyncTests(unittest.TestCase):
         c.broadcast = lambda *a: None
         c.miner = mock.Mock(job=None, home="/nonexistent/siworld-node")
         c.calls = []
-        c.control = lambda a, v: (c.calls.append(a), (True, "started"))[1]
+        c.control = lambda a, v, source="panel": (c.calls.append(a), (True, "started"))[1]
         return c
 
     def test_only_after_the_wait_and_once_a_day(self):
@@ -278,7 +278,7 @@ class StartFailAutoResyncTests(unittest.TestCase):
 
     def test_event_says_when_the_repair_did_not_run(self):
         c = self.make()
-        c.control = lambda a, v: (False, "no chain.redb in the miner folder: nothing to move")
+        c.control = lambda a, v, source="panel": (False, "no chain.redb in the miner folder: nothing to move")
         c.auto_resync({}, now=1000, snap=self.failed())
         self.assertEqual(c.store.add_event.call_args[0][0], "auto_resync_skip")
 
@@ -409,3 +409,15 @@ class AutoTuneTests(unittest.TestCase):
         c.auto_tune(self.snap(threads=6, rec=6, temp=90))
         self.assertEqual(c.cfg["throttle"]["max_temp_c"], 90)
         self.assertEqual(c.calls, [])                         # threads already right
+
+
+class HistoryTempTests(unittest.TestCase):
+    def test_temperature_is_kept_in_history(self):
+        import tempfile as _t
+        from siwdash.store import Store
+        st = Store(os.path.join(_t.mkdtemp(), "h.db"))
+        import time as _time
+        now = int(_time.time() * 1000)
+        st.add_sample({"ts": now - 1000, "cpu": 40, "temp": 91.0, "temp_avg": 86.5})
+        rows = st.history(60, 10)["rows"]
+        self.assertEqual((rows[-1]["temp"], rows[-1]["temp_avg"]), (91.0, 86.5))

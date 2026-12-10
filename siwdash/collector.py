@@ -478,7 +478,7 @@ class Collector:
         if self._miner_update_running():    # never at the same time as an official miner update
             return False
         self.store.kv_set("auto_resync_at", int(now))
-        ok, msg = self.control("resync", None)
+        ok, msg = self.control("resync", None, source="auto")
         self.broadcast("event", self.store.add_event("auto_resync" if ok else "auto_resync_skip", "warning" if ok else "error",
                                                      {"why": "start_fail" if start_fail else "stuck_h0",
                                                       "minutes": (h0 or {}).get("minutes"), "started": ok, "msg": msg,
@@ -516,7 +516,7 @@ class Collector:
         changes = []
         th = (rec.get("threads") or {}).get("value")
         if th and st.get("threads") and int(st["threads"]) != int(th):
-            ok, _msg = self.control("threads", str(th))
+            ok, _msg = self.control("threads", str(th), source="auto")
             if ok:
                 changes.append({"key": "threads", "from": st.get("threads"), "to": th})
         tc = self.cfg["throttle"]
@@ -691,6 +691,9 @@ class Collector:
             "rss": st.get("miner_rss_bytes") or snap["system"]["proc"]["rss"], "running": st.get("running"),
             "sys_cpu": (snap.get("throttle") or {}).get("metrics", {}).get("cpu_total"),
             "others": (snap.get("throttle") or {}).get("metrics", {}).get("others_cpu"),
+            # 1.1.7 (audit): CPU temperature kept with every sample (raw reading, and the 30 s average the throttle uses)
+            "temp": (snap.get("throttle") or {}).get("metrics", {}).get("cpu_temp"),
+            "temp_avg": (snap.get("throttle") or {}).get("cpu_temp_avg"),
             "level": None if not (snap.get("throttle") or {}).get("enabled") or (snap.get("throttle") or {}).get("status") in ("standby", "off")
             else (0 if snap["throttle"]["paused"] else (100 if snap["throttle"]["level"] is None else snap["throttle"]["level"])),
         })
@@ -782,7 +785,7 @@ class Collector:
                 self.add_log(int(time.time() * 1000), "dashboard", "error", "collector error: %s: %s" % (type(e).__name__, e))
             self.stop_evt.wait(max(1.0, float(self.cfg["poll_seconds"]) - (time.time() - t0)))
 
-    def control(self, action, value):
+    def control(self, action, value, source="panel"):
         st = (self.snapshot.get("status") or {})
         max_threads = (st.get("hardware") or {}).get("maximum_threads")
         ok, msg = self.miner.control(action, value, max_threads=max_threads)
@@ -791,5 +794,5 @@ class Collector:
                 self.intentional_until = time.time() + 600
             if action == "service" and value in ("stop", "start", "restart"):
                 self.store.kv_set("user_stopped", 1 if value == "stop" else 0)
-            self.broadcast("event", self.store.add_event("control", "info", {"action": action, "value": value}))
+            self.broadcast("event", self.store.add_event("control", "info", {"action": action, "value": value, "source": source}))
         return ok, msg

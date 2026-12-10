@@ -366,6 +366,36 @@ class Throttle:
         self._duty(level)
         return True, "duty-cycle %s" % ("off" if level is None else "%d%%" % level)
 
+    def _level_from_cgroup(self, m):
+        """The level matching the CPU limit now on the miner (cpu.max "quota period"), or None (no limit/unreadable)."""
+        raw = self._real_cpu_max_full()
+        if not raw or raw[0] == "max":
+            return None
+        try:
+            cpus = int(raw[0]) / float(raw[1])
+        except (ValueError, ZeroDivisionError, IndexError):
+            return None
+        ncpu = max(1, int(m.get("linux_ncpu") or os.cpu_count() or 1))
+        lv = int(round(cpus / miner_cpus(self.threads, ncpu) * 100))
+        return lv if 1 <= lv <= 100 else None
+
+    def _real_cpu_max_full(self):
+        if self.dry or self.mechanism != "cgroup":
+            return None
+        fn = self.__dict__.get("cpu_max_full_fn")
+        if fn:
+            return fn()
+        if self._real_cpu_max() is None:            # also finds the cgroup path
+            return None
+        cg = self.__dict__.get("_cg")
+        if not cg:
+            return None
+        try:
+            with open("/sys/fs/cgroup" + cg + "/cpu.max") as f:
+                return f.read().split()
+        except OSError:
+            return None
+
     def _real_cpu_max(self):
         """The limit systemd really put on the miner's cgroup: "max" (none) or a number; None if it cannot be read."""
         if self.dry or self.mechanism != "cgroup":
@@ -532,7 +562,9 @@ class Throttle:
             running_ok = svc_active and miner_running
             if self.stopped_by_throttle and svc_active:
                 self.stopped_by_throttle = False
-        if running_ok and m.get("syncing") and not self.stopped_by_throttle:
+        # (audit 2026-12-10 21:40: a paused miner reported "syncing" for a moment and the overheat pause was lifted
+        # without a trace) a pause holds through syncing; it ends only by its own resume rule
+        if running_ok and m.get("syncing") and not self.stopped_by_throttle and not self.paused:
             # starting / first sync: never limit it (official defaults); the limit applies once it mines
             self.status, self.reasons = "standby", ["miner_syncing"]
             if self.level is not None or self.paused or not self.__dict__.get("_lifted"):
@@ -561,6 +593,13 @@ class Throttle:
             # a quick restart (missed by this loop) removed the limit at start: put it back without logging
             self._set_quota(self.level if not self.paused else tc.get("pause_level", 1))
             self._asserted = now
+        if self.level is None and not self.paused and not self.__dict__.get("_adopted"):
+            # (audit: every dashboard start dropped the limit by 10 at once) a limit left in place by the previous
+            # dashboard is still in the miner's cgroup: take it as the current level, so a change from there glides
+            self._adopted = True
+            lv = self._level_from_cgroup(m)
+            if lv is not None:
+                self.level, self.last_change = lv, now - 3600
         target, pause, reasons, profile = decide(tc, m, self.state, now)
         self.profile, self.reasons = profile, reasons
         self._target = None if pause else target     # what the user's settings ask for right now (None = no limit)

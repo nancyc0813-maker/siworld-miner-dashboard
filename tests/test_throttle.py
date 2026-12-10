@@ -912,3 +912,26 @@ class SmoothedTemperatureTests(unittest.TestCase):
         self.assertEqual(th.level, 80)
         steps = [b - a for a, b in zip([90] + levels, levels)]
         self.assertTrue(all(abs(d) <= 2 for d in steps), levels)
+
+    def test_start_adopts_the_limit_left_in_the_cgroup_and_glides(self):
+        # audit: every dashboard start dropped 90 -> 80 at once
+        from siwdash import throttle as T
+        th = SmartTickTests.make(self, smart_active_cap=80, smart_idle_cap=90)
+        th.cpu_max_full_fn = lambda: ["108000", "20000"]          # 5.4 CPUs = 90 % of 6 threads
+        levels, clock = [], [10000.0]
+        th._apply = lambda lv, reasons: (levels.append(lv), setattr(th, "level", lv), setattr(th, "last_change", clock[0]))
+        for _ in range(30):
+            clock[0] += 3
+            with mock.patch.object(T.time, "time", return_value=clock[0]):
+                th.tick({"idle_s": None, "others_cpu": 0.0, "phase": "mining", "ncpu": 12, "linux_ncpu": 12}, True, True, threads=6)
+        self.assertEqual(levels[0], 88, levels)
+        self.assertTrue(all(abs(b - a) <= 2 for a, b in zip([90] + levels, levels)), levels)
+
+    def test_a_pause_holds_through_syncing(self):
+        th = SmartTickTests.make(self)
+        th.paused, th.level = True, None
+        lifted = []
+        th._set_quota = lambda lv: (lifted.append(lv), (True, ""))[1]
+        th.tick({"idle_s": 1, "others_cpu": 0.0, "syncing": True}, True, True, threads=6)
+        self.assertTrue(th.paused)
+        self.assertNotIn(None, lifted)                    # the pause limit may be re-asserted, never lifted
