@@ -1,14 +1,14 @@
 {
  "base": "1.1.7",
- "patch": 2,
- "commit": "de85fec6e884f893b10ef851922f36f09c43ea94",
+ "patch": 3,
+ "commit": "e1c10423b0fe400c907f0f398ae374f5d141ef74",
  "only": [
   "3508525618f04ff197a0c97e25a4a785"
  ],
  "files": {
   "siwdash/collector.py": "a3bec35a2a01262a6d792bfcbeeeb851eed3cde63eb02fc74098ef3f3551e44c",
   "siwdash/config.py": "21a9de13358439abbf3dd594ffce1b1604b173b6bf03fa04ef01b93748081ecd",
-  "siwdash/throttle.py": "f46d95d3fb6d26aa93524f93aeb26e640579a6a900c025bb3a0f99fa75bf3d01",
+  "siwdash/throttle.py": "ae2b29b15aa5681a890fbcf0393d98bd21cc62e3f0eec206281e5e009c88a939",
   "siwdash/web/app.css": "6765cf1f620782948a556f404930951cba84e458abbec2845c5c684b3ebab38c",
   "siwdash/web/app.js": "b09d6b05f59fb931c66dab89390e23db268ea9568ca327043206c810c2f0c273",
   "siwdash/web/i18n.js": "7e2ce100ca0167319cabeddb367826a4ba8e1c40741e9c97460059c3f743252e",
