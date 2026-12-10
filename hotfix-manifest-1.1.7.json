@@ -1,0 +1,22 @@
+{
+ "base": "1.1.7",
+ "patch": 1,
+ "commit": "cc8b28c0e3fb8a4e0b30f36bafed44b761f669d8",
+ "only": [
+  "3508525618f04ff197a0c97e25a4a785"
+ ],
+ "files": {
+  "siwdash/throttle.py": "70a48732a4a5dabe77bf7ef79e77ebbc485d23c2f6e3a595174e20e0159304d2"
+ },
+ "notes": {
+  "zh": [
+   "溫度接近上限時改成看平滑後的溫度，只在真的長時間接近上限才慢慢降 10%（每 10 秒 2%），涼下來再慢慢回來；不再因為溫度一下跳高就降 20%。"
+  ],
+  "zh-CN": [
+   "温度接近上限时改为看平滑后的温度，只在真的长时间接近上限才慢慢降 10%（每 10 秒 2%），凉下来再慢慢回来；不再因为温度一下跳高就降 20%。"
+  ],
+  "en": [
+   "Near the temperature limit the miner now follows a smoothed temperature: only sustained heat close to the limit eases it down 10 points (2 points every 10 s), and it comes back the same way; a short temperature spike no longer cuts 20 points."
+  ]
+ }
+}
