@@ -347,6 +347,24 @@ class Collector:
         return snap
 
     # ---------- problems the user should fix (shown as banners with a one-click fix) ----------
+    def auto_resync(self, health, now=None):
+        """Stuck at height 0 for a long time (the official 0.1.0-data limitation): run the official fix without the
+        user having to find a button. Never for a miner the user stopped (it is not running, so no stuck_h0), at
+        most once a day, never while another control action runs."""
+        mins = int(self.cfg.get("auto_resync_minutes", 90) or 0)
+        h0 = (health or {}).get("stuck_h0")
+        if not mins or not h0 or h0.get("minutes", 0) < mins:
+            return False
+        now = now or time.time()
+        last = float(self.store.kv_get("auto_resync_at") or 0)
+        if (last and now - last < 86400) or (self.miner.job and self.miner.job.get("state") == "running"):
+            return False
+        self.store.kv_set("auto_resync_at", int(now))
+        ok, msg = self.control("resync", None)
+        self.broadcast("event", self.store.add_event("auto_resync", "warning" if ok else "error",
+                                                     {"minutes": h0.get("minutes"), "started": ok, "msg": msg}))
+        return ok
+
     def health_view(self, st, local_h, tip):
         now = time.time()
         out = {}
@@ -544,6 +562,8 @@ class Collector:
                 snap = self.build_snapshot()
                 self.record(snap)
                 self.alerts.evaluate(snap)
+                if not self.miner.demo:
+                    self.auto_resync(snap.get("health"))
                 self.snapshot = snap
                 self.broadcast("snapshot", snap)
                 self.poll_logs()

@@ -113,3 +113,61 @@ class StopTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AutoResyncTests(unittest.TestCase):
+    def make(self):
+        c = Collector.__new__(Collector)
+        c.cfg = {"auto_resync_minutes": 90}
+        kv = {}
+        c.store = mock.Mock()
+        c.store.kv_get.side_effect = kv.get
+        c.store.kv_set.side_effect = kv.__setitem__
+        c.store.add_event.return_value = {}
+        c.broadcast = lambda *a: None
+        c.miner = mock.Mock(job=None)
+        c.calls = []
+        c.control = lambda a, v: (c.calls.append(a), (True, "started"))[1]
+        return c
+
+    def test_only_after_the_wait_and_once_a_day(self):
+        c = self.make()
+        self.assertFalse(c.auto_resync({"stuck_h0": {"minutes": 45}}, now=1000))      # first sync can take 30-40 min
+        self.assertFalse(c.auto_resync({}, now=1000))                                  # not stuck (or stopped by user)
+        self.assertTrue(c.auto_resync({"stuck_h0": {"minutes": 95}}, now=2000))
+        self.assertFalse(c.auto_resync({"stuck_h0": {"minutes": 200}}, now=2000 + 3600))   # not again the same day
+        self.assertTrue(c.auto_resync({"stuck_h0": {"minutes": 200}}, now=2000 + 90000))
+        self.assertEqual(c.calls, ["resync", "resync"])
+
+    def test_never_while_another_action_runs(self):
+        c = self.make()
+        c.miner.job = {"state": "running"}
+        self.assertFalse(c.auto_resync({"stuck_h0": {"minutes": 120}}, now=5000))
+
+    def test_off_when_set_to_zero(self):
+        c = self.make()
+        c.cfg["auto_resync_minutes"] = 0
+        self.assertFalse(c.auto_resync({"stuck_h0": {"minutes": 500}}, now=5000))
+
+
+class ResyncKeepsThreadsTests(unittest.TestCase):
+    def test_threads_step_keeps_the_users_setting(self):
+        import json as _json
+        from siwdash import miner as M
+        with tempfile.TemporaryDirectory() as d:
+            home = os.path.join(d, "node")
+            os.makedirs(home)
+            addr = "sivf1" + "q" * 100
+            with open(os.path.join(home, "miner.json"), "w") as f:
+                _json.dump({"address": addr, "reward_mode": "voyager", "threads": 4}, f)
+            m = M.RealMiner.__new__(M.RealMiner)
+            m.home, m.env = home, {}
+            m.cfg = mock.Mock(miner_bin="/bin/true")
+            m.status = lambda: ({"hardware": {"recommended_threads": 10}}, None)
+            m._config_steps = lambda args, label=None: [("stop", lambda: (0, "", ""))]
+            m._systemctl = lambda a: (0, "", "")
+            with mock.patch.object(M, "validate_address", return_value=(True, "")), \
+                 mock.patch.object(M, "run", return_value=(0, "", "")) as run:
+                steps = M.RealMiner._resync_steps(m)
+                dict(steps)["threads = same as before"]()
+            self.assertEqual(run.call_args[0][0][-1], "4")

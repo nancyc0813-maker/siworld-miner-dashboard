@@ -269,7 +269,7 @@ class RealMiner:
     def _resync_steps(self):
         """Official fix for a miner stuck at height 0 after an upgrade: stop it, keep the old data directory
         (renamed, never deleted), configure a fresh directory with the SAME public address and reward mode,
-        set the recommended threads, start. Signed-checkpoint bootstrap then syncs the fresh directory."""
+        keep the user's thread setting, start. Signed-checkpoint bootstrap then syncs the fresh directory."""
         try:
             with open(os.path.join(self.home, "miner.json")) as f:
                 old = json.load(f)
@@ -301,12 +301,13 @@ class RealMiner:
             return r
 
         def threads():
+            # keep the user's own thread setting; the official recommendation only when none was set
             st, _ = self.status()
-            n = ((st or {}).get("hardware") or {}).get("recommended_threads") or old.get("threads") or 1
+            n = old.get("threads") or ((st or {}).get("hardware") or {}).get("recommended_threads") or 1
             return run([self.cfg.miner_bin, "config", "threads", str(int(n))], timeout=30, env=self.env)
 
         return [("stop miner", stop), ("keep old data (rename)", move),
-                ("siworld-miner config init <same address>", init), ("threads = official recommendation", threads),
+                ("siworld-miner config init <same address>", init), ("threads = same as before", threads),
                 ("start miner", lambda: self._systemctl("start"))]
 
     def _config_steps(self, args, label=None):
