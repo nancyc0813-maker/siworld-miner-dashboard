@@ -123,33 +123,24 @@ SUSTAIN = 3
 # CPU slowing itself down (Windows "% Performance Limit", which drops when the CPU throttles for heat or power)
 # stands in for "too hot": the miner is lowered by SLOW_STEP points (never paused) until the CPU runs freely again.
 SLOW_ON_PCT, SLOW_OFF_PCT, SLOW_STEP = 90, 98, 20
-# 1.1.7 (temperature component): with a real CPU temperature the miner is eased down a little before the limit
-# instead of pausing at it. Measured on the owner's i7-8700 (2026-12-10): "CPU Package" jumps 84-91 C from one
-# reading to the next while mining, so the decision uses a smoothed temperature (about 30 s) and a narrow band
-# just under the limit: on at limit-WARM_BELOW, off under limit-WARM_OFF. The cut is WARM_STEP points and it is
-# applied and lifted with the same 2-points-per-10-s glide as the smart profile, so the fan does not surge.
-WARM_BELOW, WARM_OFF, WARM_STEP, TEMP_ALPHA = 3, 6, 10, 0.1
+# 1.1.7 (temperature component): a real CPU temperature never slows the miner down (owner 2026-12-10: "the
+# temperature jumps around, cutting the speed is no solution"). Her i7-8700 "CPU Package" reads 84-91 C from one
+# reading to the next while mining. The temperature shown and used is smoothed (about 30 s), and only the safety
+# net stays: the miner pauses when the SMOOTHED temperature has been at or over the user's limit for HOT_SUSTAIN
+# readings in a row (about a minute), never right after a start or on single spikes, and resumes once the
+# smoothed temperature is HOT_OFF degrees under the limit.
+TEMP_ALPHA, TEMP_WARMUP, HOT_SUSTAIN, HOT_OFF = 0.1, 10, 20, 5
 
 
 def _temp_ema(temp, state):
     """Smoothed CPU temperature (about 30 s at one reading every 3 s); None without a reading."""
     if temp is None:
-        state["temp_ema"] = None
+        state["temp_ema"], state["temp_n"] = None, 0
         return None
     ema = state.get("temp_ema")
     ema = float(temp) if ema is None else ema + TEMP_ALPHA * (float(temp) - ema)
-    state["temp_ema"] = ema
+    state["temp_ema"], state["temp_n"] = ema, state.get("temp_n", 0) + 1
     return ema
-
-
-def _warm(ema, limit, state):
-    on = bool(state.get("warm_on"))
-    if not on and ema >= limit - WARM_BELOW:
-        on = True
-    elif on and ema < limit - WARM_OFF:
-        on = False
-    state["warm_on"] = on
-    return on
 
 
 def _smart(tc, m, state, now):
@@ -234,7 +225,16 @@ def decide(tc, m, state, now):
     temp = m.get("cpu_temp")
     # the pause uses the smoothed temperature too: a package sensor jumps several degrees from one reading to the next
     temp_s = _temp_ema(temp, state)
-    if temp_s is not None and tc.get("max_temp_c") and temp_s >= tc["max_temp_c"]:
+    lim = tc.get("max_temp_c")
+    if temp_s is None or not lim:
+        state["hot_n"], state["hot_on"] = 0, False
+    elif state.get("hot_on"):
+        state["hot_on"] = temp_s >= lim - HOT_OFF          # resume only once it is clearly cooler
+    else:
+        hot = state.get("temp_n", 0) >= TEMP_WARMUP and temp_s >= lim
+        state["hot_n"] = state.get("hot_n", 0) + 1 if hot else 0
+        state["hot_on"] = state["hot_n"] >= HOT_SUSTAIN
+    if state.get("hot_on"):
         raw.append("cpu_hot")
     gtemp = m.get("gpu_temp")
     if gtemp is not None and tc.get("max_gpu_temp_c") and gtemp >= tc["max_gpu_temp_c"]:
@@ -281,12 +281,8 @@ def decide(tc, m, state, now):
     # Never when other programs are busy; while the user is at the PC at most 10 points over the smart cap.
     if temp is None and tc.get("max_temp_c") and _slowdown(m.get("perf_limit"), state):
         level, tag = max(floor, level - SLOW_STEP), tag + ["cpu_slowdown"]
-    elif temp is None:
-        state["warm_on"] = False                             # no reading: the slowdown signal above takes over
-    elif tc.get("max_temp_c") and _warm(temp_s, tc["max_temp_c"], state):
-        level, tag = max(floor, level - WARM_STEP), tag + ["cpu_warm"]
     if (m.get("phase") in VERIFY_PHASES and tc.get("verify_boost", True) and "others_busy" not in tag
-            and "cpu_slowdown" not in tag and "cpu_warm" not in tag):
+            and "cpu_slowdown" not in tag):
         need = min(int(95 * ncpu / mcpu), -(-400 // mcpu) + 2)
         if state.get("smart_mode") == "active":
             need = min(need, int(cap) + 10)
@@ -578,8 +574,7 @@ class Throttle:
                 # seconds, in both directions. Once started it continues until the level equals the current target,
                 # even if the target changes on the way (a short visit to the PC no longer leaves it stuck between).
                 gliding = self.__dict__.get("_glide", False)
-                smart_sw = ("idle_boost" in reasons or "user_active_share" in reasons or "light_use" in reasons
-                            or "cpu_warm" in reasons or bool(self.__dict__.get("_warm_prev")))
+                smart_sw = ("idle_boost" in reasons or "user_active_share" in reasons or "light_use" in reasons)
                 glide_ok = (target is not None and self.level is not None and smart_sw and abs(tgt - cur) <= RAMP_BIG
                             and not {"verify_boost", "cpu_slowdown", "others_busy"} & set(reasons))
                 if not glide_ok:
@@ -606,8 +601,6 @@ class Throttle:
                     self._apply(target, reasons)
                 elif target is None and self.level is not None and since >= tc.get("up_interval_s", 90):
                     self._apply(None, reasons)
-                # the way back from a temperature cut glides too (any profile), until the level reaches the target
-                self._warm_prev = "cpu_warm" in reasons or bool(self.__dict__.get("_glide") and self.__dict__.get("_warm_prev"))
         self.status = "paused" if self.paused else ("full" if self.level is None else "throttled")
         self._check_limit(m, now)
 
@@ -796,6 +789,7 @@ class Throttle:
                 "reasons": self.reasons, "mechanism": self.mechanism, "last_error": self.last_error,
                 "last_change": int(self.last_change * 1000) if self.last_change else None,
                 "others_ema": self.state.get("others_ema"), "metrics": self.last_metrics,
+                "cpu_temp_avg": None if self.state.get("temp_ema") is None else round(self.state["temp_ema"], 1),
                 "stopped_by_throttle": self.stopped_by_throttle, "cap": self._cap_view(tc),
                 "smart_need_idle_s": self.state.get("smart_need"),
                 "unit": "miner", "threads": self.threads, "check": dict(self.check), "selftest": self.selftest,

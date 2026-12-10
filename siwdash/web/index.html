@@ -169,8 +169,8 @@
         </div>
       </div>
       <!-- owner 2026-12-10: the settings come second, right under the state, not at the bottom -->
-      <details class="th-adv">
-        <summary data-i18n="advanced">進階設定與排程</summary>
+      <details class="th-adv" id="thAdv" open>
+        <summary><span class="adv-ico">⚙</span><b data-i18n="advanced">進階設定與排程</b><span class="adv-hint" id="advHint"></span><span class="adv-caret">▾</span></summary>
         <div class="th-form" id="thForm">
           <label><span data-i18n="f_smart_active">智能：你在用電腦時礦工上限（%）</span><input type="number" data-k="smart_active_cap" min="5" max="95"></label>
           <label><span data-i18n="f_smart_idle">智能：電腦閒置時礦工上限（%）</span><input type="number" data-k="smart_idle_cap" min="5" max="95"></label>

@@ -35,7 +35,7 @@
     $('#langBtn').textContent = LANG_BTN[S.lang] || 'EN'; $('#langBtn').setAttribute('aria-label', t('k_lang'));
     $('#wnLang').textContent = LANG_BTN[S.lang] || 'EN'; $('#wnLang').setAttribute('aria-label', t('k_lang'));
     renderRules(); fillThrottleForm(); if (S.snap) render(S.snap); renderTimeline(); renderLogs(true); if (S.chain) renderChain();
-    updFx(); (window.SIW ? SIW.onLang : []).forEach(f => f()); moveInd();
+    updFx(); (window.SIW ? SIW.onLang : []).forEach(f => f()); moveInd(); if (S.advHint) S.advHint();
   }
 
   // ---------- formatting ----------
@@ -462,14 +462,16 @@ function renderMined(blocks, eco) {
   function renderTemp(s) {
     const tc = s.temp_component, m = ((s.throttle || {}).metrics) || {};
     const chip = $('#tempChip');
-    chip.hidden = m.cpu_temp == null;
-    if (m.cpu_temp != null) chip.textContent = '🌡 ' + m.cpu_temp.toFixed(0) + '°C';
+    // 1.1.7: show the 30 s average (the package sensor jumps several degrees between readings)
+    const tAvg = (s.throttle || {}).cpu_temp_avg ?? m.cpu_temp;
+    chip.hidden = tAvg == null;
+    if (tAvg != null) { chip.textContent = '🌡 ' + tAvg.toFixed(0) + '°C'; chip.title = t('temp_avg_hint'); }
     const box = $('#tempBox');
     box.hidden = !(tc && tc.available);
     if (box.hidden) return;
     const msg = tempMsg(tc);
     $('#tempText').textContent = msg || (tc.installed
-      ? (tc.temp != null ? t('temp_ok', { c: tc.temp.toFixed(0), s: tc.sensor || '' }) : tc.age_s == null ? t('temp_partial') : t('temp_nosensor'))
+      ? (tc.temp != null ? t('temp_ok', { c: (tAvg ?? tc.temp).toFixed(0), s: tc.sensor || '' }) : tc.age_s == null ? t('temp_partial') : t('temp_nosensor'))
       : t('temp_offer'));
     const busy = (tc.job || {}).state === 'running';
     $('#tempOn').hidden = tc.installed || busy; $('#tempOn').textContent = t('temp_on');
@@ -669,7 +671,7 @@ function renderMined(blocks, eco) {
       ['m_measured', (th.check && th.check.measured_pct != null) ? th.check.measured_pct + '%' : NA(), th.check ? th.check.measured_pct : null, !!(th.check && th.check.state === 'over_limit')],
       ['m_gpu', pct(m.gpu), m.gpu, (th.reasons || []).includes('gpu_busy')],
       m.cpu_temp != null
-        ? ['m_ctemp', m.cpu_temp.toFixed(0) + ' °C' + (m.cpu_temp_src ? ' · ' + tf('tsrc_' + m.cpu_temp_src, m.cpu_temp_src) : ''), m.cpu_temp / 1.1, (th.reasons || []).includes('cpu_hot')]
+        ? ['m_ctemp', (th.cpu_temp_avg ?? m.cpu_temp).toFixed(0) + ' °C ' + t('temp_avg_short') + (m.cpu_temp_src ? ' · ' + tf('tsrc_' + m.cpu_temp_src, m.cpu_temp_src) : ''), (th.cpu_temp_avg ?? m.cpu_temp) / 1.1, (th.reasons || []).includes('cpu_hot')]
         : m.perf_limit != null
           ? ['m_cthrottle', m.perf_limit < 90 ? t('cthr_yes', { p: Math.round(m.perf_limit) }) : t('cthr_no'), 100 - m.perf_limit, m.perf_limit < 90]
           : ['m_ctemp', NA(), null, false],
@@ -747,6 +749,15 @@ function renderMined(blocks, eco) {
     const v = S.wnView; S.wnView = null;
     if (v && !v.history) { try { await api('/api/whatsnew/seen', {}); } catch (e) { /* shown again next time */ } }
   }
+  // advanced settings: open by default (new installs see them); a user who closes them keeps them closed
+  (function advPanel() {
+    const d = $('#thAdv'); if (!d) return;
+    let saved = null; try { saved = localStorage.getItem('siwdash.advOpen'); } catch (e) { /* ignore */ }
+    if (saved === '0') d.open = false;
+    const hint = () => { $('#advHint').textContent = t(d.open ? 'adv_hint_close' : 'adv_hint_open'); };
+    hint(); S.advHint = hint;
+    d.addEventListener('toggle', () => { try { localStorage.setItem('siwdash.advOpen', d.open ? '1' : '0'); } catch (e) { /* ignore */ } hint(); });
+  })();
   function goTo(where) {
     if (where === 'throttle') { showPage('throttle'); return; }
     if (where === 'huge_pages') {
