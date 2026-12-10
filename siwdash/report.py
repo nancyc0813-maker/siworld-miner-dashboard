@@ -62,7 +62,9 @@ def _tc(tc):
         return None
     j = tc.get("job") or {}
     return {"installed": tc.get("installed"), "temp": tc.get("temp"), "sensor": tc.get("sensor"),
-            "job": j.get("state"), "err": (j.get("error") or "")[:160] or None}
+            # only a short code (declined, blocked, the setup step that failed), never the message: it can hold
+            # Windows paths with the user's name
+            "job": j.get("state"), "code": str(j.get("code") or "")[:40] or None}
 
 
 def _app():

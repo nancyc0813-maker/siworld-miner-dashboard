@@ -26,6 +26,7 @@ function Get-Verified([string]$url, [string]$sha, [string]$dst) {
   if ($got -ne $sha) { Remove-Item -Force $dst; throw "SHA-256 mismatch for $url" }
 }
 $step = 'start'
+Remove-Item -Force $status -ErrorAction SilentlyContinue   # never leave an older result that could be read as this one
 try {
   if ($Action -eq 'remove') {
     $step = 'task'; Unregister-ScheduledTask -TaskName $TASK -Confirm:$false -ErrorAction SilentlyContinue
@@ -44,10 +45,17 @@ try {
   New-Item -ItemType Directory -Force $data, $app | Out-Null
   # the reader runs as SYSTEM: only administrators and SYSTEM may change its folder; everyone may read the result
   & icacls $app /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
-  & icacls $data /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+  # the readings folder: only SYSTEM / administrators write (a normal account must not fake a temperature)
+  & icacls $data /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
   $tmp = Join-Path $app 'dl'; New-Item -ItemType Directory -Force $tmp | Out-Null
   $step = 'pawnio'
-  if (-not ((sc.exe query PawnIO) -match 'RUNNING')) {
+  $q = sc.exe query PawnIO; $exists = ($LASTEXITCODE -ne 1060)
+  if ($exists -and -not ($q -match 'RUNNING')) {
+    # PawnIO is already on this PC (installed by another program): never reinstall or claim it, only start it
+    sc.exe start PawnIO | Out-Null; Start-Sleep 2
+    if (-not ((sc.exe query PawnIO) -match 'RUNNING')) { throw 'BLOCKED: the PawnIO driver did not start (Windows or antivirus blocked it)' }
+  }
+  if (-not $exists) {
     $exe = Join-Path $tmp 'PawnIO_setup.exe'
     Get-Verified $PAWN_URL $PAWN_SHA $exe
     if ((Get-AuthenticodeSignature $exe).Status -ne 'Valid') { throw 'PawnIO installer signature is not valid' }

@@ -274,6 +274,8 @@ class RealMiner:
     def chain_dirs(self):
         """Folders holding the miner's chain data (chain.redb): the miner folder, its node/ folder or one level down."""
         cands = [self.home, os.path.join(self.home, "node")] + sorted(glob.glob(os.path.join(self.home, "*")))
+        # never the kept copies of an earlier repair (old-data-*, .stuck-*): moving them again would nest the backups
+        cands = [d for d in cands if not os.path.basename(d.rstrip("/")).startswith(("old-data-", ".stuck-"))]
         return [d for d in dict.fromkeys(cands) if os.path.isfile(os.path.join(d, "chain.redb"))]
 
     def _resync_steps(self):
