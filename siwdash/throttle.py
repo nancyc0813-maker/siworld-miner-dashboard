@@ -501,7 +501,12 @@ class Throttle:
                 smooth = (target is not None and self.level is not None and "idle_boost" in reasons
                           and not {"verify_boost", "cpu_slowdown", "others_busy"} & set(reasons))
                 back = self.__dict__.get("_boosted", False) and "user_active_share" in reasons
-                if (tgt < cur - hyst or (back and tgt < cur)) and since >= down_wait:
+                if self.level is None and target is not None:
+                    # no limit in place (first tick, or lifted for a miner restart) but the user set one: apply it
+                    # whatever the hysteresis says, or a 95 % cap would never come back (owner's PC, 1.1.6)
+                    self._ramp = self._boosted = False
+                    self._apply(target, reasons)
+                elif (tgt < cur - hyst or (back and tgt < cur)) and since >= down_wait:
                     self._ramp = self._boosted = False
                     self._apply(target, reasons)
                 elif smooth and tgt > cur and ((ramping and since >= RAMP_S) or (tgt > cur + hyst and since >= up_wait)):

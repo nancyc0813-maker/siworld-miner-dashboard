@@ -656,3 +656,22 @@ class SmoothAndPeriodTests(unittest.TestCase):
             T._run = orig
         self.assertIn("CPUQuotaPeriodSec=%s" % T.QUOTA_PERIOD, calls[0])
         self.assertEqual(calls[-1][-2:], ["CPUQuota=", "CPUQuotaPeriodSec="])
+
+
+class CapComesBackTests(unittest.TestCase):
+    """Found on the owner's PC 2026-12-10 18:23: after a miner restart the quota is lifted; an idle cap of 95 is
+    within the hysteresis of 'unlimited' (100), so the limit never came back: the panel said 95 %, the miner ran
+    without any limit."""
+
+    def test_high_cap_is_applied_again_after_a_restart(self):
+        th = SmartTickTests.make(self, smart_idle_cap=95, smart_active_cap=85)
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, False)    # restarting: lifted
+        self.assertIsNone(th.level)
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)     # mining again
+        self.assertEqual(th.level, 95)
+
+    def test_unlimited_profile_stays_unlimited(self):
+        th = SmartTickTests.make(self)
+        th.cfg["throttle"]["profile"] = "max"
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
+        self.assertIsNone(th.level)
