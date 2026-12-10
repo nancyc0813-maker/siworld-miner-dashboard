@@ -127,16 +127,21 @@ SLOW_ON_PCT, SLOW_OFF_PCT, SLOW_STEP = 90, 98, 20
 # temperature jumps around, cutting the speed is no solution"). Her i7-8700 "CPU Package" reads 84-91 C from one
 # reading to the next while mining. The temperature shown and used is smoothed (about 30 s), and only the safety
 # net stays: the miner pauses when the SMOOTHED temperature has been at or over the user's limit for HOT_SUSTAIN
-# readings in a row (about a minute), never right after a start or on single spikes, and resumes once the
-# smoothed temperature is HOT_OFF degrees under the limit.
-TEMP_ALPHA, TEMP_WARMUP, HOT_SUSTAIN, HOT_OFF = 0.1, 10, 20, 5
+# readings in a row (after TEMP_WARMUP readings and the usual SUSTAIN check: about a minute and a half at one
+# reading every 3 s), never right after a start or on single spikes, and resumes once the smoothed temperature is
+# HOT_OFF degrees under the limit (then the user's "resume after" wait).
+TEMP_ALPHA, TEMP_WARMUP, HOT_SUSTAIN, HOT_OFF, TEMP_GAP = 0.1, 10, 20, 5, 10
 
 
 def _temp_ema(temp, state):
-    """Smoothed CPU temperature (about 30 s at one reading every 3 s); None without a reading."""
+    """Smoothed CPU temperature (about 30 s at one reading every 3 s). A missing reading keeps the average and an
+    overheat pause in place; only TEMP_GAP missing readings in a row drop them (the sensor is gone)."""
     if temp is None:
-        state["temp_ema"], state["temp_n"] = None, 0
-        return None
+        state["temp_miss"] = state.get("temp_miss", 0) + 1
+        if state["temp_miss"] >= TEMP_GAP:
+            state["temp_ema"], state["temp_n"], state["hot_n"], state["hot_on"] = None, 0, 0, False
+        return state.get("temp_ema")
+    state["temp_miss"] = 0
     ema = state.get("temp_ema")
     ema = float(temp) if ema is None else ema + TEMP_ALPHA * (float(temp) - ema)
     state["temp_ema"], state["temp_n"] = ema, state.get("temp_n", 0) + 1
@@ -223,11 +228,15 @@ def decide(tc, m, state, now):
             cap = PROFILES.get(profile, 55)
     raw = []
     temp = m.get("cpu_temp")
-    # the pause uses the smoothed temperature too: a package sensor jumps several degrees from one reading to the next
-    temp_s = _temp_ema(temp, state)
+    # the pause uses the smoothed temperature too: a package sensor jumps several degrees from one reading to the next.
+    # Throttle.tick() keeps the average up to date on every tick (also while it does not decide); called alone,
+    # decide() updates it itself.
+    temp_s = state.get("temp_ema") if state.get("_ema_by_tick") else _temp_ema(temp, state)
     lim = tc.get("max_temp_c")
     if temp_s is None or not lim:
         state["hot_n"], state["hot_on"] = 0, False
+    elif temp is None:
+        pass                                               # a missing reading changes nothing (see _temp_ema)
     elif state.get("hot_on"):
         state["hot_on"] = temp_s >= lim - HOT_OFF          # resume only once it is clearly cooler
     else:
@@ -478,6 +487,12 @@ class Throttle:
         self.threads = threads
         if threads:
             m["threads"] = threads
+        # the CPU temperature average follows every reading, whatever the throttle does (it is also what the
+        # panel shows); a miner that is not running (and not paused by the throttle) starts its warm-up again
+        self.state["_ema_by_tick"] = True
+        _temp_ema(m.get("cpu_temp"), self.state)
+        if not miner_running and not self.paused and not self.stopped_by_throttle:
+            self.state["temp_n"], self.state["hot_n"], self.state["hot_on"] = 0, 0, False
         o = m.get("others_cpu")
         if o is not None:
             ema = self.state["others_ema"]

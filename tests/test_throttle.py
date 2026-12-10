@@ -880,3 +880,20 @@ class SmoothedTemperatureTests(unittest.TestCase):
     def test_smoothed_value_is_shown(self):
         _, st = self.run_temps([80] * 30 + [95])
         self.assertLess(st["temp_ema"], 83)
+
+    def test_average_follows_readings_while_the_throttle_does_not_decide(self):
+        th = SmartTickTests.make(self)
+        th.tc()["enabled"] = False
+        for _ in range(25):
+            th.tick({"idle_s": 1, "others_cpu": 0.0, "cpu_temp": 88}, True, True, 6)
+        for _ in range(50):
+            th.tick({"idle_s": 1, "others_cpu": 0.0, "cpu_temp": 45}, True, True, 6)
+        self.assertLess(th.state["temp_ema"], 50)
+
+    def test_a_missing_reading_keeps_an_overheat_pause(self):
+        c = tc(profile="custom", custom_cap=90, max_temp_c=90)
+        st = {"others_ema": 0.0}
+        for _ in range(40):
+            decide(c, {"ncpu": 12, "threads": 6, "cpu_temp": 100}, st, time.time())
+        self.assertEqual(decide(c, {"ncpu": 12, "threads": 6, "cpu_temp": None}, st, time.time())[1], "pause")
+        self.assertEqual(decide(c, {"ncpu": 12, "threads": 6, "cpu_temp": 99}, st, time.time())[1], "pause")

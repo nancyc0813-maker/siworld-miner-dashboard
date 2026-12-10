@@ -485,6 +485,19 @@ class Collector:
                                                       "log": list(getattr(self, "miner_tail", []))[-3:] if start_fail else None}))
         return ok
 
+    def _pickup_install_flag(self):
+        """A new install configured by the installer (desktop app, preset address) leaves auto-tune-pending in the
+        data folder: set that PC up once (auto_tune). An install that was ever tuned or kept is never touched."""
+        flag = os.path.join(self.cfg.data_dir, "auto-tune-pending")
+        if not os.path.exists(flag):
+            return
+        if self.store.kv_get("auto_tune") is None:
+            self.store.kv_set("auto_tune", "pending")
+        try:
+            os.remove(flag)
+        except OSError:
+            pass
+
     def auto_tune(self, snap):
         """Once, for a new install only (owner 2026-12-10): apply this PC's recommended threads (and the temperature
         limit for AMD CPUs) when the miner is configured and has reported its hardware. Existing installs are never
@@ -492,8 +505,10 @@ class Collector:
         if self.store.kv_get("auto_tune") != "pending":
             return False
         st = snap.get("status") or {}
-        if not st.get("running") or st.get("phase") in (None, "unconfigured", "starting"):
-            return False
+        if not st.get("running") or st.get("phase") in (None, "unconfigured", "starting") or syncing(st):
+            return False                    # never interrupt the first sync with a restart
+        if not ((st.get("hardware") or {}).get("recommended_threads")):
+            return False                    # wait until the miner has reported its hardware
         if self.miner.job and self.miner.job.get("state") == "running":
             return False
         rec = snap.get("recommend") or {}
@@ -550,8 +565,12 @@ class Collector:
             self.store.kv_set("h0_since", 0)   # height moved, or the miner is not running
         th = (st or {}).get("threads")
         rec = ((st or {}).get("hardware") or {}).get("recommended_threads")
-        if running and th and rec and th < max(1, rec // 2):
-            out["threads_low"] = {"threads": th, "recommended": rec}
+        l3 = l3_cache_kib()
+        fit = max(1, l3 // 2048) if l3 else None
+        best = min(x for x in (rec, fit) if x) if (rec or fit) else None
+        # "too few threads" only below half of what this PC should use (cache included), never after auto_tune
+        if running and th and best and th < max(1, best // 2):
+            out["threads_low"] = {"threads": th, "recommended": best}
         # RandomX needs about 2 MiB of L3 cache per mining thread (RandomX README FAQ); more threads than the
         # cache can hold usually add nothing or slow the PC down. Only a suggestion: the user decides.
         # memory nearly full while mining: the PC gets slow. Official needs (siworld.io/mining.html): fast mode
@@ -699,6 +718,7 @@ class Collector:
 
     def run(self):
         self.refresh_static()
+        self._pickup_install_flag()
         self.metrics.start()
         if not self.miner.demo:
             try:

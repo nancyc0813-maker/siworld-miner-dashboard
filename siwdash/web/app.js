@@ -121,9 +121,11 @@
     if (!st.running) return ['bad', 'st_stopped'];
     // 1.1.7 (owner: "why syncing again?"): a new block arrived and the official miner waits ~30-60 s for it to be
     // validated; the node calls that "not caught up" for a moment though it is at most one block behind. Not syncing.
-    const tip = s.network_tip ?? st.tip, h = st.local_height;
-    const betweenBlocks = ['awaiting_validated_parent_state', 'preparing', 'refilling', 'networking'].includes(st.phase)
-      && Number.isFinite(h) && h > 0 && Number.isFinite(tip) && tip - h <= 1;   // same rule as the desktop app (diag.rs)
+    const tip = s.network_tip, h = st.local_height;
+    // same rule as the desktop app (diag.rs BETWEEN_BLOCKS / behind): an unknown network height is not "behind"
+    const behind = Number.isFinite(h) && Number.isFinite(tip) && tip > h + 1;
+    const betweenBlocks = ['awaiting_validated_parent_state', 'preparing', 'refilling', 'networking', 'committing', 'waiting_for_padding'].includes(st.phase)
+      && Number.isFinite(h) && h > 0 && !behind;
     if (st.sync_status && st.sync_status !== 'caught_up' && !betweenBlocks) return ['sync', 'st_syncing'];
     if (st.phase === 'mining') return ['ok', 'st_mining'];
     // caught up and running, but briefly between blocks (e.g. awaiting_validated_parent_state right after a new block):
@@ -467,21 +469,23 @@ function renderMined(blocks, eco) {
   }
   // ---------- suggestions next to settings (1.1.7, owner): shown only when the user's value differs from what this PC
   // should use; "Keep mine" hides it until the suggestion itself changes (other hardware, temperature component) ----------
-  function recBox(el, key, sugg, cur, html, onApply) {
+  function recBox(el, key, sugg, cur, html, onApply, onKeep) {
     const show = sugg != null && cur != null && String(sugg) !== String(cur) && !dismissed(key, sugg);
     el.hidden = !show;
     if (!show) { el.dataset.html = ''; return; }
     const full = html + ` <button class="btn small" data-r="apply">${esc(t('rec_apply'))}</button> <button class="btn small ghost" data-r="keep">${esc(t('rec_keep'))}</button>`;
     if (el.dataset.html !== full) { el.innerHTML = full; el.dataset.html = full; }
     el.querySelector('[data-r=apply]').onclick = onApply;
-    el.querySelector('[data-r=keep]').onclick = () => { setDismissed(key, sugg); el.hidden = true; };
+    el.querySelector('[data-r=keep]').onclick = () => { setDismissed(key, sugg); if (onKeep) onKeep(); el.hidden = true; };
   }
   function renderRec(s) {
     const r = s.recommend || {}, st = s.status || {}, jobBusy = s.job && s.job.state === 'running';
     const th = r.threads;
     recBox($('#thrRec'), 'recThr', th && th.value, st.threads,
       th ? esc(t('rec_threads', { v: th.value, why: th.why === 'cache' ? t('rec_threads_cache', { l3: th.l3_mib }) : t('rec_threads_official') })) : '',
-      () => { if (!jobBusy) control('threads', String(th.value), t('thr_fix', { r: th.value }), t('thr_fix_body')); });
+      () => { if (!jobBusy) control('threads', String(th.value), t('thr_fix', { r: th.value }), t('thr_fix_body')); },
+      // the cache banner says the same thing: keeping mine hides both
+      () => { try { localStorage.setItem('siwdash.keepThreads', st.threads + '/' + (th.fit ?? th.value)); } catch (e) { /* ignore */ } });
     const rx = r.randomx;
     recBox($('#rxRec'), 'recRx', rx && rx.value, st.randomx_mode, rx ? esc(t('rec_rx', { v: String(rx.value).toUpperCase() })) : '',
       () => { if (!jobBusy) control('randomx', rx.value, t('confirm_rx', { v: rx.value }), t('confirm_cfg_b')); });

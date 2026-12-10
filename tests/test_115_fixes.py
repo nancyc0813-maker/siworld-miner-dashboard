@@ -359,7 +359,8 @@ class AutoTuneTests(unittest.TestCase):
         r = {"threads": {"value": rec}}
         if temp:
             r["max_temp_c"] = {"value": temp}
-        return {"status": {"running": True, "phase": "mining", "threads": threads}, "recommend": r}
+        return {"status": {"running": True, "phase": "mining", "threads": threads, "local_height": 100, "tip": 100,
+                           "hardware": {"recommended_threads": 10}}, "recommend": r}
 
     def test_existing_installs_are_never_changed(self):
         c = self.make()
@@ -379,6 +380,28 @@ class AutoTuneTests(unittest.TestCase):
         c.store.kv_set("auto_tune", "pending")
         self.assertFalse(c.auto_tune({"status": {"running": True, "phase": "unconfigured"}, "recommend": {}}))
         self.assertEqual(c.store.kv_get("auto_tune"), "pending")
+
+    def test_not_during_the_first_sync_or_before_the_hardware_is_known(self):
+        c = self.make()
+        c.store.kv_set("auto_tune", "pending")
+        snap = self.snap()
+        snap["status"]["local_height"] = 0                 # first sync
+        self.assertFalse(c.auto_tune(snap))
+        snap = self.snap()
+        snap["status"]["hardware"] = {}
+        self.assertFalse(c.auto_tune(snap))
+        self.assertEqual((c.calls, c.store.kv_get("auto_tune")), ([], "pending"))
+
+    def test_installer_flag_makes_a_new_install_pending(self):
+        import tempfile as _t
+        c = self.make()
+        d = _t.mkdtemp()
+        open(os.path.join(d, "auto-tune-pending"), "w").close()
+        c.cfg = mock.Mock(data_dir=d)
+        flag = os.path.join(d, "auto-tune-pending")
+        c._pickup_install_flag()
+        self.assertEqual(c.store.kv_get("auto_tune"), "pending")
+        self.assertFalse(os.path.exists(flag))
 
     def test_amd_temperature_limit_on_a_new_install(self):
         c = self.make()
