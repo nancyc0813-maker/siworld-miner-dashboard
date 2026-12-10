@@ -63,10 +63,12 @@ def view(store, miner_update=None, app_log_text=None, miner_version_line=None):
     text = _app_log() if app_log_text is None else app_log_text
     entries, app_ver = parse_app_log(text)
     for e in store.events(2000):
-        if e.get("kind") in ("miner_update", "dashboard_update"):
+        if e.get("kind") in ("miner_update", "dashboard_update", "hotfix", "hotfix_rollback"):
             d = e.get("data") or {}
             txt = ("dashboard %s -> %s" % (d.get("from") or "?", d.get("to")) if e["kind"] == "dashboard_update"
-                   else "miner update %s -> %s%s" % (d.get("from") or "?", d.get("to") or "?", "" if d.get("started", True) else " (not started)"))
+                   else "hot update %s downloaded and checked (%s files), restarting dashboard" % (d.get("version"), d.get("files"))
+                   if e["kind"] == "hotfix" else "hot update undone: " + str(d.get("text"))
+                   if e["kind"] == "hotfix_rollback" else "miner update %s -> %s%s" % (d.get("from") or "?", d.get("to") or "?", "" if d.get("started", True) else " (not started)"))
             entries.append({"ts": e.get("ts"), "source": "dashboard", "text": txt, "ok": e.get("severity") != "error"})
     entries.sort(key=lambda x: x.get("ts") or 0, reverse=True)
     mu = miner_update or {}
@@ -74,5 +76,5 @@ def view(store, miner_update=None, app_log_text=None, miner_version_line=None):
     if not mv and miner_version_line:   # "siworld-miner 0.1.1"
         parts = str(miner_version_line).split()
         mv = parts[1] if len(parts) > 1 else parts[0] if parts else None
-    return {"dashboard": __version__, "app": app_ver, "miner": mv, "miner_published": mu.get("published"),
+    return {"dashboard": whatsnew.running(), "app": app_ver, "miner": mv, "miner_published": mu.get("published"),
             "app_log_found": bool(text), "entries": entries[:300], "notes": whatsnew.history()}

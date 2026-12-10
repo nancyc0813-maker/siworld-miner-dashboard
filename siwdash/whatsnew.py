@@ -54,7 +54,7 @@ NOTES = [
                            "記憶體不夠 fast 模式時會建議改 light 模式（一鍵改或維持現在，由你決定）。",
                            "自動更新更安全：新版一定要有擁有者的數位簽章才會安裝，不再安裝測試版。",
                            "問題回報多帶：沒在挖礦時的原因（給找出不挖礦的電腦用）、換塊停頓、實際算力、這次挖到幾塊（不含地址）。",
-                           "礦工卡在高度 0 超過 90 分鐘（官方已知問題：0.1.0 留下的舊資料在升級後會卡住）時，工具會自動照官方做法重新同步：舊資料改名保留、不刪，用同一個收款地址和原本的執行緒重新設定，約 30～40 分鐘同步好。每天最多自動做 1 次；你自己停掉的礦工不會動。"],
+                           "礦工卡在高度 0 超過 90 分鐘（官方已知問題：0.1.0 留下的舊資料在升級後會卡住）時，工具會自動照官方做法重新同步：舊資料改名保留、不刪，用同一個收款地址和原本的執行緒重新設定，約 30～40 分鐘同步好。每台電腦最多自動做 1 次；你自己停掉的礦工不會動。"],
                "todo": ["不用做任何事，你的設定都沒改；看到執行緒建議時，要不要改由你決定。"]},
         "zh-CN": {"changes": ["「让位」页：矿工实际用得比设置少很多时（例如其他程序在用、电脑跑不到），不再显示「实测跟设置一致」，改成黄色「实测低于设置」并写出允许几颗、实际几颗。",
                               "新增建议：线程开得比 CPU 缓存撑得住的还多时（挖矿每条要 2 MB L3 缓存），会提醒建议条数，可以一键改，也可以按「维持现在」不再提醒。",
@@ -69,7 +69,7 @@ NOTES = [
                            "内存不够 fast 模式时会建议改 light 模式（一键改或维持现在，由你决定）。",
                            "自动更新更安全：新版一定要有拥有者的数字签名才会安装，不再安装测试版。",
                            "问题回报多带：没在挖矿时的原因（给找出不挖矿的电脑用）、换块停顿、实际算力、这次挖到几块（不含地址）。",
-                           "矿工卡在高度 0 超过 90 分钟（官方已知问题：0.1.0 留下的旧数据在升级后会卡住）时，工具会自动按官方做法重新同步：旧数据改名保留、不删，用同一个收款地址和原本的线程重新设置，约 30～40 分钟同步好。每天最多自动做 1 次；你自己停掉的矿工不会动。"],
+                           "矿工卡在高度 0 超过 90 分钟（官方已知问题：0.1.0 留下的旧数据在升级后会卡住）时，工具会自动按官方做法重新同步：旧数据改名保留、不删，用同一个收款地址和原本的线程重新设置，约 30～40 分钟同步好。每台电脑最多自动做 1 次；你自己停掉的矿工不会动。"],
                   "todo": ["不用做任何事，你的设置都没改；看到线程建议时，要不要改由你决定。"]},
         "en": {"changes": ["Throttle page: when the miner uses clearly less than allowed (other programs busy, PC cannot reach it) it now shows a yellow \"below the setting\" with allowed vs used CPUs, not \"matches\".",
                            "New suggestion: when more threads run than the CPU's L3 cache can hold (about 2 MB per mining thread) you get a suggested thread count with a one-click change, or \"Keep as is\".",
@@ -84,7 +84,7 @@ NOTES = [
                            "When memory is too low for fast mode, a suggestion to switch to light mode (one click or keep as is; your call).",
                            "Safer automatic updates: a new version installs only with the owner's digital signature; test releases are never installed.",
                            "Problem reports also carry: why a PC is not mining, the stops between blocks, the real hashrate, and blocks found this run (no address).",
-                           "A miner stuck at height 0 for more than 90 minutes (official known issue: data left by 0.1.0 stays stuck after the upgrade) is resynced automatically the official way: old data renamed and kept, same payout address and thread count, about 30-40 minutes to sync. At most once a day; a miner you stopped is left alone."],
+                           "A miner stuck at height 0 for more than 90 minutes (official known issue: data left by 0.1.0 stays stuck after the upgrade) is resynced automatically the official way: old data renamed and kept, same payout address and thread count, about 30-40 minutes to sync. At most once per PC; a miner you stopped is left alone."],
                "todo": ["Nothing. Your settings are unchanged; the thread suggestion is your call."]},
     }),
     ("1.1.4", {
@@ -114,6 +114,26 @@ NOTES = [
                "todo": ["Nothing. Your settings are unchanged.",
                         "If the throttle is on, check on the Throttle page that \"Measured\" matches your setting."]},
     }),
+    ("1.1.6", {
+        "zh": {"changes": ["面板的小修正以後幾分鐘內就自動送到每台電腦，不用再等新安裝檔：一定要有擁有者的數位簽章、每個檔案都核對過才會換上；換上後面板沒正常啟動，會自動換回原本的檔案。礦工照常挖，不會停。",
+                           "過熱保護：Windows 讀不到 CPU 溫度時（沒開 HWiNFO 這類軟體），改看 CPU 有沒有因為過熱自己降頻；一降頻礦工就先降速 20%，恢復後自動回來，不用安裝任何東西。",
+                           "礦工啟動不了時，問題回報會多帶礦工最後 3 行訊息（已去掉地址、IP 等資料），用來找出原因。",
+                           "自動保留官方礦工的區塊事件紀錄（最多 300 MB），之後官方出新版時可以比較改之前和改之後。",
+                           "說明文字更正：卡在高度 0 的自動重新同步是「每台電腦最多 1 次」。"],
+               "todo": ["不用做任何事，你的設定都沒改。"]},
+        "zh-CN": {"changes": ["面板的小修正以后几分钟内就自动送到每台电脑，不用再等新安装包：一定要有拥有者的数字签名、每个文件都核对过才会换上；换上后面板没正常启动，会自动换回原本的文件。矿工照常挖，不会停。",
+                              "过热保护：Windows 读不到 CPU 温度时（没开 HWiNFO 这类软件），改看 CPU 有没有因为过热自己降频；一降频矿工就先降速 20%，恢复后自动回来，不用安装任何东西。",
+                              "矿工启动不了时，问题回报会多带矿工最后 3 行信息（已去掉地址、IP 等数据），用来找出原因。",
+                              "自动保留官方矿工的区块事件记录（最多 300 MB），之后官方出新版时可以比较改之前和改之后。",
+                              "说明文字更正：卡在高度 0 的自动重新同步是「每台电脑最多 1 次」。"],
+                  "todo": ["不用做任何事，你的设置都没改。"]},
+        "en": {"changes": ["Small dashboard fixes now reach every PC within minutes, without a new installer: only with the owner's digital signature and a checked SHA-256 for every file; if the dashboard does not start after a fix, the previous files are put back. The miner keeps mining.",
+                           "Overheat protection without a sensor app: when Windows cannot read the CPU temperature, a CPU slowing itself down lowers the miner by 20 points until it runs freely again. Nothing to install.",
+                           "When a miner cannot start, problem reports carry its last 3 output lines (addresses, IPs and similar removed) to find the cause.",
+                           "A copy of the official node's block-event records is kept (up to 300 MB) for before/after comparisons of new miner versions.",
+                           "Wording fix: the automatic resync for a miner stuck at height 0 runs at most once per PC."],
+               "todo": ["Nothing. Your settings are unchanged."]},
+    }),
 ]
 
 # Installs from before this note existed recorded nothing: treat them as coming from the last release without it.
@@ -127,12 +147,51 @@ def _vt(v):
     return tuple(out)
 
 
-def unseen(seen, current=__version__):
+TODO_NONE = {"zh": ["不用做任何事。"], "zh-CN": ["不用做任何事。"], "en": ["Nothing to do."]}
+
+
+def running():
+    """The installed version plus the hot-update level, e.g. "1.1.6.2"."""
+    from . import hotguard
+    try:
+        return hotguard.effective_version(version=__version__)
+    except Exception:  # noqa: BLE001
+        return __version__
+
+
+def _hot_notes(current):
+    """The applied hot update's own notes (from its signed manifest), as one more entry."""
+    from . import hotguard
+    try:
+        st = hotguard.current(hotguard.app_dir(), __version__)
+    except Exception:  # noqa: BLE001
+        return []
+    n, notes = int(st.get("patch") or 0), st.get("notes") or {}
+    ver = "%s.%d" % (__version__, n)
+    if n <= 0 or not isinstance(notes, dict) or _vt(ver) > _vt(current) or any(v == ver for v, _ in NOTES):
+        return []
+    out = {}
+    for lang, val in notes.items():
+        if isinstance(val, list):
+            out[lang] = {"changes": [str(x) for x in val][:20], "todo": TODO_NONE.get(lang, TODO_NONE["en"])}
+        elif isinstance(val, dict):
+            out[lang] = {"changes": [str(x) for x in val.get("changes") or []][:20],
+                         "todo": [str(x) for x in val.get("todo") or TODO_NONE.get(lang, TODO_NONE["en"])][:10]}
+    return [(ver, out)] if out else []
+
+
+def _all(current):
+    return list(NOTES) + _hot_notes(current)
+
+
+def unseen(seen, current=None):
     """Entries newer than the version the user last acknowledged, up to the running one (oldest first)."""
+    current = current or running()
     base = _vt(seen or BASELINE)
-    return [{"version": v, "notes": n} for v, n in NOTES if base < _vt(v) <= _vt(current)]
+    return [{"version": v, "notes": n} for v, n in _all(current) if base < _vt(v) <= _vt(current)]
 
 
-def history(current=__version__):
+def history(current=None):
     """Every release note up to the running version (oldest first), for the "update history" view."""
-    return [{"version": v, "notes": n} for v, n in NOTES if _vt(v) <= _vt(current)]
+    current = current or running()
+    return [{"version": v, "notes": n} for v, n in _all(current) if _vt(v) <= _vt(current)]

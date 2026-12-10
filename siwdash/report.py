@@ -17,6 +17,11 @@ import uuid
 
 from . import __version__
 
+
+def _running():
+    from .whatsnew import running
+    return running()
+
 MIN_INTERVAL, MAX_INTERVAL = 60, 86400
 # The project's own receiver: Cloudflare Worker "siwdash-report" + D1 "siwdash-reports" on the owner's account
 # (code in report-worker/). Kept here, not in the saved config, so a later move needs only a new release.
@@ -41,6 +46,17 @@ def _clean(text, n=120):
     return _SECRETS.sub("<x>", str(text))[:n]
 
 
+_LOG_SECRETS = re.compile(r"sivf1[0-9a-z]+|si1[0-9a-z]{20,}|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b|\b[0-9a-f]{32,}\b|"
+                          r"/home/[^\s/]+|/Users/[^\s/]+|[A-Za-z]:\\Users\\[^\s\\]+", re.I)
+
+
+def _clean_log(text, n=160):
+    """A miner output line for a report: no address, IP, key-like hex or user folder name; short."""
+    if not text:
+        return None
+    return _LOG_SECRETS.sub("<x>", str(text))[:n]
+
+
 def _diag(s, st, hw):
     """Why a PC is not mining: service state, restarts, memory, setup and the user's own stop (1.1.5)."""
     svc = s.get("service") or {}
@@ -53,7 +69,9 @@ def _diag(s, st, hw):
             "wd_restarts": st.get("watchdog_restarts"), "stall": bool(st.get("stall_alarm")),
             "prod_fail": _clean(st.get("production_failure"), 80),
             "err": _clean(s.get("status_error")), "user_stop": bool(s.get("intentional_stop")),
-            "configured": setup.get("configured"), "setup_done": setup.get("done")}
+            "configured": setup.get("configured"), "setup_done": setup.get("done"),
+            # only when not mining: the miner's last 3 output lines, scrubbed (1.1.6), to see why it does not start
+            "log": [_clean_log(x) for x in (s.get("miner_tail") or [])[-3:]] if st.get("phase") != "mining" else None}
 
 
 def build(snapshot, install_id, problems):
@@ -68,7 +86,7 @@ def build(snapshot, install_id, problems):
     ck = th.get("check") or {}
     body = {
         "v": 1, "id": install_id, "ts": int(time.time()),
-        "dash": __version__, "miner": (s.get("miner_update") or {}).get("installed"),
+        "dash": _running(), "miner": (s.get("miner_update") or {}).get("installed"),
         "os": "wsl" if met.get("source") == "windows" else ("linux" if os.name == "posix" else os.name),
         "cpu": str(hw.get("cpu_model") or "")[:80], "ncpu": hw.get("logical_cores"), "cores": hw.get("physical_cores"),
         "ram_gb": _num((hw.get("total_memory_bytes") or 0) / 1024 ** 3, 1) if hw.get("total_memory_bytes") else None,

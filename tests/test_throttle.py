@@ -536,3 +536,35 @@ class UnderLimitTests(unittest.TestCase):
         for _ in range(2):
             th.tick(LimitCheckTests.m(LimitCheckTests(), th.check["allowed_cpus"] / 12 * 100), True, True, 6)
         self.assertEqual(th.check["state"], "ok")
+
+
+class CpuSlowdownWithoutTemperature(unittest.TestCase):
+    """1.1.6: no CPU temperature (Windows without a sensor app): the CPU slowing itself down lowers the miner."""
+    TC = {"profile": "custom", "custom_cap": 80, "max_temp_c": 95, "min_level": 15}
+
+    def run_ticks(self, readings, temp=None, tc=None):
+        from siwdash import throttle
+        state, out = {}, []
+        for pl in readings:
+            m = {"perf_limit": pl, "cpu_temp": temp, "ncpu": 12, "threads": 12, "phase": "mining"}
+            out.append(throttle.decide(tc or self.TC, m, state, 0))
+        return out
+
+    def test_lowers_after_sustained_slowdown_and_recovers(self):
+        r = self.run_ticks([100, 70, 70, 70, 70, 99, 99, 99, 99])
+        self.assertEqual([x[0] for x in r], [80, 80, 80, 60, 60, 60, 60, 80, 80])
+        self.assertIn("cpu_slowdown", r[3][2])
+        self.assertNotIn("cpu_slowdown", r[-1][2])
+        self.assertTrue(all(x[1] is None for x in r))          # never a pause
+
+    def test_no_flapping_between_thresholds(self):
+        r = self.run_ticks([70, 70, 70, 95, 95, 95, 95])        # 95 is between ON (90) and OFF (98): stays lowered
+        self.assertEqual(r[-1][0], 60)
+
+    def test_ignored_when_temperature_is_known_or_limit_off(self):
+        self.assertEqual(self.run_ticks([60] * 5, temp=70)[-1][0], 80)
+        self.assertEqual(self.run_ticks([60] * 5, tc=dict(self.TC, max_temp_c=0))[-1][0], 80)
+
+    def test_never_below_floor(self):
+        r = self.run_ticks([50] * 5, tc=dict(self.TC, custom_cap=25))
+        self.assertEqual(r[-1][0], 15)

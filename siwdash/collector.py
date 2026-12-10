@@ -3,6 +3,7 @@ import collections
 import glob
 import json
 import os
+import shutil
 import threading
 import time
 import urllib.request
@@ -81,12 +82,43 @@ def l3_cache_kib():
     _L3["v"] = v if v and v >= 512 else None
     return _L3["v"]
 
+ARCHIVE_MAX_BYTES = 300 * 1024 * 1024
+
+
+def archive_block_events(src_dir, dst_dir, max_bytes=ARCHIVE_MAX_BYTES):
+    """Keep a copy of the official node's block-event files (owner decision 2026-12-10: the SIWORLD team asked for
+    before/after logs). Copies a file again only when it grew; stops at max_bytes in total. Public block data only."""
+    try:
+        names = sorted(n for n in os.listdir(src_dir) if n.startswith("native-block-events-") and n.endswith(".jsonl"))
+    except OSError:
+        return 0
+    os.makedirs(dst_dir, exist_ok=True)
+    total = sum(os.path.getsize(os.path.join(dst_dir, n)) for n in os.listdir(dst_dir))
+    copied = 0
+    for n in names:
+        src, dst = os.path.join(src_dir, n), os.path.join(dst_dir, n)
+        try:
+            size = os.path.getsize(src)
+            have = os.path.getsize(dst) if os.path.exists(dst) else 0
+            if size <= have or total - have + size > max_bytes:
+                continue
+            shutil.copyfile(src, dst + ".tmp")
+            os.replace(dst + ".tmp", dst)
+            total += size - have
+            copied += 1
+        except OSError:
+            continue
+    return copied
+
+
 class Collector:
     def __init__(self, cfg, miner, store):
         self.cfg, self.miner, self.store = cfg, miner, store
         self.clients = set()
         self.clients_lock = threading.Lock()
         self.logs = collections.deque(maxlen=4000)
+        # the miner's own last output lines (not systemd's), so a report can say WHY a miner does not start (1.1.6)
+        self.miner_tail = collections.deque(maxlen=5)
         self.log_id = 0
         self.snapshot = {}
         self.public = {"stats": None, "blocks": [], "error": None, "fetched": None}
@@ -150,12 +182,17 @@ class Collector:
             "binary_matches_build": (ver.get("binary_sha256") == build.get("binary_sha256")) if ver.get("binary_sha256") and build.get("binary_sha256") else None,
             "address_full": self.miner.address(),
             "wsl": is_wsl(),
-            "dashboard_version": __version__,
+            "dashboard_version": self._running_version(),
             "service_name": self.cfg["service"],
             "miner_bin": self.cfg["miner_bin"],
             "demo": self.miner.demo,
             "refreshed": int(time.time() * 1000),
         }
+
+    @staticmethod
+    def _running_version():
+        from .whatsnew import running
+        return running()
 
     # ---------- public network stats ----------
     def public_loop(self):
@@ -238,6 +275,8 @@ class Collector:
         for e in self.miner.journal():
             lvl = "error" if e["prio"] is not None and e["prio"] <= 3 else ("warn" if e["prio"] == 4 else "info")
             self.add_log(e["ts_ms"], "journal", lvl, "%s: %s" % (e["ident"] or "", e["msg"]))
+            if (e["ident"] or "") != "systemd" and (e["msg"] or "").strip():
+                self.miner_tail.append(str(e["msg"]).strip())
         now = int(time.time() * 1000)
         for p in self.miner.miner_log():
             lvl = "warn" if parsers.is_watchdog_event(p) else "info"
@@ -343,6 +382,8 @@ class Collector:
             "setup": self.setup_view(st, svc),
             "health": self.health_view(st, local_h, tip),
             "miner_update": self.updater.view() if getattr(self, "updater", None) else None,
+            "hotfix": self.hotfix.view() if getattr(self, "hotfix", None) else None,
+            "miner_tail": list(self.miner_tail),
             "report": self.reporter.view() if getattr(self, "reporter", None) else None,
         }
         return snap
@@ -540,6 +581,11 @@ class Collector:
         from .autoupdate import MinerUpdater
         self.updater = MinerUpdater(self.cfg, self.miner, self.store, self.broadcast, self.stop_evt)
         threading.Thread(target=self.updater.loop, daemon=True).start()
+        from .hotfix import HotUpdater
+        self.hotfix = HotUpdater(self.cfg, self.store, self.stop_evt, demo=self.miner.demo,
+                                 busy=lambda: bool(self.miner.job and self.miner.job.get("state") == "running"),
+                                 install_id=lambda: self.store.kv_get("report_id"))
+        threading.Thread(target=self.hotfix.loop, daemon=True).start()
         if not self.miner.demo:
             from .report import Reporter
             self.reporter = Reporter(self.cfg, self.store, lambda: self.snapshot, self.stop_evt)
@@ -550,12 +596,11 @@ class Collector:
         self.first = False
         if not self.store.kv_get("installed"):
             self.store.kv_set("installed", int(time.time() * 1000))
-            from . import __version__
-            self.store.kv_set("whatsnew_seen", __version__)   # a fresh install has no update to announce
+            self.store.kv_set("whatsnew_seen", self._running_version())   # a fresh install has no update to announce
             self.store.add_event("dashboard", "info", {"text": "dashboard started for the first time"})
         else:
             self.store.add_event("dashboard", "info", {"text": "dashboard started"})
-        from . import __version__ as _dv
+        _dv = self._running_version()
         _prev = self.store.kv_get("dash_version")
         if _prev != _dv:
             if _prev:   # a fresh install is not an update
@@ -578,6 +623,10 @@ class Collector:
                     self.refresh_static()
                 if n % 1200 == 0:
                     self.store.prune(int(self.cfg["history_days"]))
+                if n % 1200 == 20:      # a minute after start, then hourly
+                    if not self.miner.demo:
+                        archive_block_events(os.path.join(self.miner.home, "node"),
+                                             os.path.join(self.cfg.data_dir, "block-events"))
             except Exception as e:  # noqa: BLE001 - keep the loop alive
                 self.add_log(int(time.time() * 1000), "dashboard", "error", "collector error: %s: %s" % (type(e).__name__, e))
             self.stop_evt.wait(max(1.0, float(self.cfg["poll_seconds"]) - (time.time() - t0)))
