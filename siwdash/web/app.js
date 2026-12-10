@@ -119,11 +119,16 @@
     if (svc.active_state === 'failed') return ['bad', 'st_failed'];
     if (svc.active_state === 'activating') return ['sync', 'st_starting'];
     if (!st.running) return ['bad', 'st_stopped'];
-    if (st.sync_status && st.sync_status !== 'caught_up') return ['sync', 'st_syncing'];
+    // 1.1.7 (owner: "why syncing again?"): a new block arrived and the official miner waits ~30-60 s for it to be
+    // validated; the node calls that "not caught up" for a moment though it is at most one block behind. Not syncing.
+    const tip = s.network_tip ?? st.tip, h = st.local_height;
+    const betweenBlocks = ['awaiting_validated_parent_state', 'preparing', 'refilling', 'networking'].includes(st.phase)
+      && Number.isFinite(h) && h > 0 && Number.isFinite(tip) && tip - h <= 1;   // same rule as the desktop app (diag.rs)
+    if (st.sync_status && st.sync_status !== 'caught_up' && !betweenBlocks) return ['sync', 'st_syncing'];
     if (st.phase === 'mining') return ['ok', 'st_mining'];
     // caught up and running, but briefly between blocks (e.g. awaiting_validated_parent_state right after a new block):
     // still mining from the user's point of view, so no yellow "syncing" pill and no raw internal phase name.
-    if (st.sync_status === 'caught_up' && st.phase && st.phase !== 'unconfigured') return ['ok', 'st_mining_wait'];
+    if ((st.sync_status === 'caught_up' || betweenBlocks) && st.phase && st.phase !== 'unconfigured') return ['ok', 'st_mining_wait'];
     return ['sync', st.phase ? null : 'st_unknown', st.phase];
   }
 
