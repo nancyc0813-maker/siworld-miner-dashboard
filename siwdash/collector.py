@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import threading
+import subprocess
 import time
 import urllib.request
 
@@ -432,9 +433,14 @@ class Collector:
         h0 = (health or {}).get("stuck_h0")
         s = snap or {}
         svc = s.get("service") or {}
+        # 1.1.7 review: "the user stopped it" is kept until the user starts it again (not only 10 minutes), and a miner
+        # the throttle stopped is not a start failure
+        user_stopped = bool(s.get("intentional_stop")) or str(self.store.kv_get("user_stopped") or "0") == "1"
         start_fail = (svc.get("active_state") == "failed" and svc.get("result") == "exit-code"
-                      and not s.get("intentional_stop") and (s.get("setup") or {}).get("configured") is not False
-                      and bool(s))
+                      and not user_stopped and not (s.get("throttle") or {}).get("stopped_by_throttle")
+                      and (s.get("setup") or {}).get("configured") is not False and bool(s))
+        if user_stopped:
+            return False
         if not (start_fail or (h0 and h0.get("minutes", 0) >= mins)):
             return False
         now = now or time.time()
@@ -445,13 +451,25 @@ class Collector:
         last = float(self.store.kv_get("auto_resync_at") or 0)
         if (last and now - last < 86400) or (self.miner.job and self.miner.job.get("state") == "running"):
             return False
+        if self._miner_update_running():    # never at the same time as an official miner update
+            return False
         self.store.kv_set("auto_resync_at", int(now))
         ok, msg = self.control("resync", None)
-        self.broadcast("event", self.store.add_event("auto_resync", "warning" if ok else "error",
+        self.broadcast("event", self.store.add_event("auto_resync" if ok else "auto_resync_skip", "warning" if ok else "error",
                                                      {"why": "start_fail" if start_fail else "stuck_h0",
                                                       "minutes": (h0 or {}).get("minutes"), "started": ok, "msg": msg,
                                                       "log": list(getattr(self, "miner_tail", []))[-3:] if start_fail else None}))
         return ok
+
+    def _miner_update_running(self):
+        u = (getattr(getattr(self, "updater", None), "state", None) or {}).get("running")
+        if not u:
+            return False
+        try:
+            return subprocess.run(["systemctl", "--user", "is-active", "--quiet", u], timeout=10,
+                                  capture_output=True, stdin=subprocess.DEVNULL).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
 
     def health_view(self, st, local_h, tip):
         now = time.time()
@@ -529,6 +547,7 @@ class Collector:
                                                                               "enabled": tc.get("enabled"), "changes": changes, "source": "setup"}))
         if start:
             self.intentional_until = 0
+            self.store.kv_set("user_stopped", 0)
         self.broadcast("event", self.store.add_event("control", "info", {"action": "setup", "value": "address %s…%s" % (address[:8], address[-4:])}))
         return True, msg
 
@@ -685,5 +704,7 @@ class Collector:
         if ok:
             if action != "service" or value in ("stop", "restart"):
                 self.intentional_until = time.time() + 600
+            if action == "service" and value in ("stop", "start", "restart"):
+                self.store.kv_set("user_stopped", 1 if value == "stop" else 0)
             self.broadcast("event", self.store.add_event("control", "info", {"action": action, "value": value}))
         return ok, msg

@@ -1,6 +1,7 @@
 import os
 import time
 import unittest
+from unittest import mock
 
 from siwdash.config import DEFAULTS
 from siwdash.throttle import decide, schedule_profile
@@ -762,6 +763,60 @@ class NoLimitCheckTests(unittest.TestCase):
         self.assertNotEqual(th.check["state"], "no_limit")
 
 
+    def test_selftest_full_speed_step_is_not_a_missing_limit(self):
+        th = SmartTickTests.make(self)
+        th.threads, th._target, th.level, th.last_change = 6, 40, None, 0
+        th.override = {"level": None, "until": time.time() + 300}
+        for _ in range(th.CHECK_TICKS + 2):
+            th._check_limit({"phase": "mining", "linux_ncpu": 12, "miner_proc_pct": 50}, time.time())
+        self.assertNotEqual(th.check["state"], "no_limit")
+
+    def test_limit_missing_in_the_cgroup_is_put_back_and_reported(self):
+        th = SmartTickTests.make(self)
+        logged, applied = [], []
+        th.log = lambda kind, data: logged.append((kind, data))
+        th._set_quota = lambda lv: applied.append(lv) or (True, "")
+        th.cpu_max_fn = lambda: "max"
+        th.threads, th._target, th.level, th.last_change = 6, 85, 85, 0
+        for _ in range(th.CHECK_TICKS):
+            th._check_limit({"phase": "mining", "linux_ncpu": 12, "miner_proc_pct": 50}, time.time())
+        self.assertEqual(th.check["state"], "no_limit")
+        self.assertEqual(applied, [85])
+        self.assertEqual(logged[0][1]["cgroup"], "max")
+
+    def test_limit_in_place_in_the_cgroup_is_fine(self):
+        th = SmartTickTests.make(self)
+        th.cpu_max_fn = lambda: "102000"
+        th.threads, th._target, th.level, th.last_change = 6, 85, 85, 0
+        for _ in range(th.CHECK_TICKS + 2):
+            th._check_limit({"phase": "mining", "linux_ncpu": 12, "miner_proc_pct": 50}, time.time())
+        self.assertNotEqual(th.check["state"], "no_limit")
+
+
+class PeriodRefusalTests(unittest.TestCase):
+    def test_transient_failure_keeps_the_period(self):
+        from siwdash import throttle as T
+        th = SmartTickTests.make(self)
+        th.cfg["service"] = "siworld-miner.service"
+        th.mechanism, th.dry = "cgroup", False
+        del th._set_quota                       # the helper stubs it; test the real one
+        calls = iter([(1, "Failed to connect to bus"), (0, "")])
+        with mock.patch.object(T, "_run", side_effect=lambda argv: next(calls)):
+            th._set_quota(85)
+        self.assertFalse(th.__dict__.get("_no_period"))
+
+    def test_unknown_property_drops_the_period(self):
+        from siwdash import throttle as T
+        th = SmartTickTests.make(self)
+        th.cfg["service"] = "siworld-miner.service"
+        th.mechanism, th.dry = "cgroup", False
+        del th._set_quota                       # the helper stubs it; test the real one
+        calls = iter([(1, "Unknown assignment: CPUQuotaPeriodSec=20ms"), (0, "")])
+        with mock.patch.object(T, "_run", side_effect=lambda argv: next(calls)):
+            th._set_quota(85)
+        self.assertTrue(th._no_period)
+
+
 class SmartByCpuTests(unittest.TestCase):
     """1.1.7: at the PC, decide by what other programs really use (owner's request), not by input alone."""
 
@@ -797,3 +852,28 @@ class SmartByCpuTests(unittest.TestCase):
         th.state["others_ema"] = 40.0
         th.tick({"idle_s": 1, "others_cpu": 40.0, "ncpu": 12}, True, True, threads=6)
         self.assertEqual(th.level, 85)                             # busy: no glide, straight down
+
+
+class WarmStepTests(unittest.TestCase):
+    """1.1.7: with a real temperature, lower first near the limit instead of pausing and resuming at it."""
+
+    def test_lowers_near_the_limit_and_comes_back_with_hysteresis(self):
+        c = tc(profile="custom", custom_cap=90, max_temp_c=95)
+        st = {"others_ema": 0.0}
+        m = {"ncpu": 12, "threads": 6, "cpu_temp": 91.0}
+        for _ in range(3):
+            lv, act, why, _ = decide(c, m, st, time.time())
+        self.assertEqual((lv, act), (70, None)); self.assertIn("cpu_warm", why)
+        m["cpu_temp"] = 87.0                                  # between the two edges: stays lowered
+        self.assertIn("cpu_warm", decide(c, m, st, time.time())[2])
+        m["cpu_temp"] = 80.0
+        for _ in range(3):
+            lv, act, why, _ = decide(c, m, st, time.time())
+        self.assertEqual(lv, 90); self.assertNotIn("cpu_warm", why)
+
+    def test_pause_at_the_limit_stays(self):
+        c = tc(profile="custom", custom_cap=90, max_temp_c=95)
+        st = {"others_ema": 0.0}
+        for _ in range(3):
+            lv, act, why, _ = decide(c, {"ncpu": 12, "threads": 6, "cpu_temp": 96.0}, st, time.time())
+        self.assertEqual(act, "pause")

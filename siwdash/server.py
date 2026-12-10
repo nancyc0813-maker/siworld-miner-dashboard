@@ -181,6 +181,8 @@ def make_handler(cfg, col):
             if p == "/api/temp":
                 # 1.1.7: install / remove the CPU temperature component (Windows asks for administrator approval)
                 from . import wintemp
+                if not cfg["controls_enabled"]:
+                    return self.send_json({"error": "controls disabled"}, 403)
                 ok, msg = wintemp.start(str(body.get("action", "")))
                 return self.send_json({"ok": ok, "message": msg, "temp": wintemp.status()}, 200 if ok else 400)
             if p == "/api/control":

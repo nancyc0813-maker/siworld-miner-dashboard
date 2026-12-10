@@ -5,86 +5,58 @@ on:
 jobs:
   component:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Install the temperature component (setup.ps1 install)
+      - name: Install (fresh PC)
         shell: powershell
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File siwdash\wintemp\setup.ps1 install; "exit $LASTEXITCODE"
           Get-Content "$env:ProgramData\SIWORLD Miner\temp-setup.json"
+          "marker (PawnIO installed by us): " + (Test-Path "$env:ProgramData\SIWORLD Miner\pawnio-by-siworld")
           Get-ScheduledTask -TaskName 'SIWORLD Miner CPU temperature' | Format-List TaskName,State
           Start-Sleep 8
           Get-Content "$env:ProgramData\SIWORLD Miner\cpu-temp.json"
-          icacls "$env:ProgramFiles\SIWORLD Miner Temperature\lhm"
           sc.exe query PawnIO
-      - name: Readable by a normal process (no admin)
+      - name: Readings folder ACL (users read only)
         shell: powershell
         run: |
-          $f = "$env:ProgramData\SIWORLD Miner\cpu-temp.json"
-          (Get-Acl $f).Access | Format-Table IdentityReference,FileSystemRights -AutoSize
-      - name: Remove (setup.ps1 remove)
+          icacls "$env:ProgramData\SIWORLD Miner"
+          icacls "$env:ProgramFiles\SIWORLD Miner Temperature"
+      - name: A normal user cannot fake a reading
+        shell: powershell
+        run: |
+          $u = 'probeuser2'; $pw = 'P' + [guid]::NewGuid().ToString('N').Substring(0,14) + '!a1'
+          net user $u $pw /add | Out-Null
+          $script = "try { Set-Content '$env:ProgramData\SIWORLD Miner\cpu-temp.json' 'fake'; 'WROTE' } catch { 'DENIED' }; try { Get-Content '$env:ProgramData\SIWORLD Miner\cpu-temp.json' -Raw } catch { 'READFAIL' }"
+          Set-Content "$env:PUBLIC\w.ps1" $script
+          $cred = New-Object PSCredential($u, (ConvertTo-SecureString $pw -AsPlainText -Force))
+          $p = Start-Process powershell -Credential $cred -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $env:PUBLIC\w.ps1" -RedirectStandardOutput "$env:PUBLIC\o.txt" -RedirectStandardError "$env:PUBLIC\e.txt" -PassThru -Wait -WorkingDirectory $env:PUBLIC
+          "exit $($p.ExitCode)"; Get-Content "$env:PUBLIC\o.txt"; Get-Content "$env:PUBLIC\e.txt" | Select-Object -First 5
+      - name: Install again (idempotent; stale result removed first)
+        shell: powershell
+        run: |
+          Set-Content "$env:ProgramData\SIWORLD Miner\temp-setup.json" '{"ok":true,"action":"install","ts":1}'
+          powershell -NoProfile -ExecutionPolicy Bypass -File siwdash\wintemp\setup.ps1 install; "exit $LASTEXITCODE"
+          Get-Content "$env:ProgramData\SIWORLD Miner\temp-setup.json"
+      - name: Remove
         shell: powershell
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File siwdash\wintemp\setup.ps1 remove; "exit $LASTEXITCODE"
           Get-Content "$env:ProgramData\SIWORLD Miner\temp-setup.json"
-          Get-ScheduledTask -TaskName 'SIWORLD Miner CPU temperature' -ErrorAction SilentlyContinue
+          "task: " + [bool](Get-ScheduledTask -TaskName 'SIWORLD Miner CPU temperature' -ErrorAction SilentlyContinue)
           "folder exists: " + (Test-Path "$env:ProgramFiles\SIWORLD Miner Temperature")
-          sc.exe query PawnIO
-  probe:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - name: Find PawnIO and LibreHardwareMonitor releases
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view --repo namazso/PawnIO.Setup --json tagName,assets | Out-File p.json
-          Get-Content p.json
-          gh release view --repo LibreHardwareMonitor/LibreHardwareMonitor --json tagName,assets | Out-File l.json
-          Get-Content l.json
-      - name: Download
-        shell: pwsh
+          "PawnIO uninstalled (1060 = gone): "; sc.exe query PawnIO; "code $LASTEXITCODE"
+      - name: PawnIO already there from another program is never claimed or removed
+        shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir dl | Out-Null
-          gh release download --repo namazso/PawnIO.Setup --dir dl --pattern "*.exe"
-          gh release download --repo LibreHardwareMonitor/LibreHardwareMonitor --dir dl --pattern "*.zip"
-          Get-ChildItem dl | ForEach-Object { "{0} {1} {2}" -f $_.Name, $_.Length, (Get-FileHash $_.FullName -Algorithm SHA256).Hash }
-      - name: Silent install (-install -silent), 120 s limit
-        shell: pwsh
-        run: |
-          $exe = (Get-ChildItem dl -Filter *.exe | Select-Object -First 1).FullName
-          (Get-AuthenticodeSignature $exe) | Format-List Status,SignerCertificate
-          $p = Start-Process $exe -ArgumentList '-install','-silent' -PassThru -NoNewWindow
-          if (-not $p.WaitForExit(120000)) { "TIMEOUT"; $p.Kill() } else { "exit $($p.ExitCode)" }
-          sc.exe query PawnIO
-          Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { $_.GetValue('DisplayName') -like '*PawnIO*' } | ForEach-Object { $_.GetValue('DisplayName'); $_.GetValue('DisplayVersion'); $_.GetValue('UninstallString') }
-          Get-CimInstance Win32_DeviceGuard -Namespace root\Microsoft\Windows\DeviceGuard -ErrorAction SilentlyContinue | Format-List SecurityServicesRunning,VirtualizationBasedSecurityStatus
-      - name: Read sensors with LibreHardwareMonitorLib (admin)
-        shell: powershell
-        run: |
-          $zip = (Get-Item dl\LibreHardwareMonitor.zip).FullName
-          Expand-Archive $zip -DestinationPath lhm -Force
-          Get-ChildItem lhm -Recurse -Filter *.dll | Select-Object -First 20 FullName
-          $dll = (Get-ChildItem lhm -Recurse -Filter LibreHardwareMonitorLib.dll | Select-Object -First 1).FullName
-          Get-ChildItem (Split-Path $dll) -Filter *.dll | ForEach-Object { try { [Reflection.Assembly]::LoadFrom($_.FullName) | Out-Null } catch { "LOADFAIL $($_.Name) $($_.Exception.Message)" } }
-          $c = New-Object LibreHardwareMonitor.Hardware.Computer
-          $c.IsCpuEnabled = $true; $c.Open()
-          foreach ($h in $c.Hardware) { $h.Update(); "HW $($h.HardwareType) $($h.Name)"; foreach ($s in $h.Sensors) { "  $($s.SensorType) $($s.Name) = $($s.Value)" } }
-          $c.Close()
-      - name: Same as a normal user (not elevated)
-        shell: powershell
-        run: |
-          $u = 'probeuser'; $pw = 'P' + [guid]::NewGuid().ToString('N').Substring(0,14) + '!a1'
-          net user $u $pw /add | Out-Null
-          $dll = (Get-ChildItem lhm -Recurse -Filter LibreHardwareMonitorLib.dll | Select-Object -First 1).FullName
-          $dir = Split-Path $dll
-          $script = "Get-ChildItem '$dir' -Filter *.dll | % { try { [Reflection.Assembly]::LoadFrom(`$_.FullName) | Out-Null } catch {} }; `$c = New-Object LibreHardwareMonitor.Hardware.Computer; `$c.IsCpuEnabled = `$true; `$c.Open(); foreach (`$h in `$c.Hardware) { `$h.Update(); foreach (`$s in `$h.Sensors) { if (`$s.SensorType -eq 'Temperature') { 'T ' + `$s.Name + ' = ' + `$s.Value } } }; 'done'"
-          Set-Content "$env:PUBLIC\probe.ps1" $script
-          icacls $dir /grant "${u}:(RX)" /T | Out-Null
-          $cred = New-Object PSCredential($u, (ConvertTo-SecureString $pw -AsPlainText -Force))
-          $p = Start-Process powershell -Credential $cred -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $env:PUBLIC\probe.ps1" -RedirectStandardOutput "$env:PUBLIC\o.txt" -RedirectStandardError "$env:PUBLIC\e.txt" -PassThru -Wait -WorkingDirectory $env:PUBLIC
-          "exit $($p.ExitCode)"; Get-Content "$env:PUBLIC\o.txt"; Get-Content "$env:PUBLIC\e.txt" | Select-Object -First 10
+          gh release download 2.2.0 --repo namazso/PawnIO.Setup --dir dl --pattern "*.exe"
+          $p = Start-Process (Get-ChildItem dl -Filter *.exe)[0].FullName -ArgumentList '-install','-silent' -PassThru -Wait
+          sc.exe query PawnIO | Select-String STATE
+          powershell -NoProfile -ExecutionPolicy Bypass -File siwdash\wintemp\setup.ps1 install; "install exit $LASTEXITCODE"
+          "marker after install: " + (Test-Path "$env:ProgramData\SIWORLD Miner\pawnio-by-siworld")
+          powershell -NoProfile -ExecutionPolicy Bypass -File siwdash\wintemp\setup.ps1 remove; "remove exit $LASTEXITCODE"
+          sc.exe query PawnIO | Select-String STATE; "PawnIO still installed (code $LASTEXITCODE, 0 = yes)"

@@ -189,8 +189,8 @@ function renderMined(blocks, eco) {
       ban.innerHTML = `${esc(t('mem_low', { g: ml.avail_gb }))} ${ml.mode === 'fast' ? `<button class="btn small" id="fixMem" ${jobBusy ? 'disabled' : ''}>${esc(t('mem_light'))}</button>` : ''} <button class="btn small ghost" id="skipMem">${esc(t('thr_keep'))}</button>`;
       if ($('#fixMem')) $('#fixMem').onclick = () => control('randomx', 'light', t('mem_light'), t('confirm_cfg_b'));
       $('#skipMem').onclick = () => { setDismissed('memLow', ml.mode); ban.hidden = true; };
-    } else if (tempBanner(s.temp_component, ban, jobBusy)) {
-      // shown by tempBanner()
+    } else if (tempBanner(s.temp_component, ban, true)) {
+      // shown by tempBanner(): an install / remove in progress
     } else if (hl.light_mode && !dismissed('lightMode', 'light')) {
       ban.hidden = false; ban.className = 'banner info';
       ban.innerHTML = `${esc(t('light_hint', { g: hl.light_mode.linux_gb ?? '—' }))} <button class="btn small ghost" id="skipLight">${esc(t('wn_ok'))}</button>`;
@@ -201,6 +201,8 @@ function renderMined(blocks, eco) {
       ban.innerHTML = `${esc(t('thr_cache', { n: oc.threads, f: oc.fit, l3: oc.l3_mib }))} <button class="btn small" id="fixThreads" ${jobBusy ? 'disabled' : ''}>${esc(t('thr_fix', { r: oc.fit }))}</button> <button class="btn small ghost" id="skipThreads">${esc(t('thr_keep'))}</button>`;
       $('#fixThreads').onclick = () => control('threads', String(oc.fit), t('thr_fix', { r: oc.fit }), t('thr_fix_body'));
       $('#skipThreads').onclick = () => { try { localStorage.setItem('siwdash.keepThreads', oc.threads + '/' + oc.fit); } catch (e) { /* ignore */ } ban.hidden = true; };
+    } else if (tempBanner(s.temp_component, ban, false)) {
+      // shown by tempBanner(): its outcome or the offer, after every other hint (1.1.7 review)
     } else { ban.hidden = true; ban.dataset.k = ''; }
 
     // gauge
@@ -424,19 +426,24 @@ function renderMined(blocks, eco) {
     const j = (tc && tc.job) || {}, st = (tc && tc.setup) || {};
     if (j.state === 'running') return t(j.action === 'remove' ? 'temp_removing' : 'temp_running');
     if (j.state === 'declined') return t('temp_declined');
-    if (j.state === 'failed') return /BLOCKED/.test(j.error || '') ? t('temp_blocked') : t('temp_failed', { e: (j.error || '').slice(0, 120) });
+    if (j.state === 'failed') return (j.code === 'blocked' || /BLOCKED/.test(j.error || '')) ? t('temp_blocked') : t('temp_failed', { e: (j.error || '').slice(0, 120) });
     return '';
   }
-  function tempBanner(tc, ban, jobBusy) {
+  function tempBanner(tc, ban, runningOnly) {
     if (!tc || !tc.available) return false;
     const j = tc.job || {};
-    if (j.state === 'running' || j.state === 'failed' || (j.state === 'declined' && !dismissed('tempDeclined', String(j.started)))) {
-      ban.hidden = false; ban.className = 'banner info';
-      ban.innerHTML = esc(tempMsg(tc)) + (j.state === 'declined' ? ` <button class="btn small ghost" id="skipTempD">${esc(t('wn_ok'))}</button>` : '');
-      if ($('#skipTempD')) $('#skipTempD').onclick = () => { setDismissed('tempDeclined', String(j.started)); ban.hidden = true; };
+    if (j.state === 'running') {
+      ban.hidden = false; ban.className = 'banner info'; ban.textContent = tempMsg(tc);
       return true;
     }
-    if (!tc.installed && !dismissed('tempOffer', '1')) {
+    if (runningOnly) return false;
+    if ((j.state === 'failed' || j.state === 'declined') && !dismissed('tempOutcome', String(j.started))) {
+      ban.hidden = false; ban.className = 'banner info';
+      ban.innerHTML = esc(tempMsg(tc)) + ` <button class="btn small ghost" id="skipTempD">${esc(t('wn_ok'))}</button>`;
+      $('#skipTempD').onclick = () => { setDismissed('tempOutcome', String(j.started)); ban.hidden = true; };
+      return true;
+    }
+    if (!tc.installed && !j.state && !dismissed('tempOffer', '1')) {
       ban.hidden = false; ban.className = 'banner info';
       ban.innerHTML = `${esc(t('temp_offer'))} <button class="btn small" id="tempOnB">${esc(t('temp_on'))}</button> <button class="btn small ghost" id="skipTemp">${esc(t('temp_later'))}</button>`;
       $('#tempOnB').onclick = () => tempAction('install');
@@ -459,7 +466,7 @@ function renderMined(blocks, eco) {
     if (box.hidden) return;
     const msg = tempMsg(tc);
     $('#tempText').textContent = msg || (tc.installed
-      ? (tc.temp != null ? t('temp_ok', { c: tc.temp.toFixed(0), s: tc.sensor || '' }) : t('temp_nosensor'))
+      ? (tc.temp != null ? t('temp_ok', { c: tc.temp.toFixed(0), s: tc.sensor || '' }) : tc.age_s == null ? t('temp_partial') : t('temp_nosensor'))
       : t('temp_offer'));
     const busy = (tc.job || {}).state === 'running';
     $('#tempOn').hidden = tc.installed || busy; $('#tempOn').textContent = t('temp_on');
@@ -643,7 +650,7 @@ function renderMined(blocks, eco) {
     FX.cores($('#thCores'), cores, t('core_grid'));
     const known = cores.filter(v => v != null); $('#ccAvg').textContent = known.length ? Math.round(known.reduce((a, b) => a + b, 0) / known.length) + '%' : '';
     const ck = th.check || {};
-    $('#thReasons').innerHTML = (ck.state === 'over_limit' ? `<span class="chip bad">${esc(t('chk_over', { a: ck.allowed_cpus, u: ck.used_cpus }))}</span>` : ck.state === 'ok' ? `<span class="chip good">${esc(t('chk_ok'))}</span>` : ck.state === 'under' ? `<span class="chip warn">${esc(t('chk_under', { a: ck.allowed_cpus, u: ck.used_cpus }))}</span>` : '') +
+    $('#thReasons').innerHTML = (ck.state === 'over_limit' ? `<span class="chip bad">${esc(t('chk_over', { a: ck.allowed_cpus, u: ck.used_cpus }))}</span>` : ck.state === 'ok' ? `<span class="chip good">${esc(t('chk_ok'))}</span>` : ck.state === 'under' ? `<span class="chip warn">${esc(t('chk_under', { a: ck.allowed_cpus, u: ck.used_cpus }))}</span>` : ck.state === 'no_limit' ? `<span class="chip bad">${esc(t('chk_nolimit'))}</span>` : '') +
       (th.resume_in_s != null ? `<span class="chip warn">${esc(t('th_resume_in', { n: th.resume_in_s }))}</span>` : '') +
       (th.reasons || []).map(r => `<span class="chip ${RS_BAD.has(r) ? 'bad' : RS_GOOD.has(r) ? 'good' : 'warn'}">${esc(tf('rs_' + r, r))}</span>`).join('');
     $$('#thProfile button').forEach(b => b.classList.toggle('on', b.dataset.p === th.configured_profile));

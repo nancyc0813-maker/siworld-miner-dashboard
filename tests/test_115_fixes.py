@@ -199,6 +199,14 @@ class OfficialResyncTests(unittest.TestCase):
             M, m, home, data = self.make(d, sub="")
             self.assertEqual(M.RealMiner.chain_dirs(m), [home])
 
+    def test_kept_copies_of_an_earlier_repair_are_not_chain_folders(self):
+        with tempfile.TemporaryDirectory() as d:
+            M, m, home, data = self.make(d, sub="")
+            bk = os.path.join(home, "old-data-20261210-204040")
+            os.makedirs(bk)
+            open(os.path.join(bk, "chain.redb"), "w").write("x")
+            self.assertEqual(M.RealMiner.chain_dirs(m), [home])
+
     def test_refuses_while_the_miner_runs(self):
         with tempfile.TemporaryDirectory() as d:
             M, m, home, data = self.make(d)
@@ -241,6 +249,28 @@ class StartFailAutoResyncTests(unittest.TestCase):
         self.assertFalse(c.auto_resync({}, now=1000, snap={"service": {"active_state": "active", "result": "success"}}))
         self.assertFalse(c.auto_resync({}, now=1000, snap=self.failed(setup={"configured": False})))
         self.assertEqual(c.calls, [])
+
+    def test_user_stop_is_remembered_beyond_ten_minutes(self):
+        c = self.make()
+        c.store.kv_set("user_stopped", 1)
+        self.assertFalse(c.auto_resync({}, now=1000, snap=self.failed()))
+        c.store.kv_set("user_stopped", 0)
+        self.assertTrue(c.auto_resync({}, now=1000, snap=self.failed()))
+
+    def test_not_for_a_miner_the_throttle_stopped(self):
+        c = self.make()
+        self.assertFalse(c.auto_resync({}, now=1000, snap=self.failed(throttle={"stopped_by_throttle": True})))
+
+    def test_not_during_an_official_miner_update(self):
+        c = self.make()
+        c._miner_update_running = lambda: True
+        self.assertFalse(c.auto_resync({}, now=1000, snap=self.failed()))
+
+    def test_event_says_when_the_repair_did_not_run(self):
+        c = self.make()
+        c.control = lambda a, v: (False, "no chain.redb in the miner folder: nothing to move")
+        c.auto_resync({}, now=1000, snap=self.failed())
+        self.assertEqual(c.store.add_event.call_args[0][0], "auto_resync_skip")
 
     def test_once_per_pc_old_data_folder(self):
         c = self.make()

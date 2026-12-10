@@ -53,15 +53,27 @@ class StartTests(unittest.TestCase):
                 time.sleep(0.02)
         return dict(wintemp._job)
 
+    def now_ms(self):
+        return int(time.time() * 1000)
+
     def test_declined(self):
         self.assertEqual(self._run(1223, None)["state"], "declined")
 
+    def test_setup_that_did_not_run_is_a_failure_not_a_no(self):
+        j = self._run(1, None)
+        self.assertEqual((j["state"], j["code"]), ("failed", "not_run"))
+
     def test_done(self):
-        self.assertEqual(self._run(0, {"ok": True, "action": "install"})["state"], "done")
+        self.assertEqual(self._run(0, {"ok": True, "action": "install", "ts": self.now_ms()})["state"], "done")
+
+    def test_old_result_file_is_not_this_runs_result(self):
+        j = self._run(1, {"ok": True, "action": "install", "ts": self.now_ms() - 3600 * 1000})
+        self.assertEqual((j["state"], j["code"]), ("failed", "not_run"))
 
     def test_blocked(self):
-        j = self._run(2, {"ok": False, "action": "install", "step": "pawnio", "msg": "BLOCKED: driver not running"})
-        self.assertEqual(j["state"], "failed"); self.assertIn("BLOCKED", j["error"])
+        j = self._run(1, {"ok": False, "action": "install", "step": "pawnio", "msg": "BLOCKED: driver not running",
+                          "ts": self.now_ms()})
+        self.assertEqual((j["state"], j["code"]), ("failed", "blocked"))
 
     def test_one_at_a_time(self):
         wintemp._job["state"] = "running"
@@ -84,6 +96,8 @@ class SamplerTests(unittest.TestCase):
         for n in ("setup.ps1", "reader.ps1"):
             self.assertTrue(os.path.isfile(os.path.join(d, n)))
         s = open(os.path.join(d, "setup.ps1"), encoding="utf-8-sig").read()
+        self.assertIn("1060", s)                    # PawnIO counts as ours only when it did not exist
+        self.assertIn("Remove-Item -Force $status", s)
         self.assertIn("1F519A22", s.upper())  # PawnIO pinned hash
         self.assertIn("086D9F1B", s.upper())  # LibreHardwareMonitor pinned hash
 
@@ -98,5 +112,7 @@ class ReportTests(unittest.TestCase):
         self.assertIsNone(report._tc(None))
         self.assertIsNone(report._tc({"available": False}))
         r = report._tc({"available": True, "installed": False, "temp": None,
-                        "job": {"state": "failed", "error": "pawnio: BLOCKED"}})
-        self.assertEqual(r["job"], "failed"); self.assertIn("BLOCKED", r["err"])
+                        "job": {"state": "failed", "code": "step_reader",
+                                "error": "reader: Cannot find path 'C:\\Users\\Nancy\\AppData\\Local\\Temp\\x'"}})
+        self.assertEqual((r["job"], r["code"]), ("failed", "step_reader"))
+        self.assertNotIn("Nancy", json.dumps(r))      # no Windows paths / user names in the anonymous report

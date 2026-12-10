@@ -123,6 +123,27 @@ SUSTAIN = 3
 # CPU slowing itself down (Windows "% Performance Limit", which drops when the CPU throttles for heat or power)
 # stands in for "too hot": the miner is lowered by SLOW_STEP points (never paused) until the CPU runs freely again.
 SLOW_ON_PCT, SLOW_OFF_PCT, SLOW_STEP = 90, 98, 20
+# 1.1.7 (temperature component): with a real CPU temperature the miner is first LOWERED by SLOW_STEP from
+# WARM_BELOW degrees under the limit (off again WARM_OFF degrees under it), so a hot laptop settles instead of
+# pausing and resuming at the limit; the pause at the limit itself stays as the last safety net.
+WARM_BELOW, WARM_OFF = 5, 10
+
+
+def _warm(temp, limit, state):
+    on = bool(state.get("warm_on"))
+    if isinstance(temp, (int, float)) and limit:
+        if not on and temp >= limit - WARM_BELOW:
+            state["warm_n"] = state.get("warm_n", 0) + 1
+        elif on and temp < limit - WARM_OFF:
+            state["warm_n"] = state.get("warm_n", 0) + 1
+        else:
+            state["warm_n"] = 0
+        if state["warm_n"] >= SUSTAIN:
+            on, state["warm_n"] = not on, 0
+    elif temp is None:
+        on = False
+    state["warm_on"] = on
+    return on
 
 
 def _smart(tc, m, state, now):
@@ -252,8 +273,10 @@ def decide(tc, m, state, now):
     # Never when other programs are busy; while the user is at the PC at most 10 points over the smart cap.
     if temp is None and tc.get("max_temp_c") and _slowdown(m.get("perf_limit"), state):
         level, tag = max(floor, level - SLOW_STEP), tag + ["cpu_slowdown"]
+    elif temp is not None and tc.get("max_temp_c") and _warm(temp, tc["max_temp_c"], state):
+        level, tag = max(floor, level - SLOW_STEP), tag + ["cpu_warm"]
     if (m.get("phase") in VERIFY_PHASES and tc.get("verify_boost", True) and "others_busy" not in tag
-            and "cpu_slowdown" not in tag):
+            and "cpu_slowdown" not in tag and "cpu_warm" not in tag):
         need = min(int(95 * ncpu / mcpu), -(-400 // mcpu) + 2)
         if state.get("smart_mode") == "active":
             need = min(need, int(cap) + 10)
@@ -317,15 +340,40 @@ class Throttle:
                 if rc == 0:
                     return True, val + (" /" + QUOTA_PERIOD if level is not None else "")
                 tried = True
+            first_out = out if tried else ""
             rc, out = _run(base)
             if rc == 0:
-                if tried:
+                if tried and ("CPUQuotaPeriod" in first_out or "nknown" in first_out or "not supported" in first_out):
                     self._no_period = True      # only the period was refused: this systemd does not know it
                 return True, val
             self.last_error = out[:200]
             self.mechanism = "signal"
         self._duty(level)
         return True, "duty-cycle %s" % ("off" if level is None else "%d%%" % level)
+
+    def _real_cpu_max(self):
+        """The limit systemd really put on the miner's cgroup: "max" (none) or a number; None if it cannot be read."""
+        if self.dry or self.mechanism != "cgroup":
+            return None
+        fn = self.__dict__.get("cpu_max_fn")
+        if fn:
+            return fn()
+        cg = self.__dict__.get("_cg")
+        if not cg:
+            unit = self.cfg.get("service")
+            if not unit:
+                return None
+            rc, out = _run(["systemctl", "--user", "show", "-p", "ControlGroup", "--value", unit])
+            cg = out.strip() if rc == 0 else ""
+            if not cg.startswith("/"):
+                return None
+            self._cg = cg
+        try:
+            with open("/sys/fs/cgroup" + cg + "/cpu.max") as f:
+                return f.read().split()[0]
+        except (OSError, IndexError):
+            self._cg = None
+            return None
 
     def _duty(self, level):
         if level is None:
@@ -522,7 +570,7 @@ class Throttle:
                 gliding = self.__dict__.get("_glide", False)
                 smart_sw = ("idle_boost" in reasons or "user_active_share" in reasons or "light_use" in reasons)
                 glide_ok = (target is not None and self.level is not None and smart_sw and abs(tgt - cur) <= RAMP_BIG
-                            and not {"verify_boost", "cpu_slowdown", "others_busy"} & set(reasons))
+                            and not {"verify_boost", "cpu_slowdown", "cpu_warm", "others_busy"} & set(reasons))
                 if not glide_ok:
                     self._glide = gliding = False
                 if self.level is None and target is not None:
@@ -642,16 +690,24 @@ class Throttle:
             c["allowed_cpus"] = round(quota_percent(self.level, self.threads, ncpu) / 100.0, 2)
         # the panel shows a limit from the user's settings but none is in place (found on the owner's PC 2026-12-10:
         # "95 %" on screen, no quota after a miner restart): a data mismatch, reported like a limit that does not hold
-        no_limit = (self.level is None and not self.paused and self.tc().get("enabled") and m.get("phase") == "mining"
-                    and self.__dict__.get("_target") is not None and self.mechanism == "cgroup" and not self.dry
-                    and now - self.last_change >= self.CHECK_SETTLE_S)
+        # (not during the self-test: its full-speed step has no limit on purpose). 1.1.7 review: also read the
+        # limit systemd really applied, so "the tool thinks a limit is set but the cgroup has none" is caught too.
+        base_ok = (not self.paused and not self.override and self.tc().get("enabled") and m.get("phase") == "mining"
+                   and self.mechanism == "cgroup" and not self.dry and now - self.last_change >= self.CHECK_SETTLE_S)
+        real = self._real_cpu_max() if base_ok else None
+        c["cpu_max"] = real
+        no_limit = base_ok and ((self.level is None and self.__dict__.get("_target") is not None)
+                                or (self.level is not None and real == "max"))
         if no_limit:
             c["nolimit"] = c.get("nolimit", 0) + 1
+            if self.level is not None and c["nolimit"] == self.CHECK_TICKS:
+                self._set_quota(self.level)     # put the missing limit back (once per episode), then report it
             if c["nolimit"] >= self.CHECK_TICKS and c.get("state") != "no_limit":
                 c["state"] = "no_limit"
                 if now - (c.get("last_alert") or 0) >= self.CHECK_ALERT_EVERY_S:
                     c["last_alert"] = now
-                    info = {"level": None, "should_be": self._target, "threads": self.threads, "ncpu": ncpu,
+                    info = {"level": self.level, "should_be": self.level if self.level is not None else self._target,
+                            "cgroup": real, "threads": self.threads, "ncpu": ncpu,
                             "allowed_cpus": None, "used_cpus": used, "mechanism": self.mechanism}
                     self.log("mismatch", info)
                     if self.on_mismatch:

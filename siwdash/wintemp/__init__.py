@@ -19,14 +19,46 @@ from ..alerts import _interop_env, find_powershell, is_wsl
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _lock = threading.Lock()
-_job = {"state": None, "action": None, "started": None, "error": None}
+_job = {"state": None, "action": None, "started": None, "code": None, "error": None}
+
+
+_win_dirs = {}
+
+
+def _win_dir(var):
+    """A Windows folder (%ProgramData%, %ProgramFiles%) as seen from WSL, asked from Windows itself once (works with
+    any WSL automount root); falls back to /mnt/<drive>/... ."""
+    if var not in _win_dirs:
+        path = None
+        try:
+            ps = find_powershell()
+            if ps:
+                w = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", "$env:" + var], capture_output=True,
+                                   text=True, timeout=30, env=_interop_env()).stdout.strip()
+                if w:
+                    path = subprocess.run(["wslpath", "-u", w], capture_output=True, text=True, timeout=10).stdout.strip() or None
+        except (OSError, subprocess.TimeoutExpired):
+            path = None
+        if not path:
+            g = sorted(glob.glob("/mnt/*/" + ("ProgramData" if var == "ProgramData" else "Program Files")))
+            path = g[0] if g else None
+        if path:
+            _win_dirs[var] = path
+        return path
+    return _win_dirs[var]
 
 
 def _programdata():
     """The Windows %ProgramData%\\SIWORLD Miner folder as seen from WSL (or None)."""
-    for d in sorted(glob.glob("/mnt/*/ProgramData")):
-        return os.path.join(d, "SIWORLD Miner")
-    return None
+    d = _win_dir("ProgramData")
+    return os.path.join(d, "SIWORLD Miner") if d else None
+
+
+def _leftovers():
+    """Something of the component is on this PC (its folder, or PawnIO installed by it) even without a reading."""
+    pf, pd = _win_dir("ProgramFiles"), _programdata()
+    return bool((pf and os.path.isdir(os.path.join(pf, "SIWORLD Miner Temperature")))
+                or (pd and os.path.isfile(os.path.join(pd, "pawnio-by-siworld"))))
 
 
 def _read(name):
@@ -45,7 +77,8 @@ def status(now=None):
     now = now or time.time()
     t = _read("cpu-temp.json")
     age = None if not t or not t.get("ts") else round(now - t["ts"] / 1000.0)
-    return {"available": bool(is_wsl() and find_powershell()), "installed": bool(t),
+    avail = bool(is_wsl() and find_powershell())
+    return {"available": avail, "installed": bool(t) or (avail and _leftovers()),
             "temp": (t or {}).get("temp"), "sensor": (t or {}).get("sensor"), "age_s": age,
             "setup": _read("temp-setup.json"), "job": dict(_job)}
 
@@ -85,19 +118,26 @@ def start(action):
     with _lock:
         if _job["state"] == "running":
             return False, "already running"
-        _job.update(state="running", action=action, started=int(time.time()), error=None)
+        _job.update(state="running", action=action, started=int(time.time()), code=None, error=None)
 
     def work():
         try:
+            started_ms = int(time.time() * 1000) - 5000
             rc = _run_elevated(action)
             st = _read("temp-setup.json") or {}
-            if rc == 1223 or (rc != 0 and not st):
-                _job.update(state="declined", error="the Windows administrator prompt was declined")
-            elif st.get("ok") and st.get("action") == action:
-                _job.update(state="done", error=None)
+            if (st.get("ts") or 0) < started_ms:
+                st = {}                      # a result from an earlier run is not this run's result
+            if rc == 1223:
+                _job.update(state="declined", code="declined", error="the Windows administrator prompt was declined")
+            elif rc == 0 and st.get("ok") and st.get("action") == action:
+                _job.update(state="done", code="ok", error=None)
+            elif not st:
+                _job.update(state="failed", code="not_run", error="the setup did not run (exit code %s)" % rc)
             else:
-                _job.update(state="failed", error="%s: %s" % (st.get("step"), st.get("msg")))
+                msg = str(st.get("msg") or "")
+                _job.update(state="failed", code="blocked" if msg.startswith("BLOCKED") else "step_" + str(st.get("step")),
+                            error="%s: %s" % (st.get("step"), msg))
         except Exception as e:  # noqa: BLE001
-            _job.update(state="failed", error="%s: %s" % (type(e).__name__, e))
+            _job.update(state="failed", code="error_" + type(e).__name__, error="%s: %s" % (type(e).__name__, e))
     threading.Thread(target=work, daemon=True).start()
     return True, "started"

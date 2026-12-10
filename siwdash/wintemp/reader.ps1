@@ -10,13 +10,16 @@ $c = New-Object LibreHardwareMonitor.Hardware.Computer
 $c.IsCpuEnabled = $true
 $c.Open()
 while ($true) {
-  $pick = $null; $name = $null; $max = $null; $maxName = $null
+  $pick = $null; $pickRank = 0; $name = $null; $max = $null; $maxName = $null
   foreach ($h in $c.Hardware) {
     if ([string]$h.HardwareType -ne 'Cpu') { continue }
     $h.Update()
     foreach ($s in $h.Sensors) {
       if ([string]$s.SensorType -ne 'Temperature' -or $null -eq $s.Value -or $s.Value -le 0 -or $s.Value -gt 125) { continue }
-      if ($s.Name -match 'Package|Tctl|Tdie') { if ($null -eq $pick -or $s.Value -gt $pick) { $pick = [double]$s.Value; $name = $s.Name } }
+      # Tdie (the real die temperature) first; AMD's Tctl can read up to ~27 C higher on older Ryzen, so it only
+      # counts when there is neither Tdie nor a Package sensor
+      $rank = if ($s.Name -match 'Tdie') { 3 } elseif ($s.Name -match 'Package') { 2 } elseif ($s.Name -match 'Tctl') { 1 } else { 0 }
+      if ($rank -gt 0) { if ($null -eq $pick -or $rank -gt $pickRank -or ($rank -eq $pickRank -and $s.Value -gt $pick)) { $pick = [double]$s.Value; $name = $s.Name; $pickRank = $rank } }
       elseif ($s.Name -match 'Core') { if ($null -eq $max -or $s.Value -gt $max) { $max = [double]$s.Value; $maxName = $s.Name } }
     }
   }
