@@ -523,3 +523,16 @@ class ReviewFixes114Tests(unittest.TestCase):
                 clock[0] += 5
         self.assertLessEqual(len(th.found), 2)
         self.assertGreaterEqual(len(th.found), 1)
+
+
+class UnderLimitTests(unittest.TestCase):
+    def test_much_lower_than_allowed_is_not_called_matching(self):
+        th = LimitCheckTests.make(LimitCheckTests())
+        th.tick(LimitCheckTests.m(LimitCheckTests(), 50.0), True, True, 6)
+        th.last_change = 0
+        for _ in range(8):      # allowed 3.9 of 12 at the default test level; using only ~1.2 CPUs
+            th.tick(LimitCheckTests.m(LimitCheckTests(), 10.0), True, True, 6)
+        self.assertEqual(th.check["state"], "under")
+        for _ in range(2):
+            th.tick(LimitCheckTests.m(LimitCheckTests(), th.check["allowed_cpus"] / 12 * 100), True, True, 6)
+        self.assertEqual(th.check["state"], "ok")

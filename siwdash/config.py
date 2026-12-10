@@ -35,6 +35,10 @@ DEFAULTS = {
     "controls_enabled": True,
     # keep the OFFICIAL miner on the newest version siworld.io publishes (official upgrade steps)
     "auto_update_miner": True,
+    # official known limitation: a data directory made by miner 0.1.0 stays at height 0 after the upgrade (signed
+    # checkpoint bootstrap never replaces an existing database). After this many minutes at height 0 the dashboard
+    # does the official fix by itself: old data renamed (kept), fresh directory with the same address, once a day.
+    "auto_resync_minutes": 90,
     # Problem reports (1.1.4, owner decision 2026-12-10): every few minutes a short, anonymous report goes to the
     # project's own Cloudflare Worker so problems on any PC are seen and fixed (setting vs what the PC really
     # does, errors). Never the address, wallet, keys, file names or IP. Users can switch it off ("enabled").
@@ -89,6 +93,7 @@ DEFAULTS = {
             "miner_crashed": {"enabled": True},
             "watchdog_restart": {"enabled": True},
             "sync_stuck": {"enabled": True, "minutes": 20},
+            "no_block": {"enabled": True, "factor": 3},
             "zero_peers": {"enabled": True, "minutes": 10},
             "hashrate_drop": {"enabled": True, "percent": 50, "minutes": 10},
         },

@@ -333,3 +333,6 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 .upd-list li{display:flex;gap:12px;padding:5px 0;border-bottom:1px solid var(--line)}
 .upd-list li b{flex:none;color:var(--tx2);font-weight:500;font-family:var(--mono,monospace)}
 .upd-list li.bad span{color:#ff6b81}
+
+/* siworld.io numbers that stopped updating */
+.stale { opacity: .45; text-decoration: line-through dotted; }

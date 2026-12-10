@@ -1,5 +1,6 @@
 """Polls the miner, keeps history, evaluates alerts and broadcasts snapshots to the browser."""
 import collections
+import glob
 import json
 import os
 import threading
@@ -43,6 +44,43 @@ def syncing(st):
     return isinstance(tip, int) and isinstance(h, int) and tip - h > 3
 
 
+
+_L3 = {}
+
+
+def l3_cache_kib():
+    """Size of the CPU's L3 cache in KiB (Linux sysfs, else /proc/cpuinfo), or None. Read once."""
+    if "v" in _L3:
+        return _L3["v"]
+    v = None
+    try:
+        base = "/sys/devices/system/cpu/cpu0/cache"
+        for d in sorted(os.listdir(base)):
+            try:
+                with open(os.path.join(base, d, "level")) as f:
+                    if f.read().strip() != "3":
+                        continue
+                with open(os.path.join(base, d, "size")) as f:
+                    txt = f.read().strip().upper()
+                n = int("".join(ch for ch in txt if ch.isdigit()) or 0)
+                v = n * 1024 if txt.endswith("M") else n
+                break
+            except (OSError, ValueError):
+                continue
+    except OSError:
+        pass
+    if not v:
+        try:
+            with open("/proc/cpuinfo") as f:
+                for line in f:
+                    if line.lower().startswith("cache size"):
+                        v = int("".join(ch for ch in line.split(":", 1)[1] if ch.isdigit()) or 0) or None
+                        break
+        except OSError:
+            pass
+    _L3["v"] = v if v and v >= 512 else None
+    return _L3["v"]
+
 class Collector:
     def __init__(self, cfg, miner, store):
         self.cfg, self.miner, self.store = cfg, miner, store
@@ -53,6 +91,10 @@ class Collector:
         self.snapshot = {}
         self.public = {"stats": None, "blocks": [], "error": None, "fetched": None}
         self.local_blocks = collections.deque(maxlen=400)  # accepted block times seen by this node
+        self._pow_prev = None        # (run_id, pow_attempts, ts) for the effective hashrate
+        # stops of the miner (any phase other than mining while running), last hour: (start_ms, end_ms, block_came)
+        self.stops = collections.deque(maxlen=600)
+        self._stop_open = None       # (start_ms, height at start)
         self.prev_cpu = None
         self.prev_proc = None
         self.static = {}
@@ -242,8 +284,13 @@ class Collector:
         tip = max(tips) if tips else None
         hr_avg_1h, n1 = self.store.avg_hashrate(3600)
         hr_avg_24h, n24 = self.store.avg_hashrate(86400)
+        # what was really hashed per second of wall time (the miner's averages leave out its stops between blocks)
+        eff_1h, cov1 = self.store.avg_effective(3600)
+        eff_24h, cov24 = self.store.avg_effective(86400)
+        eff_1h = eff_1h if cov1 >= 900 else None          # at least 15 minutes counted
+        eff_24h = eff_24h if cov24 >= 3600 else None      # at least an hour counted
         hr = ((st or {}).get("hashrate") or {})
-        my_hr = hr.get("m10") or hr.get("m1") or hr.get("current")
+        my_hr = eff_1h or hr.get("m10") or hr.get("m1") or hr.get("current")
         est = economics.estimate(my_hr, stats.get("expected_hashes_per_block"), local_h or stats.get("height") or 1,
                                  stats.get("average_block_seconds"), (st or {}).get("reward_mode")) if st and st.get("running") else None
         height_now = local_h or stats.get("height") or 1
@@ -285,6 +332,8 @@ class Collector:
                           "pending_sip": sum(b["available_sip"] for b in blocks if b["blocks_left"] != 0),
                           "maturity_blocks": economics.MATURITY_BLOCKS},
             "hr_avg_1h": hr_avg_1h, "hr_avg_1h_n": n1, "hr_avg_24h": hr_avg_24h,
+            "hr_eff_1h": eff_1h, "hr_eff_24h": eff_24h, "stops_1h": self.stops_view(),
+            "public_age_s": (int(time.time() - self.public["fetched"]) if self.public.get("fetched") else None),
             "uptime_ms": (int(time.time() * 1000) - started) if started else None,
             "job": self.miner.job, "intentional_stop": time.time() < self.intentional_until,
             "last_watchdog_text": self.last_watchdog_text,
@@ -299,6 +348,29 @@ class Collector:
         return snap
 
     # ---------- problems the user should fix (shown as banners with a one-click fix) ----------
+    def auto_resync(self, health, now=None):
+        """Stuck at height 0 for a long time (the official 0.1.0-data limitation): run the official fix without the
+        user having to find a button. Never for a miner the user stopped (it is not running, so no stuck_h0), at
+        most once a day, never while another control action runs."""
+        mins = int(self.cfg.get("auto_resync_minutes", 90) or 0)
+        h0 = (health or {}).get("stuck_h0")
+        if not mins or not h0 or h0.get("minutes", 0) < mins:
+            return False
+        now = now or time.time()
+        # automatic only once per PC: if an earlier resync's kept data already exists, leave it to the user's button
+        # (a PC that is still stuck after one fresh start has another problem, and each kept copy takes disk space)
+        home = getattr(self.miner, "home", None)
+        if home and glob.glob(home.rstrip("/") + ".stuck-*"):
+            return False
+        last = float(self.store.kv_get("auto_resync_at") or 0)
+        if (last and now - last < 86400) or (self.miner.job and self.miner.job.get("state") == "running"):
+            return False
+        self.store.kv_set("auto_resync_at", int(now))
+        ok, msg = self.control("resync", None)
+        self.broadcast("event", self.store.add_event("auto_resync", "warning" if ok else "error",
+                                                     {"minutes": h0.get("minutes"), "started": ok, "msg": msg}))
+        return ok
+
     def health_view(self, st, local_h, tip):
         now = time.time()
         out = {}
@@ -322,6 +394,19 @@ class Collector:
         rec = ((st or {}).get("hardware") or {}).get("recommended_threads")
         if running and th and rec and th < max(1, rec // 2):
             out["threads_low"] = {"threads": th, "recommended": rec}
+        # RandomX needs about 2 MiB of L3 cache per mining thread (RandomX README FAQ); more threads than the
+        # cache can hold usually add nothing or slow the PC down. Only a suggestion: the user decides.
+        # memory nearly full while mining: the PC gets slow. Official needs (siworld.io/mining.html): fast mode
+        # 16 GiB installed, light 12 GiB. Suggest light only when running fast; the user decides.
+        hw = (st or {}).get("hardware") or {}
+        avail = hw.get("effective_available_memory_bytes") or hw.get("available_memory_bytes")
+        if running and isinstance(avail, (int, float)) and avail < 1.5 * 1024 ** 3:
+            out["mem_low"] = {"avail_gb": round(avail / 1024 ** 3, 1), "mode": (st or {}).get("randomx_mode")}
+        l3 = l3_cache_kib()
+        if running and th and l3:
+            fit = max(1, l3 // 2048)
+            if th > fit:
+                out["threads_over_cache"] = {"threads": th, "fit": fit, "l3_mib": round(l3 / 1024)}
         return out
 
     # ---------- first-run setup (public payout address only) ----------
@@ -343,6 +428,7 @@ class Collector:
         if not ok:
             return False, msg
         tc = self.cfg["throttle"]
+        before = {"profile": tc.get("profile"), "enabled": tc.get("enabled")}
         if profile in ("smart", "max", "balanced", "eco"):
             tc["profile"] = profile
             tc["enabled"] = True
@@ -350,6 +436,10 @@ class Collector:
             tc["enabled"] = False
         self.cfg.data["setup_done"] = True
         self.cfg.save()
+        changes = [{"key": k, "from": before[k], "to": tc.get(k)} for k in before if before[k] != tc.get(k)]
+        if changes:     # the first-run wizard's choice goes into the log like any other settings change
+            self.broadcast("event", self.store.add_event("throttle", "info", {"action": "config", "profile": tc.get("profile"),
+                                                                              "enabled": tc.get("enabled"), "changes": changes, "source": "setup"}))
         if start:
             self.intentional_until = 0
         self.broadcast("event", self.store.add_event("control", "info", {"action": "setup", "value": "address %s…%s" % (address[:8], address[-4:])}))
@@ -369,11 +459,45 @@ class Collector:
                 return False, "could not start the local wallet server (port %s busy?)" % self.wallet.port, self.wallet.state()
             return True, "ok", self.wallet.state()
 
+    def stops_view(self, now_ms=None):
+        """The miner's stops in the last hour: how many, seconds, and those after which no new block came in."""
+        now_ms = now_ms or int(time.time() * 1000)
+        cut = now_ms - 3600 * 1000
+        done = [x for x in self.stops if x[1] >= cut]
+        sec = sum((e - max(s, cut)) / 1000.0 for s, e, _ in done)
+        nob = [x for x in done if not x[2]]
+        return {"n": len(done), "sec": round(sec), "nob_n": len(nob),
+                "nob_sec": round(sum((e - max(s, cut)) / 1000.0 for s, e, _ in nob))}
+
+    def track_stop(self, st, now_ms):
+        """Open a stop when the running miner leaves 'mining', close it when it is back; a stop after which the
+        height did not move is one where no new block arrived (the node waited for a block it never got)."""
+        running, phase, h = st.get("running"), st.get("phase"), st.get("local_height")
+        if running and phase and phase != "mining":
+            if self._stop_open is None:
+                self._stop_open = (now_ms, h)
+        elif self._stop_open is not None:
+            start, h0 = self._stop_open
+            self._stop_open = None
+            if running and phase == "mining":
+                self.stops.append((start, now_ms, h is not None and h0 is not None and h > h0))
+
     def record(self, snap):
         st = snap["status"] or {}
         hr = st.get("hashrate") or {}
         mem = snap["system"]["mem"]
+        self.track_stop(st, snap["ts"])
+        pow_d = dt_ms = None
+        pa, run = st.get("pow_attempts"), st.get("run_id")
+        if st.get("running") and isinstance(pa, (int, float)):
+            prev = self._pow_prev
+            if prev and prev[0] == run and pa >= prev[1] and 0 < snap["ts"] - prev[2] <= 120000:
+                pow_d, dt_ms = int(pa - prev[1]), int(snap["ts"] - prev[2])
+            self._pow_prev = (run, pa, snap["ts"])
+        else:
+            self._pow_prev = None
         self.store.add_sample({
+            "pow_d": pow_d, "dt_ms": dt_ms,
             "ts": snap["ts"], "hr": hr.get("current"), "hr1": hr.get("m1"), "hr10": hr.get("m10"),
             "height": st.get("local_height"), "tip": snap["network"]["tip"], "peers": st.get("connections"),
             "cpu": snap["system"]["cpu_total"],
@@ -444,6 +568,8 @@ class Collector:
                 snap = self.build_snapshot()
                 self.record(snap)
                 self.alerts.evaluate(snap)
+                if not self.miner.demo:
+                    self.auto_resync(snap.get("health"))
                 self.snapshot = snap
                 self.broadcast("snapshot", snap)
                 self.poll_logs()

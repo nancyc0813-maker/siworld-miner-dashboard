@@ -129,7 +129,17 @@
 
   // "what have I mined": totals and per-day rows from the blocks this dashboard recorded
   function dayKey(ms) { const d = new Date(ms); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
-  function renderMined(blocks, eco) {
+  function dismissed(k, v) {
+  try { return localStorage.getItem('siwdash.keep.' + k) === String(v); } catch (e) { return false; }
+}
+function setDismissed(k, v) {
+  try { localStorage.setItem('siwdash.keep.' + k, String(v)); } catch (e) { /* ignore */ }
+}
+function overCacheDismissed(oc) {
+  try { return localStorage.getItem('siwdash.keepThreads') === oc.threads + '/' + oc.fit; } catch (e) { return false; }
+}
+
+function renderMined(blocks, eco) {
     const total = (eco.matured_sip || 0) + (eco.pending_sip || 0);
     const today = dayKey(Date.now());
     const byDay = new Map();
@@ -169,6 +179,18 @@
       ban.hidden = false; ban.className = 'banner info';
       ban.innerHTML = `${esc(t('thr_low', { n: hl.threads_low.threads, r: hl.threads_low.recommended }))} <button class="btn small" id="fixThreads" ${jobBusy ? 'disabled' : ''}>${esc(t('thr_fix', { r: hl.threads_low.recommended }))}</button>`;
       $('#fixThreads').onclick = () => control('threads', String(hl.threads_low.recommended), t('thr_fix', { r: hl.threads_low.recommended }), t('thr_fix_body'));
+    } else if (hl.mem_low && !dismissed('memLow', hl.mem_low.mode)) {
+      const ml = hl.mem_low;
+      ban.hidden = false; ban.className = 'banner info';
+      ban.innerHTML = `${esc(t('mem_low', { g: ml.avail_gb }))} ${ml.mode === 'fast' ? `<button class="btn small" id="fixMem" ${jobBusy ? 'disabled' : ''}>${esc(t('mem_light'))}</button>` : ''} <button class="btn small ghost" id="skipMem">${esc(t('thr_keep'))}</button>`;
+      if ($('#fixMem')) $('#fixMem').onclick = () => control('randomx', 'light', t('mem_light'), t('confirm_cfg_b'));
+      $('#skipMem').onclick = () => { setDismissed('memLow', ml.mode); ban.hidden = true; };
+    } else if (hl.threads_over_cache && !overCacheDismissed(hl.threads_over_cache)) {
+      const oc = hl.threads_over_cache;
+      ban.hidden = false; ban.className = 'banner info';
+      ban.innerHTML = `${esc(t('thr_cache', { n: oc.threads, f: oc.fit, l3: oc.l3_mib }))} <button class="btn small" id="fixThreads" ${jobBusy ? 'disabled' : ''}>${esc(t('thr_fix', { r: oc.fit }))}</button> <button class="btn small ghost" id="skipThreads">${esc(t('thr_keep'))}</button>`;
+      $('#fixThreads').onclick = () => control('threads', String(oc.fit), t('thr_fix', { r: oc.fit }), t('thr_fix_body'));
+      $('#skipThreads').onclick = () => { try { localStorage.setItem('siwdash.keepThreads', oc.threads + '/' + oc.fit); } catch (e) { /* ignore */ } ban.hidden = true; };
     } else { ban.hidden = true; ban.dataset.k = ''; }
 
     // gauge
@@ -176,11 +198,13 @@
     const maxHr = Math.max(100, (hw.maximum_threads || st.threads || 8) * 140, (s.hr_avg_24h || 0) * 1.25, (cur || 0) * 1.1);
     gauge.set(cur || null, maxHr, s.hr_avg_1h || null);
     setText('#hrNow', cur == null ? '—' : num(cur));
-    setText('#hr1', hps(hr.m1)); setText('#hr10', hps(hr.m10)); setText('#hr24', hps(s.hr_avg_24h));
+    setText('#hr1', hps(hr.m1)); setText('#hr10', hps(hr.m10)); setText('#hr24', hps(s.hr_eff_24h ?? s.hr_eff_1h ?? s.hr_avg_24h));
     const dl = $('#hrDelta');
     if (cur != null && s.hr_avg_1h) { const p = (cur / s.hr_avg_1h - 1) * 100; dl.textContent = (p >= 0 ? '▲ ' : '▼ ') + Math.abs(p).toFixed(1) + '% vs ' + t('hr_avg'); dl.className = 'delta ' + (Math.abs(p) < 5 ? '' : p >= 0 ? 'up' : 'down'); } else { dl.textContent = st.running ? t('collecting') : ''; dl.className = 'delta'; }
     $('#hrSource').textContent = st.source === 'status-text' ? 'status (text)' : '';
-    $('#powAttempts').textContent = st.pow_attempts != null ? 'PoW attempts ' + num(st.pow_attempts) : '';
+    const so = s.stops_1h;
+    $('#powAttempts').textContent = (st.pow_attempts != null ? 'PoW attempts ' + num(st.pow_attempts) : '')
+      + (so && so.n ? ' · ' + t('stops_line', { n: so.n, sec: so.sec, nn: so.nob_n }) : '');
 
     // sync
     setText('#localH', st.local_height == null ? '—' : num(st.local_height)); setText('#tipH', net.tip == null ? '—' : num(net.tip));
@@ -193,6 +217,9 @@
     setText('#ckpt', st.checkpoint_height == null ? NA() : num(st.checkpoint_height));
     setText('#avgBlock', pub.average_block_seconds ? num(pub.average_block_seconds, 0) + ' s' : NA());
     setText('#netHr', hps(pub.network_hashrate != null ? pub.network_hashrate : pub.network_hashrate_observed));  // same number as siworld.io (2^256 / target / 300 s)
+    // siworld.io numbers older than 5 minutes (site down or slow): grey them and say how old they are
+    const pubOld = s.public_age_s != null && s.public_age_s > 300;
+    ['#netHr', '#avgBlock'].forEach(id => { const el = $(id); if (el) { el.classList.toggle('stale', pubOld); el.title = pubOld ? t('pub_stale', { m: Math.round(s.public_age_s / 60) }) : ''; } });
 
     // hunt
     const est = eco.estimate;
@@ -205,7 +232,8 @@
     const prob = est && since != null ? 1 - Math.exp(-since / est.seconds_per_block) : null;
     FX.ring($('#luck'), prob || 0, { width: 10, pad: 10, colors: ['#3dff9e', '#ffd84d', '#ff4fd8'] }, C.ring);
     setText('#luckPct', prob == null ? '—' : Math.max(0, Math.min(100, Math.round(prob * 100))) + '%');
-    $('#shareLine').textContent = est && est.network_share != null ? t('share', { p: (est.network_share * 100).toFixed(2) }) : (s.public_enabled ? (s.public_error ? t('public_err') : '') : t('public_off'));
+    $('#shareLine').textContent = (est && est.network_share != null ? t('share', { p: (est.network_share * 100).toFixed(2) }) : (s.public_enabled ? (s.public_error ? t('public_err') : '') : t('public_off')))
+      + (pubOld ? ' · ' + t('pub_stale', { m: Math.round(s.public_age_s / 60) }) : '');
 
     // earnings
     const b = eco.block || {};
@@ -446,7 +474,7 @@
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'siworld-miner-logs.txt'; a.click(); };
 
   // ---------- alerts drawer ----------
-  const RULES = [['block_found'], ['miner_stopped'], ['miner_crashed'], ['watchdog_restart'], ['sync_stuck', 'minutes'], ['zero_peers', 'minutes'], ['hashrate_drop', 'percent', 'minutes']];
+  const RULES = [['block_found'], ['miner_stopped'], ['miner_crashed'], ['watchdog_restart'], ['sync_stuck', 'minutes'], ['no_block'], ['zero_peers', 'minutes'], ['hashrate_drop', 'percent', 'minutes']];
   function renderRules() {
     if (!S.cfg) return; const a = S.cfg.alerts;
     $('#rules').innerHTML = RULES.map(([k, ...f]) => { const r = a.rules[k] || {};
@@ -535,7 +563,7 @@
     if (d.action === 'mismatch') return t('a_mismatch') + ' · ' + t('mm_text', { a: d.allowed_cpus, u: d.used_cpus });
     if (d.action === 'config' && Array.isArray(d.changes)) {
       const ch = d.changes.map(c => t('cfg_from', { k: tf(CFG_LBL[c.key] || ('f_' + c.key), c.key), from: cfgVal(c.key, c.from), to: cfgVal(c.key, c.to) }));
-      return t('a_config') + (ch.length ? ' · ' + ch.join('；') : '') + ' · ' + t(d.source === 'panel' ? 'src_panel' : 'src_api');
+      return t('a_config') + (ch.length ? ' · ' + ch.join('；') : '') + ' · ' + t(d.source === 'panel' ? 'src_panel' : d.source === 'setup' ? 'src_setup' : 'src_api');
     }
     const a = tf('a_' + d.action, d.action);
     const r = (d.reason || '').split(',').filter(Boolean).map(x => tf('rs_' + x, x)).join(' · ');
@@ -556,7 +584,7 @@
     FX.cores($('#thCores'), cores, t('core_grid'));
     const known = cores.filter(v => v != null); $('#ccAvg').textContent = known.length ? Math.round(known.reduce((a, b) => a + b, 0) / known.length) + '%' : '';
     const ck = th.check || {};
-    $('#thReasons').innerHTML = (ck.state === 'over_limit' ? `<span class="chip bad">${esc(t('chk_over', { a: ck.allowed_cpus, u: ck.used_cpus }))}</span>` : ck.state === 'ok' ? `<span class="chip good">${esc(t('chk_ok'))}</span>` : '') +
+    $('#thReasons').innerHTML = (ck.state === 'over_limit' ? `<span class="chip bad">${esc(t('chk_over', { a: ck.allowed_cpus, u: ck.used_cpus }))}</span>` : ck.state === 'ok' ? `<span class="chip good">${esc(t('chk_ok'))}</span>` : ck.state === 'under' ? `<span class="chip warn">${esc(t('chk_under', { a: ck.allowed_cpus, u: ck.used_cpus }))}</span>` : '') +
       (th.resume_in_s != null ? `<span class="chip warn">${esc(t('th_resume_in', { n: th.resume_in_s }))}</span>` : '') +
       (th.reasons || []).map(r => `<span class="chip ${RS_BAD.has(r) ? 'bad' : RS_GOOD.has(r) ? 'good' : 'warn'}">${esc(tf('rs_' + r, r))}</span>`).join('');
     $$('#thProfile button').forEach(b => b.classList.toggle('on', b.dataset.p === th.configured_profile));
@@ -571,7 +599,11 @@
       ...(m.vm_overhead_cpu != null ? [['m_vmover', pct(m.vm_overhead_cpu), m.vm_overhead_cpu, false]] : []),
       ['m_measured', (th.check && th.check.measured_pct != null) ? th.check.measured_pct + '%' : NA(), th.check ? th.check.measured_pct : null, !!(th.check && th.check.state === 'over_limit')],
       ['m_gpu', pct(m.gpu), m.gpu, (th.reasons || []).includes('gpu_busy')],
-      ['m_ctemp', m.cpu_temp == null ? NA() : m.cpu_temp.toFixed(0) + ' °C', m.cpu_temp == null ? null : m.cpu_temp / 1.1, (th.reasons || []).includes('cpu_hot')],
+      m.cpu_temp != null
+        ? ['m_ctemp', m.cpu_temp.toFixed(0) + ' °C' + (m.cpu_temp_src ? ' · ' + tf('tsrc_' + m.cpu_temp_src, m.cpu_temp_src) : ''), m.cpu_temp / 1.1, (th.reasons || []).includes('cpu_hot')]
+        : m.perf_limit != null
+          ? ['m_cthrottle', m.perf_limit < 90 ? t('cthr_yes', { p: Math.round(m.perf_limit) }) : t('cthr_no'), 100 - m.perf_limit, m.perf_limit < 90]
+          : ['m_ctemp', NA(), null, false],
       ['m_gtemp', m.gpu_temp == null ? NA() : m.gpu_temp.toFixed(0) + ' °C', m.gpu_temp == null ? null : m.gpu_temp / 1.1, (th.reasons || []).includes('gpu_hot')],
       ['m_ram', bytes(m.mem_avail_bytes), m.mem_avail_bytes && m.mem_total_bytes ? 100 * m.mem_avail_bytes / m.mem_total_bytes : null, (th.reasons || []).includes('ram_low')],
       ['m_idle', m.idle_s == null ? NA() : dur(m.idle_s), m.idle_s == null ? null : Math.min(100, m.idle_s / (th.profile === 'smart' ? (th.smart_need_idle_s || cfg.smart_idle_s || 60) : (cfg.idle_minutes || 5) * 60) * 100), (th.reasons || []).includes('user_active')],

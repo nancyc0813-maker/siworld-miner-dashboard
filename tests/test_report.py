@@ -166,3 +166,16 @@ class ReporterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DiagTests(unittest.TestCase):
+    def test_diag_never_carries_address_or_home_folder(self):
+        snap = dict(SNAP, status_error="cannot read /home/alice/.config/x for sivf1qqqqqqqqqqqqqqqqqq",
+                    service={"active_state": "activating", "n_restarts": 7}, intentional_stop=True)
+        body = report.build(snap, "a" * 32, [])
+        txt = json.dumps(body)
+        self.assertNotIn("alice", txt)
+        self.assertNotIn("sivf1", txt)
+        self.assertEqual(body["diag"]["restarts"], 7)
+        self.assertTrue(body["diag"]["user_stop"])
+        self.assertLess(len(txt), report.MAX_BYTES)
