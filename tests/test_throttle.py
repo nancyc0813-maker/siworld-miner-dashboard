@@ -604,10 +604,38 @@ class SmoothAndPeriodTests(unittest.TestCase):
         th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
         self.assertEqual(th.level, 44)
         th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 42)                       # small gap: steps down too (no fan drop)
+        th.last_change = time.time() - 11
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
         self.assertEqual(th.level, 40)
         th.last_change = time.time() - 11
         th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
-        self.assertEqual(th.level, 40)                       # the ramp does not continue after the drop
+        self.assertEqual(th.level, 40)                       # stops at the user's active cap
+
+    def test_owner_95_to_85_steps_down_and_big_gap_drops_at_once(self):
+        th = self.make()
+        th.cfg["throttle"].update(smart_active_cap=85, smart_idle_cap=95)
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 95)
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 93)
+        for _ in range(10):
+            th.last_change = time.time() - 11
+            th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th.level, 85)
+        self.assertTrue(all(abs(b - a) <= 2 for a, b in zip(th.applied[1:], th.applied[2:])), th.applied)
+        th2 = self.make()                                    # default 40 / 90: a big gap still drops at once
+        th2.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
+        th2.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
+        self.assertEqual(th2.level, 40)
+
+    def test_busy_programs_still_drop_at_once(self):
+        th = self.make()
+        th.cfg["throttle"].update(smart_active_cap=85, smart_idle_cap=95)
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
+        th.state["others_ema"] = 90.0
+        th.tick({"idle_s": 1, "others_cpu": 90.0}, True, True)
+        self.assertLess(th.level, 85)
 
     def test_verify_boost_is_not_slowed_down(self):
         th = self.make()

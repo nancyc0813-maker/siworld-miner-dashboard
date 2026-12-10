@@ -37,6 +37,10 @@ VERIFY_PHASES = ("awaiting_validated_parent_state", "preparing", "refilling")
 # coming back to the PC still lowers the limit at once.
 RAMP_STEP = 2
 RAMP_S = 10
+# Coming back to the PC also steps down when the gap is small (the owner's 95 -> 85): the user still has the CPUs
+# the miner does not use, and the fan no longer drops and surges with every short visit. A big gap (e.g. idle 90 ->
+# active 40), busy programs, overheating or a slowdown still lower the limit at once.
+RAMP_BIG = 20
 # The quota is enforced over a short period (systemd default 100 ms): the whole miner, its block verification
 # and networking included, is never frozen for long stretches (kernel sched-bwc: a small period gives a
 # consistent latency response). Older systemd without CPUQuotaPeriodSec keeps the plain quota.
@@ -501,17 +505,29 @@ class Throttle:
                 smooth = (target is not None and self.level is not None and "idle_boost" in reasons
                           and not {"verify_boost", "cpu_slowdown", "others_busy"} & set(reasons))
                 back = self.__dict__.get("_boosted", False) and "user_active_share" in reasons
+                smooth_dn = (target is not None and self.level is not None and "user_active_share" in reasons
+                             and not {"verify_boost", "cpu_slowdown", "others_busy"} & set(reasons)
+                             and cur - tgt <= RAMP_BIG)
+                if not smooth_dn:
+                    self._ramp_dn = False
                 if self.level is None and target is not None:
                     # no limit in place (first tick, or lifted for a miner restart) but the user set one: apply it
                     # whatever the hysteresis says, or a 95 % cap would never come back (owner's PC, 1.1.6)
                     self._ramp = self._boosted = False
                     self._apply(target, reasons)
+                elif (smooth_dn and tgt < cur and ((self.__dict__.get("_ramp_dn") and since >= RAMP_S)
+                                                     or ((tgt < cur - hyst or back) and since >= down_wait))):
+                    nxt = max(tgt, cur - RAMP_STEP)
+                    self._ramp = False
+                    self._ramp_dn = nxt > tgt
+                    self._boosted = self._ramp_dn
+                    self._apply(nxt, reasons + (["ramp"] if self._ramp_dn else []))
                 elif (tgt < cur - hyst or (back and tgt < cur)) and since >= down_wait:
-                    self._ramp = self._boosted = False
+                    self._ramp = self._boosted = self._ramp_dn = False
                     self._apply(target, reasons)
                 elif smooth and tgt > cur and ((ramping and since >= RAMP_S) or (tgt > cur + hyst and since >= up_wait)):
                     nxt = min(tgt, cur + RAMP_STEP)
-                    self._ramp, self._boosted = nxt < tgt, True
+                    self._ramp, self._boosted, self._ramp_dn = nxt < tgt, True, False
                     self._apply(nxt, reasons + (["ramp"] if self._ramp else []))
                 elif tgt > cur + hyst and since >= up_wait:
                     self._ramp = False
