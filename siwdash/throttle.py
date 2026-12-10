@@ -589,7 +589,9 @@ class Throttle:
                 # seconds, in both directions. Once started it continues until the level equals the current target,
                 # even if the target changes on the way (a short visit to the PC no longer leaves it stuck between).
                 gliding = self.__dict__.get("_glide", False)
-                smart_sw = ("idle_boost" in reasons or "user_active_share" in reasons or "light_use" in reasons)
+                # every smart switch glides, including "cannot see the user" (sampler restarting) and a busy GPU:
+                # seen on the owner's PC 2026-12-10 22:24, a 10-point jump when the desktop app restarted
+                smart_sw = bool({"idle_boost", "user_active_share", "light_use", "idle_unknown", "gpu_in_use"} & set(reasons))
                 glide_ok = (target is not None and self.level is not None and smart_sw and abs(tgt - cur) <= RAMP_BIG
                             and not {"verify_boost", "cpu_slowdown", "others_busy"} & set(reasons))
                 if not glide_ok:

@@ -897,3 +897,18 @@ class SmoothedTemperatureTests(unittest.TestCase):
             decide(c, {"ncpu": 12, "threads": 6, "cpu_temp": 100}, st, time.time())
         self.assertEqual(decide(c, {"ncpu": 12, "threads": 6, "cpu_temp": None}, st, time.time())[1], "pause")
         self.assertEqual(decide(c, {"ncpu": 12, "threads": 6, "cpu_temp": 99}, st, time.time())[1], "pause")
+
+    def test_sampler_restart_glides_instead_of_jumping(self):
+        from siwdash import throttle as T
+        th = SmartTickTests.make(self, smart_active_cap=80, smart_idle_cap=90)
+        levels = []
+        clock = [10000.0]
+        th._apply = lambda lv, reasons: (levels.append(lv), setattr(th, "level", lv), setattr(th, "last_change", clock[0]))
+        th.level, th.last_change = 90, 0.0
+        for _ in range(40):
+            clock[0] += 3
+            with mock.patch.object(T.time, "time", return_value=clock[0]):
+                th.tick({"idle_s": None, "others_cpu": 0.0, "phase": "mining", "ncpu": 12}, True, True, threads=6)
+        self.assertEqual(th.level, 80)
+        steps = [b - a for a, b in zip([90] + levels, levels)]
+        self.assertTrue(all(abs(d) <= 2 for d in steps), levels)
