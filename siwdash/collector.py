@@ -553,7 +553,8 @@ class Collector:
         threading.Thread(target=self.updater.loop, daemon=True).start()
         from .hotfix import HotUpdater
         self.hotfix = HotUpdater(self.cfg, self.store, self.stop_evt, demo=self.miner.demo,
-                                 busy=lambda: bool(self.miner.job and self.miner.job.get("state") == "running"))
+                                 busy=lambda: bool(self.miner.job and self.miner.job.get("state") == "running"),
+                                 install_id=lambda: self.store.kv_get("report_id"))
         threading.Thread(target=self.hotfix.loop, daemon=True).start()
         if not self.miner.demo:
             from .report import Reporter

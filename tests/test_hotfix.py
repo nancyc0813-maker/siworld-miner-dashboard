@@ -101,6 +101,7 @@ class Fixture(unittest.TestCase):
         return open(os.path.join(self.app, rel)).read()
 
     def publish(self, patch, files, base="1.1.6", commit="c" * 40, sign_with=None, tamper=None, extra=None):
+        self.install_id = getattr(self, "install_id", "pc-main")
         man = {"base": base, "patch": patch, "commit": commit,
                "files": {rel: hashlib.sha256(data.encode()).hexdigest() for rel, data in files.items()},
                "notes": {"zh": ["測試修正"], "zh-CN": ["测试修正"], "en": ["test fix"]}}
@@ -117,7 +118,8 @@ class Fixture(unittest.TestCase):
         return self.remote[url][:limit + 1]
 
     def apply(self):
-        return hotfix.check_and_apply(self.app, fetch=self.fetch, pubkey_b64=self.pub, version="1.1.6")
+        return hotfix.check_and_apply(self.app, fetch=self.fetch, pubkey_b64=self.pub, version="1.1.6",
+                                      install_id=getattr(self, "install_id", "pc-main"))
 
 
 class ManifestRules(Fixture):
@@ -201,6 +203,20 @@ class ManifestRules(Fixture):
         r = self.apply()
         self.assertIn("error", r)
         self.assertEqual(self.read("siwdash/collector.py"), "OLD = 1\n")
+
+
+class TestPatchForOnePC(Fixture):
+    def test_only_listed_pc_gets_it_then_everyone(self):
+        self.publish(1, {"siwdash/collector.py": "T\n"}, extra={"only": ["pc-main"]})
+        self.install_id = "pc-other"
+        self.assertIn("other PCs", self.apply()["skip"])
+        self.assertEqual(self.read("siwdash/collector.py"), "OLD = 1\n")
+        self.install_id = "pc-main"
+        self.assertEqual(self.apply()["applied"], 1)
+
+    def test_bad_only_value_refused(self):
+        self.publish(1, {"siwdash/collector.py": "T\n"}, extra={"only": "pc-main"})
+        self.assertIn("other PCs", self.apply()["skip"])
 
 
 class ReviewFixes(Fixture):

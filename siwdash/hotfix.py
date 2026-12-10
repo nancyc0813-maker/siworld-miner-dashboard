@@ -59,7 +59,7 @@ def _path_ok(rel):
     return top not in PROTECTED_NAMES
 
 
-def check_and_apply(app, fetch=_fetch, pubkey_b64=PUBKEY_B64, version=__version__):
+def check_and_apply(app, fetch=_fetch, pubkey_b64=PUBKEY_B64, version=__version__, install_id=None):
     """One check. Returns {"applied": patch, ...}, {"skip": reason, ...} or {"error": text}."""
     # test-only overrides (a local copy of the repository); the owner's signature is still required
     murl = os.environ.get("SIWDASH_HOTFIX_MANIFEST") or MANIFEST_URL
@@ -85,6 +85,10 @@ def check_and_apply(app, fetch=_fetch, pubkey_b64=PUBKEY_B64, version=__version_
         return {"skip": "manifest format"}
     if base != version:
         return {"skip": "base %s is not this version %s" % (base, version)}
+    only = man.get("only")
+    if only is not None and (not isinstance(only, list) or install_id not in only):
+        # a test patch the owner signed for listed PCs only (her own PC first, then everyone)
+        return {"skip": "test patch for other PCs"}
     st = hotguard.current(app, version)
     if patch <= int(st.get("patch") or 0):
         return {"skip": "patch %d not newer than %s" % (patch, st.get("patch"))}
@@ -157,11 +161,12 @@ def restart_self():
 
 
 class HotUpdater:
-    def __init__(self, cfg, store, stop_evt, demo=False, app=None, busy=None):
+    def __init__(self, cfg, store, stop_evt, demo=False, app=None, busy=None, install_id=None):
         self.cfg, self.store, self.stop_evt, self.demo = cfg, store, stop_evt, demo
         self.app = app or hotguard.app_dir()
         # True while the dashboard runs a miner job (threads, mode, resync...): never restart in the middle of one
         self.busy = busy or (lambda: False)
+        self.install_id = install_id or (lambda: None)
         self.state = {"checked": None, "result": None}
 
     def view(self):
@@ -183,7 +188,7 @@ class HotUpdater:
             r = {"skip": "a miner job is running; checking later"}
         else:
             try:
-                r = check_and_apply(self.app)
+                r = check_and_apply(self.app, install_id=self.install_id())
             except Exception as e:  # noqa: BLE001 - never stop the update thread
                 r = {"error": "%s: %s" % (type(e).__name__, e)}
         self.state.update(checked=int(time.time()), result=r)
