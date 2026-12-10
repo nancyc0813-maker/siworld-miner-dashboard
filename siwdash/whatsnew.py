@@ -181,7 +181,8 @@ def _hot_notes(current):
 
 
 def _all(current):
-    return list(NOTES) + _hot_notes(current)
+    # oldest first by version number (the list in this file is not in order: 1.1.5 came before 1.1.4)
+    return sorted(list(NOTES) + _hot_notes(current), key=lambda e: _vt(e[0]))
 
 
 def unseen(seen, current=None):

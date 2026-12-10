@@ -249,3 +249,34 @@ class StartFailAutoResyncTests(unittest.TestCase):
             os.makedirs(os.path.join(d, "node", "old-data-20261210-190000"))
             self.assertFalse(c.auto_resync({}, now=1000, snap=self.failed()))
 
+
+
+class ArchiveStateTests(unittest.TestCase):
+    def test_counts_kept_and_source_files(self):
+        from siwdash.collector import archive_block_events, archive_state
+        with tempfile.TemporaryDirectory() as d:
+            src, dst = os.path.join(d, "node"), os.path.join(d, "kept")
+            os.makedirs(src)
+            for i in range(3):
+                open(os.path.join(src, "native-block-events-%d.jsonl" % i), "w").write("x" * 1000)
+            open(os.path.join(src, "other.json"), "w").write("{}")
+            archive_block_events(src, dst)
+            st = archive_state(src, dst)
+            self.assertEqual((st["src_files"], st["files"]), (3, 3))
+            self.assertIsNotNone(st["last"])
+
+
+class LightModeHintTests(unittest.TestCase):
+    def test_light_mode_is_flagged_while_mining(self):
+        c = Collector.__new__(Collector)
+        c.cfg = {}
+        kv = {}
+        c.store = mock.Mock()
+        c.store.kv_get.side_effect = kv.get
+        c.store.kv_set.side_effect = kv.__setitem__
+        st = {"running": True, "phase": "mining", "randomx_mode": "light", "threads": 14,
+              "hardware": {"total_memory_bytes": 11.7 * 1024 ** 3, "recommended_threads": 14}}
+        h = Collector.health_view(c, st, 100, 100)
+        self.assertEqual(h["light_mode"]["linux_gb"], 11.7)
+        st["randomx_mode"] = "fast"
+        self.assertNotIn("light_mode", Collector.health_view(c, st, 100, 100))

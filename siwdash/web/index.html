@@ -40,6 +40,7 @@
     <span id="demoBadge" class="badge demo" hidden>DEMO</span>
     <span id="statePill" class="pill"><i class="dot"></i><b id="stateText">…</b></span>
     <span id="live" class="live" title="SSE"><i></i><span id="liveText">LIVE</span></span>
+    <button class="btn small" id="wnTop" data-i18n="wn_history">更新紀錄</button>
     <button class="icon-btn" id="setupBtn" hidden data-i18n-title="setup_btn" aria-label="setup">⚙</button>
     <button class="icon-btn fxbtn" id="fxBtn" aria-label="effects"><span>✦</span></button>
     <button class="icon-btn" id="soundBtn" title="Sound" aria-label="sound">🔈</button>
@@ -341,6 +342,7 @@
         <div><span data-i18n="verified_addr">已驗證位址</span><b class="mono" id="verAddr">—</b></div>
         <div><span data-i18n="inbound">入站可達</span><b class="mono" id="inbound">—</b></div>
         <div><span data-i18n="reorg">重組狀態</span><b class="mono" id="reorg">—</b></div>
+        <div><span data-i18n="arch_title">官方區塊紀錄備份</span><b class="mono" id="archInfo">—</b></div>
       </div>
       <div class="table-wrap"><table class="tbl small" id="peerTbl"><thead><tr><th>#</th><th data-i18n="head">頭部高度</th><th data-i18n="caught_up">已同步</th><th data-i18n="direction">方向</th></tr></thead><tbody></tbody></table></div>
     </article>
@@ -399,6 +401,7 @@
   <div class="modal-box">
     <div class="row-between"><h3 id="wnTitle"></h3><button type="button" class="lang" id="wnLang"></button></div>
     <div id="wnBody"></div>
+    <p class="hint" id="wnAgain" data-i18n="wn_again">之後隨時可以按右上角的「更新紀錄」再看一次。</p>
     <div class="btns"><button class="btn primary" id="wnOk" data-i18n="wn_ok">知道了</button></div>
   </div>
 </div>

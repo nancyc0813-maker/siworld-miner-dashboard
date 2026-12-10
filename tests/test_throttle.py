@@ -8,7 +8,7 @@ from siwdash.throttle import decide, schedule_profile
 
 def tc(**kw):
     # the throttle's own behaviour, with the feature switched on (a new install has it off)
-    d = dict(DEFAULTS["throttle"], enabled=True, verify_boost=True, low_priority=True)
+    d = dict(DEFAULTS["throttle"], enabled=True, verify_boost=True, low_priority=True, smart_by_cpu=False)
     d.update(kw)
     return d
 
@@ -740,3 +740,60 @@ class PeriodTransientTests(unittest.TestCase):
             T._run = orig
             th._duty(None)                                     # stop the SIGSTOP fallback thread this left running
         self.assertFalse(th.__dict__.get("_no_period", False))
+
+
+class NoLimitCheckTests(unittest.TestCase):
+    def test_missing_limit_is_reported_as_a_mismatch(self):
+        th = SmartTickTests.make(self)
+        logged = []
+        th.log = lambda kind, data: logged.append((kind, data))
+        th.threads, th._target, th.level, th.last_change = 6, 95, None, 0
+        for _ in range(th.CHECK_TICKS):
+            th._check_limit({"phase": "mining", "linux_ncpu": 12, "miner_proc_pct": 50}, time.time())
+        self.assertEqual(th.check["state"], "no_limit")
+        self.assertEqual(logged[0][0], "mismatch")
+        self.assertEqual(logged[0][1]["should_be"], 95)
+
+    def test_max_profile_without_limit_is_fine(self):
+        th = SmartTickTests.make(self)
+        th.threads, th._target, th.level, th.last_change = 6, None, None, 0
+        for _ in range(10):
+            th._check_limit({"phase": "mining", "linux_ncpu": 12, "miner_proc_pct": 50}, time.time())
+        self.assertNotEqual(th.check["state"], "no_limit")
+
+
+class SmartByCpuTests(unittest.TestCase):
+    """1.1.7: at the PC, decide by what other programs really use (owner's request), not by input alone."""
+
+    def c(self):
+        return tc(profile="smart", smart_by_cpu=True, smart_active_cap=85, smart_idle_cap=95, smart_idle_s=20)
+
+    def test_light_use_keeps_the_idle_cap(self):
+        level, _, reasons, _ = decide(self.c(), {"idle_s": 1, "ncpu": 12, "threads": 6}, {"others_ema": 8.0}, time.time())
+        self.assertEqual((level, reasons[0]), (95, "light_use"))
+
+    def test_busy_programs_drop_to_the_active_cap_with_hysteresis(self):
+        st, c = {"others_ema": 30.0}, self.c()
+        level, _, reasons, _ = decide(c, {"idle_s": 1, "ncpu": 12, "threads": 6}, st, time.time())
+        self.assertEqual((level, reasons[0]), (85, "user_busy"))
+        st["others_ema"] = 20.0                                    # between BUSY_OFF and BUSY_ON: stays busy
+        self.assertEqual(decide(c, {"idle_s": 1, "ncpu": 12, "threads": 6}, st, time.time())[2][0], "user_busy")
+        st["others_ema"] = 12.0
+        self.assertEqual(decide(c, {"idle_s": 1, "ncpu": 12, "threads": 6}, st, time.time())[2][0], "light_use")
+
+    def test_no_windows_metrics_falls_back_to_input(self):
+        level, _, reasons, _ = decide(self.c(), {"idle_s": 1, "ncpu": 12, "threads": 6}, {"others_ema": None}, time.time())
+        self.assertEqual((level, reasons[0]), (85, "user_active_share"))
+
+    def test_switch_off_restores_the_old_rule(self):
+        c = self.c(); c["smart_by_cpu"] = False
+        self.assertEqual(decide(c, {"idle_s": 1, "ncpu": 12, "threads": 6}, {"others_ema": 5.0}, time.time())[2][0], "user_active_share")
+
+    def test_busy_drops_at_once_on_the_tick(self):
+        th = SmartTickTests.make(self)
+        th.cfg["throttle"].update(smart_by_cpu=True, smart_active_cap=85, smart_idle_cap=95)
+        th.tick({"idle_s": 1, "others_cpu": 5.0, "ncpu": 12}, True, True, threads=6)
+        self.assertEqual(th.level, 95)                             # light use
+        th.state["others_ema"] = 40.0
+        th.tick({"idle_s": 1, "others_cpu": 40.0, "ncpu": 12}, True, True, threads=6)
+        self.assertEqual(th.level, 85)                             # busy: no glide, straight down

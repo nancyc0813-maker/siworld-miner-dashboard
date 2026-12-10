@@ -168,6 +168,9 @@ function renderMined(blocks, eco) {
     $('#statePill').className = 'pill ' + cls; $('#stateText').textContent = key ? t(key) : raw;
     $('#demoBadge').hidden = !stc.demo; $('#demoBlock').hidden = !stc.demo;
     $('#dashVer').textContent = stc.dashboard_version ? 'v' + stc.dashboard_version : '';
+    const ar = s.block_archive;
+    $('#archInfo').textContent = !ar ? t('arch_wait') : t('arch_v', { n: ar.files, src: ar.src_files, mb: ar.mb,
+      at: ar.last ? new Date(ar.last).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—' });
     const ban = $('#banner');
     const hl = s.health || {}, jobBusy = s.job && s.job.state === 'running';
     if (s.status_error) { ban.hidden = false; ban.className = 'banner'; ban.textContent = t('status_err') + s.status_error; }
@@ -185,6 +188,10 @@ function renderMined(blocks, eco) {
       ban.innerHTML = `${esc(t('mem_low', { g: ml.avail_gb }))} ${ml.mode === 'fast' ? `<button class="btn small" id="fixMem" ${jobBusy ? 'disabled' : ''}>${esc(t('mem_light'))}</button>` : ''} <button class="btn small ghost" id="skipMem">${esc(t('thr_keep'))}</button>`;
       if ($('#fixMem')) $('#fixMem').onclick = () => control('randomx', 'light', t('mem_light'), t('confirm_cfg_b'));
       $('#skipMem').onclick = () => { setDismissed('memLow', ml.mode); ban.hidden = true; };
+    } else if (hl.light_mode && !dismissed('lightMode', 'light')) {
+      ban.hidden = false; ban.className = 'banner info';
+      ban.innerHTML = `${esc(t('light_hint', { g: hl.light_mode.linux_gb ?? '—' }))} <button class="btn small ghost" id="skipLight">${esc(t('wn_ok'))}</button>`;
+      $('#skipLight').onclick = () => { setDismissed('lightMode', 'light'); ban.hidden = true; };
     } else if (hl.threads_over_cache && !overCacheDismissed(hl.threads_over_cache)) {
       const oc = hl.threads_over_cache;
       ban.hidden = false; ban.className = 'banner info';
@@ -550,7 +557,7 @@ function renderMined(blocks, eco) {
   });
   $('#thLegend').innerHTML = '<span><i style="background:#22e5ff"></i><b data-i18n="th_cpu_series"></b></span><span><i style="background:#ff9b3d"></i><b data-i18n="th_others_series"></b></span><span><i style="background:#3dff9e"></i><b data-i18n="th_level_series"></b></span>';
   const RS_BAD = new Set(['cpu_hot', 'gpu_hot', 'ram_low']);
-  const RS_GOOD = new Set(['full_power', 'cap', 'idle_boost', 'user_active_share', 'verify_boost']);
+  const RS_GOOD = new Set(['full_power', 'cap', 'idle_boost', 'user_active_share', 'verify_boost', 'light_use', 'user_busy']);
   const CFG_LBL = { custom_cap: 'f_custom_cap', smart_active_cap: 'f_smart_active', smart_idle_cap: 'f_smart_idle', smart_idle_s: 'f_smart_idle_s',
     verify_boost: 'f_verify_boost', huge_pages: 'f_huge', enabled: 'enabled', profile: 'sched_profile', schedule: 'schedule' };
   function cfgVal(k, v) {
@@ -691,6 +698,7 @@ function renderMined(blocks, eco) {
   $('#wnLang').onclick = () => $('#langBtn').click();
   $('#whatsnew').addEventListener('click', e => { if (e.target.id === 'whatsnew') closeWn(); });
   $('#wnHistory').onclick = e => { e.preventDefault(); openWn(S.wnHistory, true); };
+  $('#wnTop').onclick = () => openWn(S.wnHistory, true);   // always visible: past update notes stay one click away
 
   // Update log (Logs page): versions running here and every update attempt with its result
   async function loadUpdates() {

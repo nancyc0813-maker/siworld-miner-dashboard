@@ -111,6 +111,20 @@ def archive_block_events(src_dir, dst_dir, max_bytes=ARCHIVE_MAX_BYTES):
     return copied
 
 
+def archive_state(src_dir, dst_dir):
+    """What the block-event backup holds now (shown on the Network page and in reports, so the copy promised to the
+    SIWORLD team can be checked on every PC): files in the node folder, files and MB kept, newest copy time."""
+    def files(d):
+        try:
+            return [os.path.join(d, n) for n in os.listdir(d) if n.startswith("native-block-events-") and n.endswith(".jsonl")]
+        except OSError:
+            return []
+    kept = files(dst_dir)
+    return {"src_files": len(files(src_dir)), "files": len(kept),
+            "mb": round(sum(os.path.getsize(p) for p in kept) / 1024 ** 2, 1),
+            "last": int(max((os.path.getmtime(p) for p in kept), default=0) * 1000) or None, "checked": int(time.time() * 1000)}
+
+
 class Collector:
     def __init__(self, cfg, miner, store):
         self.cfg, self.miner, self.store = cfg, miner, store
@@ -186,8 +200,17 @@ class Collector:
             "service_name": self.cfg["service"],
             "miner_bin": self.cfg["miner_bin"],
             "demo": self.miner.demo,
+            # where the official fix would move chain.redb & co. from (relative to the miner folder; read-only check)
+            "chain_dirs": self._chain_dirs_rel(),
             "refreshed": int(time.time() * 1000),
         }
+
+    def _chain_dirs_rel(self):
+        try:
+            home = self.miner.home.rstrip("/")
+            return [os.path.relpath(d, home) for d in self.miner.chain_dirs()]
+        except Exception:  # noqa: BLE001 - demo miner or unreadable folder
+            return None
 
     @staticmethod
     def _running_version():
@@ -383,6 +406,7 @@ class Collector:
             "health": self.health_view(st, local_h, tip),
             "miner_update": self.updater.view() if getattr(self, "updater", None) else None,
             "hotfix": self.hotfix.view() if getattr(self, "hotfix", None) else None,
+            "block_archive": getattr(self, "archive", None),
             "miner_tail": list(self.miner_tail),
             "report": self.reporter.view() if getattr(self, "reporter", None) else None,
         }
@@ -452,6 +476,11 @@ class Collector:
         avail = hw.get("effective_available_memory_bytes") or hw.get("available_memory_bytes")
         if running and isinstance(avail, (int, float)) and avail < 1.5 * 1024 ** 3:
             out["mem_low"] = {"avail_gb": round(avail / 1024 ** 3, 1), "mode": (st or {}).get("randomx_mode")}
+        # 1.1.7: light mode (not enough memory for fast). Official: Fast needs 12 GiB available inside WSL; for Windows
+        # siworld.io/mining.html recommends 24 GB or more installed. A hint only; nothing is changed.
+        if running and (st or {}).get("randomx_mode") == "light":
+            tot = hw.get("total_memory_bytes")
+            out["light_mode"] = {"linux_gb": round(tot / 1024 ** 3, 1) if isinstance(tot, (int, float)) else None}
         l3 = l3_cache_kib()
         if running and th and l3:
             fit = max(1, l3 // 2048)
@@ -634,8 +663,9 @@ class Collector:
                     self.store.prune(int(self.cfg["history_days"]))
                 if n % 1200 == 20:      # a minute after start, then hourly
                     if not self.miner.demo:
-                        archive_block_events(os.path.join(self.miner.home, "node"),
-                                             os.path.join(self.cfg.data_dir, "block-events"))
+                        src, dst = os.path.join(self.miner.home, "node"), os.path.join(self.cfg.data_dir, "block-events")
+                        archive_block_events(src, dst)
+                        self.archive = archive_state(src, dst)
             except Exception as e:  # noqa: BLE001 - keep the loop alive
                 self.add_log(int(time.time() * 1000), "dashboard", "error", "collector error: %s: %s" % (type(e).__name__, e))
             self.stop_evt.wait(max(1.0, float(self.cfg["poll_seconds"]) - (time.time() - t0)))

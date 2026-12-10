@@ -40,6 +40,11 @@ RAMP_S = 10
 # Coming back to the PC also steps down when the gap is small (the owner's 95 -> 85): the user still has the CPUs
 # the miner does not use, and the fan no longer drops and surges with every short visit. A big gap (e.g. idle 90 ->
 # active 40), busy programs, overheating or a slowdown still lower the limit at once.
+# 1.1.7 (owner: decide by what the PC's other programs really use, not by mouse/keyboard activity): while the
+# user is at the PC, other programs under BUSY_OFF % of the machine count as light use (the miner keeps the idle
+# cap); at BUSY_ON % or more they count as busy (the miner drops to the active cap at once). Hysteresis in between.
+BUSY_ON = 25.0
+BUSY_OFF = 15.0
 RAMP_BIG = 20                # also for going up: after busy programs (floor -> 95) the limit returns at once
 # The quota is enforced over a short period (systemd default 100 ms): the whole miner, its block verification
 # and networking included, is never frozen for long stretches (kernel sched-bwc: a small period gives a
@@ -140,6 +145,12 @@ def _smart(tc, m, state, now):
         mode, reason = "active", "gpu_in_use"            # gamepad games / video do not move the mouse
     elif idle >= need:
         mode, reason = "idle", "idle_boost"
+    elif tc.get("smart_by_cpu", True) and state.get("others_ema") is not None:
+        busy = state.get("user_busy", False)
+        o = state["others_ema"]
+        busy = o >= BUSY_ON or (busy and o > BUSY_OFF)
+        state["user_busy"] = busy
+        mode, reason = ("active", "user_busy") if busy else ("idle", "light_use")
     else:
         mode, reason = "active", "user_active_share"
     if mode != prev:
@@ -483,6 +494,7 @@ class Throttle:
             self._asserted = now
         target, pause, reasons, profile = decide(tc, m, self.state, now)
         self.profile, self.reasons = profile, reasons
+        self._target = None if pause else target     # what the user's settings ask for right now (None = no limit)
         hyst = tc.get("hysteresis", 8)
         since = now - self.last_change
         if pause:
@@ -508,7 +520,7 @@ class Throttle:
                 # seconds, in both directions. Once started it continues until the level equals the current target,
                 # even if the target changes on the way (a short visit to the PC no longer leaves it stuck between).
                 gliding = self.__dict__.get("_glide", False)
-                smart_sw = ("idle_boost" in reasons or "user_active_share" in reasons)
+                smart_sw = ("idle_boost" in reasons or "user_active_share" in reasons or "light_use" in reasons)
                 glide_ok = (target is not None and self.level is not None and smart_sw and abs(tgt - cur) <= RAMP_BIG
                             and not {"verify_boost", "cpu_slowdown", "others_busy"} & set(reasons))
                 if not glide_ok:
@@ -628,6 +640,27 @@ class Throttle:
             c["allowed_cpus"] = None
         else:
             c["allowed_cpus"] = round(quota_percent(self.level, self.threads, ncpu) / 100.0, 2)
+        # the panel shows a limit from the user's settings but none is in place (found on the owner's PC 2026-12-10:
+        # "95 %" on screen, no quota after a miner restart): a data mismatch, reported like a limit that does not hold
+        no_limit = (self.level is None and not self.paused and self.tc().get("enabled") and m.get("phase") == "mining"
+                    and self.__dict__.get("_target") is not None and self.mechanism == "cgroup" and not self.dry
+                    and now - self.last_change >= self.CHECK_SETTLE_S)
+        if no_limit:
+            c["nolimit"] = c.get("nolimit", 0) + 1
+            if c["nolimit"] >= self.CHECK_TICKS and c.get("state") != "no_limit":
+                c["state"] = "no_limit"
+                if now - (c.get("last_alert") or 0) >= self.CHECK_ALERT_EVERY_S:
+                    c["last_alert"] = now
+                    info = {"level": None, "should_be": self._target, "threads": self.threads, "ncpu": ncpu,
+                            "allowed_cpus": None, "used_cpus": used, "mechanism": self.mechanism}
+                    self.log("mismatch", info)
+                    if self.on_mismatch:
+                        try:
+                            self.on_mismatch(dict(info, kind="limit_missing"))
+                        except Exception:  # noqa: BLE001
+                            pass
+            return
+        c["nolimit"] = 0
         steady = (m.get("phase") == "mining" and self.mechanism == "cgroup" and not self.dry
                   and now - self.last_change >= self.CHECK_SETTLE_S and c["allowed_cpus"] is not None)
         if not steady or used is None:
