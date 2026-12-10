@@ -38,11 +38,11 @@ jobs:
       - name: Read sensors with LibreHardwareMonitorLib (admin)
         shell: powershell
         run: |
-          $zip = (Get-ChildItem dl -Filter *.zip | Select-Object -First 1).FullName
+          $zip = (Get-Item dl\LibreHardwareMonitor.zip).FullName
           Expand-Archive $zip -DestinationPath lhm -Force
           Get-ChildItem lhm -Recurse -Filter *.dll | Select-Object -First 20 FullName
           $dll = (Get-ChildItem lhm -Recurse -Filter LibreHardwareMonitorLib.dll | Select-Object -First 1).FullName
-          Get-ChildItem (Split-Path $dll) -Filter *.dll | ForEach-Object { try { [Reflection.Assembly]::LoadFrom($_.FullName) | Out-Null } catch {} }
+          Get-ChildItem (Split-Path $dll) -Filter *.dll | ForEach-Object { try { [Reflection.Assembly]::LoadFrom($_.FullName) | Out-Null } catch { "LOADFAIL $($_.Name) $($_.Exception.Message)" } }
           $c = New-Object LibreHardwareMonitor.Hardware.Computer
           $c.IsCpuEnabled = $true; $c.Open()
           foreach ($h in $c.Hardware) { $h.Update(); "HW $($h.HardwareType) $($h.Name)"; foreach ($s in $h.Sensors) { "  $($s.SensorType) $($s.Name) = $($s.Value)" } }
