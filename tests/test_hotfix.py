@@ -320,3 +320,25 @@ class BootGuard(Fixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ArchiveBlockEvents(unittest.TestCase):
+    def test_copies_new_and_grown_files_only_within_cap(self):
+        from siwdash.collector import archive_block_events
+        d = tempfile.mkdtemp()
+        try:
+            src, dst = os.path.join(d, "node"), os.path.join(d, "arch")
+            os.makedirs(src)
+            open(os.path.join(src, "native-block-events-1.jsonl"), "w").write("a\n")
+            open(os.path.join(src, "other.json"), "w").write("x")
+            self.assertEqual(archive_block_events(src, dst), 1)
+            self.assertEqual(archive_block_events(src, dst), 0)          # unchanged: no copy
+            open(os.path.join(src, "native-block-events-1.jsonl"), "a").write("b\n")
+            self.assertEqual(archive_block_events(src, dst), 1)          # grew: copied again
+            self.assertEqual(sorted(os.listdir(dst)), ["native-block-events-1.jsonl"])
+            open(os.path.join(src, "native-block-events-2.jsonl"), "w").write("c" * 100)
+            self.assertEqual(archive_block_events(src, dst, max_bytes=50), 0)   # over the cap: skipped
+            os.remove(os.path.join(src, "native-block-events-1.jsonl"))
+            self.assertTrue(os.path.exists(os.path.join(dst, "native-block-events-1.jsonl")))   # kept after the node deletes it
+        finally:
+            shutil.rmtree(d, ignore_errors=True)

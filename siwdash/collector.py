@@ -3,6 +3,7 @@ import collections
 import glob
 import json
 import os
+import shutil
 import threading
 import time
 import urllib.request
@@ -80,6 +81,35 @@ def l3_cache_kib():
             pass
     _L3["v"] = v if v and v >= 512 else None
     return _L3["v"]
+
+ARCHIVE_MAX_BYTES = 300 * 1024 * 1024
+
+
+def archive_block_events(src_dir, dst_dir, max_bytes=ARCHIVE_MAX_BYTES):
+    """Keep a copy of the official node's block-event files (owner decision 2026-12-10: the SIWORLD team asked for
+    before/after logs). Copies a file again only when it grew; stops at max_bytes in total. Public block data only."""
+    try:
+        names = sorted(n for n in os.listdir(src_dir) if n.startswith("native-block-events-") and n.endswith(".jsonl"))
+    except OSError:
+        return 0
+    os.makedirs(dst_dir, exist_ok=True)
+    total = sum(os.path.getsize(os.path.join(dst_dir, n)) for n in os.listdir(dst_dir))
+    copied = 0
+    for n in names:
+        src, dst = os.path.join(src_dir, n), os.path.join(dst_dir, n)
+        try:
+            size = os.path.getsize(src)
+            have = os.path.getsize(dst) if os.path.exists(dst) else 0
+            if size <= have or total - have + size > max_bytes:
+                continue
+            shutil.copyfile(src, dst + ".tmp")
+            os.replace(dst + ".tmp", dst)
+            total += size - have
+            copied += 1
+        except OSError:
+            continue
+    return copied
+
 
 class Collector:
     def __init__(self, cfg, miner, store):
@@ -593,6 +623,10 @@ class Collector:
                     self.refresh_static()
                 if n % 1200 == 0:
                     self.store.prune(int(self.cfg["history_days"]))
+                if n % 1200 == 20:      # a minute after start, then hourly
+                    if not self.miner.demo:
+                        archive_block_events(os.path.join(self.miner.home, "node"),
+                                             os.path.join(self.cfg.data_dir, "block-events"))
             except Exception as e:  # noqa: BLE001 - keep the loop alive
                 self.add_log(int(time.time() * 1000), "dashboard", "error", "collector error: %s: %s" % (type(e).__name__, e))
             self.stop_evt.wait(max(1.0, float(self.cfg["poll_seconds"]) - (time.time() - t0)))
