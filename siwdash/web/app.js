@@ -475,6 +475,10 @@ function renderMined(blocks, eco) {
     box.hidden = !(tc && tc.available);
     if (box.hidden) return;
     const msg = tempMsg(tc);
+    // a working component needs no extra line (the reading is already in the tile and the top chip): only the
+    // remove button, and the line again for anything to tell (installing, failed, no reading, not installed)
+    const quiet = !msg && tc.installed && tc.temp != null;
+    $('#tempText').hidden = quiet;
     $('#tempText').textContent = msg || (tc.installed
       ? (tc.temp != null ? t('temp_ok', { c: (tAvg ?? tc.temp).toFixed(0), s: tc.sensor || '' }) : tc.age_s == null ? t('temp_partial') : t('temp_nosensor'))
       : t('temp_offer'));
