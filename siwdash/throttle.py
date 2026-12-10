@@ -131,10 +131,18 @@ SLOW_ON_PCT, SLOW_OFF_PCT, SLOW_STEP = 90, 98, 20
 WARM_BELOW, WARM_OFF, WARM_STEP, TEMP_ALPHA = 3, 6, 10, 0.1
 
 
-def _warm(temp, limit, state):
+def _temp_ema(temp, state):
+    """Smoothed CPU temperature (about 30 s at one reading every 3 s); None without a reading."""
+    if temp is None:
+        state["temp_ema"] = None
+        return None
     ema = state.get("temp_ema")
     ema = float(temp) if ema is None else ema + TEMP_ALPHA * (float(temp) - ema)
     state["temp_ema"] = ema
+    return ema
+
+
+def _warm(ema, limit, state):
     on = bool(state.get("warm_on"))
     if not on and ema >= limit - WARM_BELOW:
         on = True
@@ -224,7 +232,9 @@ def decide(tc, m, state, now):
             cap = PROFILES.get(profile, 55)
     raw = []
     temp = m.get("cpu_temp")
-    if temp is not None and tc.get("max_temp_c") and temp >= tc["max_temp_c"]:
+    # the pause uses the smoothed temperature too: a package sensor jumps several degrees from one reading to the next
+    temp_s = _temp_ema(temp, state)
+    if temp_s is not None and tc.get("max_temp_c") and temp_s >= tc["max_temp_c"]:
         raw.append("cpu_hot")
     gtemp = m.get("gpu_temp")
     if gtemp is not None and tc.get("max_gpu_temp_c") and gtemp >= tc["max_gpu_temp_c"]:
@@ -272,8 +282,8 @@ def decide(tc, m, state, now):
     if temp is None and tc.get("max_temp_c") and _slowdown(m.get("perf_limit"), state):
         level, tag = max(floor, level - SLOW_STEP), tag + ["cpu_slowdown"]
     elif temp is None:
-        state["warm_on"], state["temp_ema"] = False, None    # no reading: the slowdown signal above takes over
-    elif tc.get("max_temp_c") and _warm(temp, tc["max_temp_c"], state):
+        state["warm_on"] = False                             # no reading: the slowdown signal above takes over
+    elif tc.get("max_temp_c") and _warm(temp_s, tc["max_temp_c"], state):
         level, tag = max(floor, level - WARM_STEP), tag + ["cpu_warm"]
     if (m.get("phase") in VERIFY_PHASES and tc.get("verify_boost", True) and "others_busy" not in tag
             and "cpu_slowdown" not in tag and "cpu_warm" not in tag):

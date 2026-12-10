@@ -879,6 +879,13 @@ class WarmStepTests(unittest.TestCase):
         (lv, act, why, _), _ = self.run_temps([80] * 40, st)
         self.assertEqual(lv, 90); self.assertNotIn("cpu_warm", why)
 
+    def test_spikes_over_a_lower_limit_do_not_pause(self):
+        # owner set 90 C on 2026-12-10 while the package read 84-91: single spikes must not stop the miner
+        c = tc(profile="custom", custom_cap=90, max_temp_c=90)
+        st = {"others_ema": 0.0}
+        acts = [decide(c, {"ncpu": 12, "threads": 6, "cpu_temp": t}, st, time.time())[1] for t in [84, 91, 85, 91, 86, 84, 91, 85] * 5]
+        self.assertNotIn("pause", acts)
+
     def test_pause_at_the_limit_stays(self):
         (lv, act, why, _), _ = self.run_temps([96.0] * 3)
         self.assertEqual(act, "pause")
