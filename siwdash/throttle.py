@@ -40,7 +40,7 @@ RAMP_S = 10
 # Coming back to the PC also steps down when the gap is small (the owner's 95 -> 85): the user still has the CPUs
 # the miner does not use, and the fan no longer drops and surges with every short visit. A big gap (e.g. idle 90 ->
 # active 40), busy programs, overheating or a slowdown still lower the limit at once.
-RAMP_BIG = 20
+RAMP_BIG = 20                # also for going up: after busy programs (floor -> 95) the limit returns at once
 # The quota is enforced over a short period (systemd default 100 ms): the whole miner, its block verification
 # and networking included, is never frozen for long stretches (kernel sched-bwc: a small period gives a
 # consistent latency response). Older systemd without CPUQuotaPeriodSec keeps the plain quota.
@@ -300,13 +300,16 @@ class Throttle:
         if self.mechanism == "cgroup":
             base = ["systemctl", "--user", "set-property", "--runtime", self.unit, val]
             period = "CPUQuotaPeriodSec=" + ("" if level is None else QUOTA_PERIOD)
+            tried = False
             if not self.__dict__.get("_no_period"):
                 rc, out = _run(base + [period])
                 if rc == 0:
                     return True, val + (" /" + QUOTA_PERIOD if level is not None else "")
-                self._no_period = True          # this systemd does not know the property: plain quota from now on
+                tried = True
             rc, out = _run(base)
             if rc == 0:
+                if tried:
+                    self._no_period = True      # only the period was refused: this systemd does not know it
                 return True, val
             self.last_error = out[:200]
             self.mechanism = "signal"
@@ -501,39 +504,35 @@ class Throttle:
                 up_wait = min(15, tc.get("up_interval_s", 90)) if mode == "idle" and since_sw < 120 else tc.get("up_interval_s", 90)
                 if "verify_boost" in reasons:
                     up_wait = 0   # verification runs for seconds, not minutes
-                ramping = self.__dict__.get("_ramp", False)
-                smooth = (target is not None and self.level is not None and "idle_boost" in reasons
-                          and not {"verify_boost", "cpu_slowdown", "others_busy"} & set(reasons))
-                back = self.__dict__.get("_boosted", False) and "user_active_share" in reasons
-                smooth_dn = (target is not None and self.level is not None and "user_active_share" in reasons
-                             and not {"verify_boost", "cpu_slowdown", "others_busy"} & set(reasons)
-                             and cur - tgt <= RAMP_BIG)
-                if not smooth_dn:
-                    self._ramp_dn = False
+                # glide: a smart switch with a small gap (the owner's 85 <-> 95) moves RAMP_STEP points every RAMP_S
+                # seconds, in both directions. Once started it continues until the level equals the current target,
+                # even if the target changes on the way (a short visit to the PC no longer leaves it stuck between).
+                gliding = self.__dict__.get("_glide", False)
+                smart_sw = ("idle_boost" in reasons or "user_active_share" in reasons)
+                glide_ok = (target is not None and self.level is not None and smart_sw and abs(tgt - cur) <= RAMP_BIG
+                            and not {"verify_boost", "cpu_slowdown", "others_busy"} & set(reasons))
+                if not glide_ok:
+                    self._glide = gliding = False
                 if self.level is None and target is not None:
                     # no limit in place (first tick, or lifted for a miner restart) but the user set one: apply it
                     # whatever the hysteresis says, or a 95 % cap would never come back (owner's PC, 1.1.6)
-                    self._ramp = self._boosted = False
+                    self._glide = False
                     self._apply(target, reasons)
-                elif (smooth_dn and tgt < cur and ((self.__dict__.get("_ramp_dn") and since >= RAMP_S)
-                                                     or ((tgt < cur - hyst or back) and since >= down_wait))):
-                    nxt = max(tgt, cur - RAMP_STEP)
-                    self._ramp = False
-                    self._ramp_dn = nxt > tgt
-                    self._boosted = self._ramp_dn
-                    self._apply(nxt, reasons + (["ramp"] if self._ramp_dn else []))
-                elif (tgt < cur - hyst or (back and tgt < cur)) and since >= down_wait:
-                    self._ramp = self._boosted = self._ramp_dn = False
+                elif glide_ok and tgt != cur and (
+                        (gliding and since >= RAMP_S)
+                        or (not gliding and tgt < cur - hyst and since >= down_wait)
+                        or (not gliding and tgt > cur + hyst and since >= up_wait)):
+                    nxt = min(tgt, cur + RAMP_STEP) if tgt > cur else max(tgt, cur - RAMP_STEP)
+                    self._glide = nxt != tgt
+                    self._apply(nxt, reasons + (["ramp"] if self._glide else []))
+                elif gliding and tgt == cur:
+                    self._glide = False
+                elif glide_ok and gliding:
+                    pass                                    # next step after RAMP_S
+                elif tgt < cur - hyst and since >= down_wait:
                     self._apply(target, reasons)
-                elif smooth and tgt > cur and ((ramping and since >= RAMP_S) or (tgt > cur + hyst and since >= up_wait)):
-                    nxt = min(tgt, cur + RAMP_STEP)
-                    self._ramp, self._boosted, self._ramp_dn = nxt < tgt, True, False
-                    self._apply(nxt, reasons + (["ramp"] if self._ramp else []))
                 elif tgt > cur + hyst and since >= up_wait:
-                    self._ramp = False
                     self._apply(target, reasons)
-                elif ramping and not smooth:
-                    self._ramp = False
                 elif target is None and self.level is not None and since >= tc.get("up_interval_s", 90):
                     self._apply(None, reasons)
         self.status = "paused" if self.paused else ("full" if self.level is None else "throttled")

@@ -222,7 +222,7 @@ class SmartTickTests(unittest.TestCase):
         self.assertEqual(th.level, 40)
         th.last_change = time.time() - 20
         th.tick({"idle_s": 120, "others_cpu": 0.0}, True, True)
-        self.assertEqual(th.level, 42)   # 1.1.6 hot fix: starts without the 90 s wait, then climbs in small steps
+        self.assertEqual(th.level, 90)   # a big gap (40 -> 90) still jumps; small gaps glide (SmoothAndPeriodTests)
 
 class SmartReviewFixTests(unittest.TestCase):
     def test_unknown_idle_is_labelled_unknown_not_active(self):
@@ -578,39 +578,59 @@ class SmoothAndPeriodTests(unittest.TestCase):
     def make(self):
         return SmartTickTests.make(self)
 
-    def test_idle_boost_climbs_in_small_steps(self):
+    def owner(self):
         th = self.make()
+        th.cfg["throttle"].update(smart_active_cap=85, smart_idle_cap=95)
+        return th
+
+    def tick(self, th, idle, n=1, wait=11):
+        for _ in range(n):
+            th.last_change = time.time() - wait
+            th.tick({"idle_s": idle, "others_cpu": 0.0}, True, True)
+
+    def test_idle_boost_climbs_in_small_steps(self):
+        th = self.owner()
         th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
-        self.assertEqual(th.level, 40)
-        th.last_change = time.time() - 20
+        self.assertEqual(th.level, 85)
+        self.tick(th, 300, wait=20)
+        self.assertEqual(th.level, 87)                       # not straight to 95
         th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
-        self.assertEqual(th.level, 42)                       # not straight to 90
-        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
-        self.assertEqual(th.level, 42)                       # next step only after RAMP_S
-        for _ in range(40):
-            th.last_change = time.time() - 11
-            th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
-        self.assertEqual(th.level, 90)                       # reaches the user's idle cap, never above
-        self.assertEqual(max(th.applied), 90)
-        steps = [b - a for a, b in zip(th.applied, th.applied[1:]) if b > a]
-        self.assertTrue(steps and max(steps) <= 2, steps)
+        self.assertEqual(th.level, 87)                       # next step only after RAMP_S
+        self.tick(th, 300, n=10)
+        self.assertEqual(th.level, 95)
+        steps = [b - a for a, b in zip(th.applied, th.applied[1:])]
+        self.assertTrue(max(steps) <= 2, steps)
+
+    def test_short_visit_mid_glide_still_reaches_the_idle_cap(self):
+        # review finding: back for a few seconds (95 -> 93 -> 91), then idle again: it must climb back to 95
+        th = self.owner()
+        self.tick(th, 300)
+        self.assertEqual(th.level, 95)
+        self.tick(th, 1)
+        self.tick(th, 1)
+        self.assertEqual(th.level, 91)
+        self.tick(th, 300, n=5)
+        self.assertEqual(th.level, 95)
+
+    def test_coming_back_waits_between_steps_from_the_first_step_on(self):
+        # review finding: right after the switch down_wait is 0; later steps must still wait RAMP_S
+        th = self.owner()
+        self.tick(th, 300)
+        self.tick(th, 1)
+        self.assertEqual(th.level, 93)
+        self.tick(th, 1, n=3, wait=4)                         # 3 s polls: no extra steps
+        self.assertEqual(th.level, 93)
 
     def test_return_to_pc_still_drops_at_once_mid_ramp(self):
-        th = self.make()
+        th = self.owner()
         th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
-        th.last_change = time.time() - 20
-        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
-        th.last_change = time.time() - 11
-        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
-        self.assertEqual(th.level, 44)
-        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
-        self.assertEqual(th.level, 42)                       # small gap: steps down too (no fan drop)
-        th.last_change = time.time() - 11
-        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
-        self.assertEqual(th.level, 40)
-        th.last_change = time.time() - 11
-        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
-        self.assertEqual(th.level, 40)                       # stops at the user's active cap
+        self.tick(th, 300, wait=20)
+        self.tick(th, 300)
+        self.assertEqual(th.level, 89)
+        self.tick(th, 1)
+        self.assertEqual(th.level, 87)                       # small gap: steps down too (no fan drop)
+        self.tick(th, 1, n=3)
+        self.assertEqual(th.level, 85)                       # stops at the user's active cap
 
     def test_owner_95_to_85_steps_down_and_big_gap_drops_at_once(self):
         th = self.make()
@@ -703,3 +723,20 @@ class CapComesBackTests(unittest.TestCase):
         th.cfg["throttle"]["profile"] = "max"
         th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)
         self.assertIsNone(th.level)
+
+
+class PeriodTransientTests(unittest.TestCase):
+    def test_a_transient_failure_does_not_drop_the_period_for_good(self):
+        # review finding: a bus timeout made both calls fail; that is not "this systemd lacks the property"
+        from siwdash import throttle as T
+        th = SmartTickTests.make(self)
+        del th._set_quota
+        th.cfg["service"], th.threads = "siworld-miner.service", 6
+        th.pid_fn = lambda: None
+        orig, T._run = T._run, (lambda argv, timeout=20: (1, "Connection timed out"))
+        try:
+            th._set_quota(85)
+        finally:
+            T._run = orig
+            th._duty(None)                                     # stop the SIGSTOP fallback thread this left running
+        self.assertFalse(th.__dict__.get("_no_period", False))
