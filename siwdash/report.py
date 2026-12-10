@@ -89,7 +89,7 @@ def _diag(s, st, hw):
             "fast_need_gb": gib(hw.get("fast_memory_bytes")), "rec_mode": hw.get("recommended_mode"),
             "wd_restarts": st.get("watchdog_restarts"), "stall": bool(st.get("stall_alarm")),
             "prod_fail": _clean(st.get("production_failure"), 80),
-            "err": _clean(s.get("status_error")), "user_stop": bool(s.get("intentional_stop")),
+            "err": _clean(s.get("status_error")), "user_stop": bool(s.get("intentional_stop") or s.get("user_stopped")),
             "configured": setup.get("configured"), "setup_done": setup.get("done"),
             # only when not mining: the miner's last 3 output lines, scrubbed (1.1.6), to see why it does not start
             "log": [_clean_log(x) for x in (s.get("miner_tail") or [])[-3:]] if st.get("phase") != "mining" else None}

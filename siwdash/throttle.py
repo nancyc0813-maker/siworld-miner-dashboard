@@ -140,8 +140,6 @@ def _warm(temp, limit, state):
             state["warm_n"] = 0
         if state["warm_n"] >= SUSTAIN:
             on, state["warm_n"] = not on, 0
-    elif temp is None:
-        on = False
     state["warm_on"] = on
     return on
 
@@ -273,7 +271,9 @@ def decide(tc, m, state, now):
     # Never when other programs are busy; while the user is at the PC at most 10 points over the smart cap.
     if temp is None and tc.get("max_temp_c") and _slowdown(m.get("perf_limit"), state):
         level, tag = max(floor, level - SLOW_STEP), tag + ["cpu_slowdown"]
-    elif temp is not None and tc.get("max_temp_c") and _warm(temp, tc["max_temp_c"], state):
+    elif temp is None:
+        state["warm_on"], state["warm_n"] = False, 0     # no reading: the slowdown signal above takes over
+    elif tc.get("max_temp_c") and _warm(temp, tc["max_temp_c"], state):
         level, tag = max(floor, level - SLOW_STEP), tag + ["cpu_warm"]
     if (m.get("phase") in VERIFY_PHASES and tc.get("verify_boost", True) and "others_busy" not in tag
             and "cpu_slowdown" not in tag and "cpu_warm" not in tag):
@@ -700,8 +700,12 @@ class Throttle:
                                 or (self.level is not None and real == "max"))
         if no_limit:
             c["nolimit"] = c.get("nolimit", 0) + 1
-            if self.level is not None and c["nolimit"] == self.CHECK_TICKS:
-                self._set_quota(self.level)     # put the missing limit back (once per episode), then report it
+            if c["nolimit"] == self.CHECK_TICKS:
+                # put the missing limit back (once per episode), then report it
+                want = self.level if self.level is not None else self._target
+                ok, _how = self._set_quota(want)
+                if ok and self.level is None:
+                    self.level, self.last_change = want, now
             if c["nolimit"] >= self.CHECK_TICKS and c.get("state") != "no_limit":
                 c["state"] = "no_limit"
                 if now - (c.get("last_alert") or 0) >= self.CHECK_ALERT_EVERY_S:

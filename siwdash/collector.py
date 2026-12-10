@@ -406,6 +406,7 @@ class Collector:
             "public_age_s": (int(time.time() - self.public["fetched"]) if self.public.get("fetched") else None),
             "uptime_ms": (int(time.time() * 1000) - started) if started else None,
             "job": self.miner.job, "intentional_stop": time.time() < self.intentional_until,
+            "user_stopped": str(self.store.kv_get("user_stopped") or "0") == "1",
             "last_watchdog_text": self.last_watchdog_text,
             "network_tip": tip, "sip_per_block": round(vb["available"] / economics.ATOMS, 4),
             "static": self.static,
@@ -460,6 +461,11 @@ class Collector:
                                                       "minutes": (h0 or {}).get("minutes"), "started": ok, "msg": msg,
                                                       "log": list(getattr(self, "miner_tail", []))[-3:] if start_fail else None}))
         return ok
+
+    def _clear_user_stop(self, svc, now=None):
+        if ((svc or {}).get("active_state") == "active" and (now or time.time()) >= self.intentional_until
+                and str(self.store.kv_get("user_stopped") or "0") == "1"):
+            self.store.kv_set("user_stopped", 0)
 
     def _miner_update_running(self):
         u = (getattr(getattr(self, "updater", None), "state", None) or {}).get("running")
@@ -626,6 +632,9 @@ class Collector:
         if prev and psvc.get("active_state") != svc.get("active_state") and svc.get("active_state"):
             sev = "error" if svc.get("active_state") == "failed" else ("warning" if svc.get("active_state") != "active" else "success")
             self.broadcast("event", self.store.add_event("service", sev, {"from": psvc.get("active_state"), "to": svc.get("active_state")}))
+        # 1.1.7 review: the desktop app and a reboot start the miner without the dashboard's Start button; once the
+        # miner really runs again, it is no longer "stopped by the user" (else the automatic repair would never run)
+        self._clear_user_stop(svc)
         if prev and pst.get("watchdog_restarts") is not None and (st.get("watchdog_restarts") or 0) > pst["watchdog_restarts"]:
             self.broadcast("event", self.store.add_event("watchdog_restart", "warning", {"count": st["watchdog_restarts"]}))
         if prev and pst.get("phase") != st.get("phase") and st.get("phase") and pst.get("phase"):

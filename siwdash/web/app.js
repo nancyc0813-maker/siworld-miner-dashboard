@@ -174,36 +174,36 @@ function renderMined(blocks, eco) {
       at: ar.last ? new Date(ar.last).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—' });
     const ban = $('#banner');
     const hl = s.health || {}, jobBusy = s.job && s.job.state === 'running';
-    if (s.status_error) { ban.hidden = false; ban.className = 'banner'; ban.textContent = t('status_err') + s.status_error; }
+    if (s.status_error) { ban.hidden = false; ban.className = 'banner'; banHtml(ban, esc(t('status_err') + s.status_error)); }
     else if (hl.stuck_h0 && hl.stuck_h0.alert) {
       ban.hidden = false; ban.className = 'banner';
-      ban.innerHTML = `${esc(t('h0_stuck', { m: hl.stuck_h0.minutes, tip: hl.stuck_h0.tip }))} <button class="btn small" id="fixResync" ${jobBusy ? 'disabled' : ''}>${esc(t('h0_fix'))}</button>`;
+      banHtml(ban, `${esc(t('h0_stuck', { m: hl.stuck_h0.minutes, tip: hl.stuck_h0.tip }))} <button class="btn small" id="fixResync" ${jobBusy ? 'disabled' : ''}>${esc(t('h0_fix'))}</button>`);
       $('#fixResync').onclick = () => control('resync', null, t('h0_fix'), t('h0_fix_body'));
     } else if (hl.threads_low) {
       ban.hidden = false; ban.className = 'banner info';
-      ban.innerHTML = `${esc(t('thr_low', { n: hl.threads_low.threads, r: hl.threads_low.recommended }))} <button class="btn small" id="fixThreads" ${jobBusy ? 'disabled' : ''}>${esc(t('thr_fix', { r: hl.threads_low.recommended }))}</button>`;
+      banHtml(ban, `${esc(t('thr_low', { n: hl.threads_low.threads, r: hl.threads_low.recommended }))} <button class="btn small" id="fixThreads" ${jobBusy ? 'disabled' : ''}>${esc(t('thr_fix', { r: hl.threads_low.recommended }))}</button>`);
       $('#fixThreads').onclick = () => control('threads', String(hl.threads_low.recommended), t('thr_fix', { r: hl.threads_low.recommended }), t('thr_fix_body'));
     } else if (hl.mem_low && !dismissed('memLow', hl.mem_low.mode)) {
       const ml = hl.mem_low;
       ban.hidden = false; ban.className = 'banner info';
-      ban.innerHTML = `${esc(t('mem_low', { g: ml.avail_gb }))} ${ml.mode === 'fast' ? `<button class="btn small" id="fixMem" ${jobBusy ? 'disabled' : ''}>${esc(t('mem_light'))}</button>` : ''} <button class="btn small ghost" id="skipMem">${esc(t('thr_keep'))}</button>`;
+      banHtml(ban, `${esc(t('mem_low', { g: ml.avail_gb }))} ${ml.mode === 'fast' ? `<button class="btn small" id="fixMem" ${jobBusy ? 'disabled' : ''}>${esc(t('mem_light'))}</button>` : ''} <button class="btn small ghost" id="skipMem">${esc(t('thr_keep'))}</button>`);
       if ($('#fixMem')) $('#fixMem').onclick = () => control('randomx', 'light', t('mem_light'), t('confirm_cfg_b'));
       $('#skipMem').onclick = () => { setDismissed('memLow', ml.mode); ban.hidden = true; };
     } else if (tempBanner(s.temp_component, ban, true)) {
       // shown by tempBanner(): an install / remove in progress
     } else if (hl.light_mode && !dismissed('lightMode', 'light')) {
       ban.hidden = false; ban.className = 'banner info';
-      ban.innerHTML = `${esc(t('light_hint', { g: hl.light_mode.linux_gb ?? '—' }))} <button class="btn small ghost" id="skipLight">${esc(t('wn_ok'))}</button>`;
+      banHtml(ban, `${esc(t('light_hint', { g: hl.light_mode.linux_gb ?? '—' }))} <button class="btn small ghost" id="skipLight">${esc(t('wn_ok'))}</button>`);
       $('#skipLight').onclick = () => { setDismissed('lightMode', 'light'); ban.hidden = true; };
     } else if (hl.threads_over_cache && !overCacheDismissed(hl.threads_over_cache)) {
       const oc = hl.threads_over_cache;
       ban.hidden = false; ban.className = 'banner info';
-      ban.innerHTML = `${esc(t('thr_cache', { n: oc.threads, f: oc.fit, l3: oc.l3_mib }))} <button class="btn small" id="fixThreads" ${jobBusy ? 'disabled' : ''}>${esc(t('thr_fix', { r: oc.fit }))}</button> <button class="btn small ghost" id="skipThreads">${esc(t('thr_keep'))}</button>`;
+      banHtml(ban, `${esc(t('thr_cache', { n: oc.threads, f: oc.fit, l3: oc.l3_mib }))} <button class="btn small" id="fixThreads" ${jobBusy ? 'disabled' : ''}>${esc(t('thr_fix', { r: oc.fit }))}</button> <button class="btn small ghost" id="skipThreads">${esc(t('thr_keep'))}</button>`);
       $('#fixThreads').onclick = () => control('threads', String(oc.fit), t('thr_fix', { r: oc.fit }), t('thr_fix_body'));
       $('#skipThreads').onclick = () => { try { localStorage.setItem('siwdash.keepThreads', oc.threads + '/' + oc.fit); } catch (e) { /* ignore */ } ban.hidden = true; };
     } else if (tempBanner(s.temp_component, ban, false)) {
       // shown by tempBanner(): its outcome or the offer, after every other hint (1.1.7 review)
-    } else { ban.hidden = true; ban.dataset.k = ''; }
+    } else { ban.hidden = true; ban.dataset.k = ''; ban.dataset.html = ''; }
 
     // gauge
     const cur = hr.current ?? hr.m1;
@@ -426,26 +426,29 @@ function renderMined(blocks, eco) {
     const j = (tc && tc.job) || {}, st = (tc && tc.setup) || {};
     if (j.state === 'running') return t(j.action === 'remove' ? 'temp_removing' : 'temp_running');
     if (j.state === 'declined') return t('temp_declined');
+    if (j.state === 'failed' && j.code === 'reboot_needed') return t('temp_reboot');
     if (j.state === 'failed') return (j.code === 'blocked' || /BLOCKED/.test(j.error || '')) ? t('temp_blocked') : t('temp_failed', { e: (j.error || '').slice(0, 120) });
     return '';
   }
+  // write the banner only when its content changed: rebuilding it on every snapshot (3 s) could swallow a click
+  function banHtml(ban, html) { if (ban.dataset.html !== html) { ban.innerHTML = html; ban.dataset.html = html; } }
   function tempBanner(tc, ban, runningOnly) {
     if (!tc || !tc.available) return false;
     const j = tc.job || {};
     if (j.state === 'running') {
-      ban.hidden = false; ban.className = 'banner info'; ban.textContent = tempMsg(tc);
+      ban.hidden = false; ban.className = 'banner info'; banHtml(ban, esc(tempMsg(tc)));
       return true;
     }
     if (runningOnly) return false;
     if ((j.state === 'failed' || j.state === 'declined') && !dismissed('tempOutcome', String(j.started))) {
       ban.hidden = false; ban.className = 'banner info';
-      ban.innerHTML = esc(tempMsg(tc)) + ` <button class="btn small ghost" id="skipTempD">${esc(t('wn_ok'))}</button>`;
+      banHtml(ban, esc(tempMsg(tc)) + ` <button class="btn small ghost" id="skipTempD">${esc(t('wn_ok'))}</button>`);
       $('#skipTempD').onclick = () => { setDismissed('tempOutcome', String(j.started)); ban.hidden = true; };
       return true;
     }
     if (!tc.installed && !j.state && !dismissed('tempOffer', '1')) {
       ban.hidden = false; ban.className = 'banner info';
-      ban.innerHTML = `${esc(t('temp_offer'))} <button class="btn small" id="tempOnB">${esc(t('temp_on'))}</button> <button class="btn small ghost" id="skipTemp">${esc(t('temp_later'))}</button>`;
+      banHtml(ban, `${esc(t('temp_offer'))} <button class="btn small" id="tempOnB">${esc(t('temp_on'))}</button> <button class="btn small ghost" id="skipTemp">${esc(t('temp_later'))}</button>`);
       $('#tempOnB').onclick = () => tempAction('install');
       $('#skipTemp').onclick = () => { setDismissed('tempOffer', '1'); ban.hidden = true; };
       return true;

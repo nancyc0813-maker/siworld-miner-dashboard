@@ -3,7 +3,7 @@
 # LibreHardwareMonitor library (official release, SHA-256 pinned) into an admin-only folder, and a SYSTEM scheduled task
 # that runs reader.ps1. Remove: the task and that folder (and PawnIO, if this tool installed it). Never turns off any
 # Windows protection. The result is written to %ProgramData%\SIWORLD Miner\temp-setup.json.
-param([string]$Action = 'install', [string]$Src = '')
+param([string]$Action = 'install', [string]$Src = '', [string]$RunId = '')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -16,7 +16,7 @@ $data = Join-Path $env:ProgramData 'SIWORLD Miner'
 $app  = Join-Path $env:ProgramFiles 'SIWORLD Miner Temperature'
 $status = Join-Path $data 'temp-setup.json'
 function Done([bool]$ok, [string]$step, [string]$msg) {
-  $o = [ordered]@{ ok = $ok; action = $Action; step = $step; msg = $msg; ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+  $o = [ordered]@{ ok = $ok; action = $Action; run = $RunId; step = $step; msg = $msg; ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
   try { New-Item -ItemType Directory -Force $data | Out-Null; Set-Content $status ($o | ConvertTo-Json -Compress) -Encoding UTF8 } catch {}
   if ($ok) { exit 0 } else { exit 1 }
 }
@@ -42,17 +42,27 @@ try {
     Done $true 'done' 'removed'
   }
   $step = 'folders'
+  foreach ($d in @($data, $app)) {
+    if ((Test-Path $d) -and ((Get-Item $d -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "unsafe: $d is a link" }
+  }
   New-Item -ItemType Directory -Force $data, $app | Out-Null
-  # the reader runs as SYSTEM: only administrators and SYSTEM may change its folder; everyone may read the result
-  & icacls $app /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
-  # the readings folder: only SYSTEM / administrators write (a normal account must not fake a temperature)
-  & icacls $data /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+  # the reader runs as SYSTEM: only SYSTEM and administrators may change these folders (owner: Administrators, so an
+  # account that created a folder first cannot give itself the rights back); everyone may read the result
+  foreach ($d in @($app, $data)) {
+    & icacls $d /setowner '*S-1-5-32-544' /T /C | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls setowner failed ($LASTEXITCODE)" }
+    & icacls $d /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls failed ($LASTEXITCODE)" }
+  }
+  # nothing left that someone else made (a link or a hard link the SYSTEM reader would write through)
+  Get-ChildItem $data -Force | Where-Object { $_.Name -like 'cpu-temp.json*' -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Remove-Item -Force -Recurse
   $tmp = Join-Path $app 'dl'; New-Item -ItemType Directory -Force $tmp | Out-Null
   $step = 'pawnio'
   $q = sc.exe query PawnIO; $exists = ($LASTEXITCODE -ne 1060)
   if ($exists -and -not ($q -match 'RUNNING')) {
     # PawnIO is already on this PC (installed by another program): never reinstall or claim it, only start it
-    sc.exe start PawnIO | Out-Null; Start-Sleep 2
+    sc.exe start PawnIO | Out-Null; $sc = $LASTEXITCODE; Start-Sleep 2
+    if ($sc -eq 1072) { throw 'REBOOT: PawnIO is being removed; restart Windows, then try again' }
     if (-not ((sc.exe query PawnIO) -match 'RUNNING')) { throw 'BLOCKED: the PawnIO driver did not start (Windows or antivirus blocked it)' }
   }
   if (-not $exists) {
