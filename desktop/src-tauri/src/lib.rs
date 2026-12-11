@@ -17,6 +17,8 @@ mod wallet;
 mod mac;
 #[cfg(windows)]
 mod win;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod wslcfg;
 
 use common::log;
 use serde::Serialize;
@@ -815,6 +817,23 @@ fn page_url(q: &str) -> tauri::Url {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
+    // Windows "Apps" uninstaller (windows-hooks.nsh), before it deletes the app files: the same clean-up as "移除" in
+    // the app (stop mining, CPU temperature component, .wslconfig). Runs before the single-instance check on purpose.
+    #[cfg(windows)]
+    if args.iter().any(|a| a == "--uninstall") {
+        let msg = win::uninstall(false);
+        log(&format!("uninstall from Windows Apps: {msg}"));
+        // the administrator prompt was declined: say how to remove the CPU temperature component later (not in a
+        // silent uninstall, --quiet)
+        let left = win::temperature_installed();
+        if left && !args.iter().any(|a| a == "--quiet") {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
+            let w = |t: &str| t.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+            let (text, title) = (w(&msg), w("SIWORLD 礦機"));
+            unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONINFORMATION) };
+        }
+        std::process::exit(if left { 3 } else { 0 });
+    }
     #[cfg(windows)]
     retire_legacy_copy();
     let background = args.iter().any(|a| a == "--background");
