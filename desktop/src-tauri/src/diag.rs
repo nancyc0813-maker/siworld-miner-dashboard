@@ -103,7 +103,7 @@ pub fn classify(f: &Facts) -> Diagnosis {
         return d;
     }
     if f.service_active == Some(false) || (f.status.is_some() && !running) {
-        set(&mut d, "miner_stopped", "礦工沒在跑", "工具已自動重新啟動礦工，幾分鐘後再看一次。".into(), false);
+        set(&mut d, "miner_stopped", "礦工沒在跑", "如果是你自己按停止、或過熱暫停，工具會維持停止；否則工具會自動重新啟動礦工，幾分鐘後再看一次。".into(), false);
         return d;
     }
     if f.status.is_none() {

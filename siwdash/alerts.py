@@ -198,7 +198,9 @@ class Alerts:
         last = max([b.get("ts") or 0 for b in blocks] or [0]) / 1000.0
         since = now - max(last, s["mining_since"] or now)
         factor = r.get("no_block", {}).get("factor", 3)
-        if est and est > 0 and since > factor * est:
+        if (snap.get("throttle") or {}).get("paused"):
+            pass                                     # (audit L3) paused for heat / schedule on purpose: not a fault
+        elif est and est > 0 and since > factor * est:
             if "no_block" not in s["flags"]:
                 s["flags"].add("no_block")
                 self.send("no_block", hours=since / 3600.0, avg=est / 3600.0, p=100.0 * math.exp(-since / est))
@@ -222,7 +224,15 @@ class Alerts:
         hr1 = (st.get("hashrate") or {}).get("m1")
         avg = snap.get("hr_avg_1h")
         pct = r["hashrate_drop"].get("percent", 50)
-        if hr1 is not None and avg and snap.get("hr_avg_1h_n", 0) > 100 and hr1 < avg * pct / 100.0:
+        # 2.0.3 (audit L3): a lower hashrate the throttle asked for (pause, a lower cap, fewer threads, the user at the
+        # PC) is not a fault; only a drop while the throttle held its limit for the whole hour counts
+        thr = snap.get("throttle") or {}
+        lc = (thr.get("last_change") or 0) / 1000.0
+        lv = thr.get("level")
+        planned = bool(thr.get("paused")) or bool(lc and now - lc < 3600 and lv is not None and lv < 90)
+        if planned:
+            s["low_since"] = None
+        if not planned and hr1 is not None and avg and snap.get("hr_avg_1h_n", 0) > 100 and hr1 < avg * pct / 100.0:
             s["low_since"] = s["low_since"] or now
             if now - s["low_since"] > r["hashrate_drop"].get("minutes", 10) * 60 and "hashrate_drop" not in s["flags"]:
                 s["flags"].add("hashrate_drop")

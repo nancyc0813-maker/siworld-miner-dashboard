@@ -590,7 +590,7 @@ function renderMined(blocks, eco) {
     if (!S.cfg) return; const a = S.cfg.alerts;
     $('#rules').innerHTML = RULES.map(([k, ...f]) => { const r = a.rules[k] || {};
       return `<div class="rule" data-rule="${k}"><div class="row-between"><label class="switch"><input type="checkbox" ${r.enabled ? 'checked' : ''} data-k="enabled"><i></i><span>${esc(t('r_' + k))}</span></label></div>` +
-        (f.length ? `<div class="row-between">${f.map(x => `<small>${x === 'percent' ? '<' : '≥'} <input type="number" data-k="${x}" value="${esc(r[x])}" min="1"> ${esc(t(x))}</small>`).join('')}</div>` : '') + '</div>'; }).join('');
+        (f.length ? `<div class="row-between">${f.map(x => `<small>${x === 'percent' ? '<' : '≥'} <input type="number" data-k="${x}" value="${esc(r[x])}" min="${x === 'percent' ? 5 : 1}" max="${x === 'percent' ? 95 : 1440}"> ${esc(t(x))}</small>`).join('')}</div>` : '') + '</div>'; }).join('');
     $('#toastOn').checked = !!a.windows_toast; $('#tgOn').checked = !!a.telegram.enabled; $('#tgChat').value = a.telegram.chat_id || '';
     $('#tgToken').value = ''; $('#tgState').textContent = a.telegram.bot_token_set ? t('tg_set') : t('tg_unset'); $('#cooldown').value = a.cooldown_minutes;
     $('#repOn').checked = !S.cfg.report || S.cfg.report.enabled !== false;
@@ -605,7 +605,7 @@ function renderMined(blocks, eco) {
       S.cfg = r.config; renderRules(); toast('✓ ' + t('saved'), 'success'); } catch (e) { toast('✗ ' + e.message, 'error'); }
   };
   $$('[data-test]').forEach(b => b.onclick = async () => { $('#testResult').textContent = '…';
-    try { const r = await api('/api/alerts/test', { channel: b.dataset.test }); $('#testResult').textContent = Object.entries(r.results).map(([k, v]) => `${k}: ${v.ok ? '✓' : '✗'} ${v.detail || ''}`).join('\n'); } catch (e) { $('#testResult').textContent = '✗ ' + e.message; } });
+    try { const r = await api('/api/alerts/test', { channel: b.dataset.test, chat_id: $('#tgChat').value, bot_token: $('#tgToken').value }); $('#testResult').textContent = Object.entries(r.results).map(([k, v]) => `${k}: ${v.ok ? '✓' : '✗'} ${v.detail || ''}`).join('\n'); } catch (e) { $('#testResult').textContent = '✗ ' + e.message; } });
 
   // ---------- misc UI ----------
   $('#langBtn').onclick = () => { const i = Math.max(0, LANGS.indexOf(S.lang)); S.lang = LANGS[(i + 1) % LANGS.length]; localStorage.setItem('siwdash.lang', S.lang); applyLang(); loadHistory(); };
@@ -661,9 +661,9 @@ function renderMined(blocks, eco) {
   });
   $('#thLegend').innerHTML = '<span><i style="background:#22e5ff"></i><b data-i18n="th_cpu_series"></b></span><span><i style="background:#ff9b3d"></i><b data-i18n="th_others_series"></b></span><span><i style="background:#3dff9e"></i><b data-i18n="th_level_series"></b></span>';
   const RS_BAD = new Set(['cpu_hot', 'gpu_hot', 'ram_low']);
-  const RS_GOOD = new Set(['full_power', 'cap', 'idle_boost', 'user_active_share', 'verify_boost', 'light_use', 'user_busy']);
+  const RS_GOOD = new Set(['full_power', 'cap', 'idle_boost', 'user_active_share', 'light_use', 'user_busy']);
   const CFG_LBL = { custom_cap: 'f_custom_cap', smart_active_cap: 'f_smart_active', smart_idle_cap: 'f_smart_idle', smart_idle_s: 'f_smart_idle_s',
-    verify_boost: 'f_verify_boost', huge_pages: 'f_huge', enabled: 'enabled', profile: 'sched_profile', schedule: 'schedule' };
+    huge_pages: 'f_huge', enabled: 'enabled', profile: 'sched_profile', schedule: 'schedule' };
   function cfgVal(k, v) {
     if (v === true) return '✓'; if (v === false) return '✗'; if (v == null) return '—';
     if (k === 'profile') return tf('p_' + v, String(v).toUpperCase());
@@ -679,7 +679,9 @@ function renderMined(blocks, eco) {
     const a = tf('a_' + d.action, d.action);
     const r = (d.reason || '').split(',').filter(Boolean).map(x => tf('rs_' + x, x)).join(' · ');
     const lvl = d.to === undefined ? '' : (d.to === null ? ' → ' + t('unlimited') : ' → ' + d.to + '%');
-    return a + lvl + (r ? ' · ' + r : '') + (d.text ? ' · ' + d.text : '');
+    // 2.0.3 (audit): a failed step (stop, start, drop-in) is shown, not only kept in the raw event
+    const bad = d.how && /fail|kept stopped/.test(d.how) ? ' · ⚠ ' + d.how : '';
+    return a + lvl + (r ? ' · ' + r : '') + (d.text ? ' · ' + d.text : '') + bad;
   }
   function renderThrottle(th) {
     if (!th) return;
@@ -725,6 +727,7 @@ function renderMined(blocks, eco) {
   }
   function fillThrottleForm() {
     const tc = S.cfg && S.cfg.throttle; if (!tc) return;
+    S.thFormBase = JSON.parse(JSON.stringify(tc));   // 2.0.3: what the form showed, to send only what the user changed
     $$('#thForm [data-k]').forEach(i => { const v = tc[i.dataset.k]; if (i.type === 'checkbox') i.checked = !!v; else i.value = v ?? ''; });
     const days = t('days_lbl');
     const dayChar = i => days[i];
@@ -740,14 +743,24 @@ function renderMined(blocks, eco) {
   async function saveThrottle(extra) {
     const body = Object.assign({}, extra || {});
     if (!extra) {
-      $$('#thForm [data-k]').forEach(i => body[i.dataset.k] = i.type === 'checkbox' ? i.checked : (i.tagName === 'SELECT' ? i.value : +i.value));
-      body.schedule = $$('#thSched .sched').map(r => ({ enabled: r.querySelector('[data-s=enabled]').checked, start: r.querySelector('[data-s=start]').value,
+      // 2.0.3 (audit): send only the fields the user changed in this form, so a value the tool updated meanwhile
+      // (e.g. the automatic temperature limit of a new PC) is never written back with the old number
+      const base = S.thFormBase || {};
+      const norm = v => (v === null || v === undefined || v === '') ? '' : String(v);
+      $$('#thForm [data-k]').forEach(i => { const k = i.dataset.k; const v = i.type === 'checkbox' ? i.checked : (i.tagName === 'SELECT' ? i.value : +i.value);
+        if (i.type === 'checkbox' ? v !== !!base[k] : norm(v) !== norm(base[k])) body[k] = v; });
+      const sched = $$('#thSched .sched').map(r => ({ enabled: r.querySelector('[data-s=enabled]').checked, start: r.querySelector('[data-s=start]').value,
         end: r.querySelector('[data-s=end]').value, profile: r.querySelector('[data-s=profile]').value, cap: r.querySelector('[data-s=cap]').value || null, days: $$('#thSched .sched[data-n="' + r.dataset.n + '"] .days button.on').map(b => +b.dataset.d) }));
+      const plain = w => JSON.stringify({ enabled: !!w.enabled, start: w.start, end: w.end, profile: w.profile, cap: (w.cap === null || w.cap === undefined || w.cap === '') ? null : +w.cap, days: (w.days || []).slice().sort() });
+      if (JSON.stringify(sched.map(plain)) !== JSON.stringify((base.schedule || []).map(plain))) body.schedule = sched;
+      if (!Object.keys(body).length) { toast('✓ ' + t('saved'), 'success', 2000); return; }
     }
     const hugeBefore = !!(S.cfg && S.cfg.throttle && S.cfg.throttle.huge_pages);
+    const lowBefore = !!(S.cfg && S.cfg.throttle && S.cfg.throttle.low_priority);
     try { const r = await api('/api/throttle/config', body); S.cfg = r.config; fillThrottleForm(); if (body.profile) $$('#thProfile button').forEach(b => b.classList.toggle('on', b.dataset.p === body.profile)); toast('✓ ' + t('saved'), 'success', 2000);
       // huge pages apply on the miner's next start: offer the restart, never do it without asking
-      if ('huge_pages' in body && !!body.huge_pages !== hugeBefore) control('service', 'restart', t('huge_restart'), t('huge_restart_b')); }
+      if (r.warning) toast('✗ ' + r.warning, 'error');
+      if (('huge_pages' in body && !!body.huge_pages !== hugeBefore) || ('low_priority' in body && lowBefore && !body.low_priority)) control('service', 'restart', t('huge_restart'), t('huge_restart_b')); }
     catch (e) { toast('✗ ' + e.message, 'error'); }
   }
   $('#thEnabled').onchange = e => saveThrottle({ enabled: e.target.checked });

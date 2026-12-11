@@ -179,6 +179,7 @@ class SmartTickTests(unittest.TestCase):
         th.threads, th.applied = None, []
         th.check = {"state": None, "over": 0, "used_cpus": None, "allowed_cpus": None, "measured_pct": None}
         th.on_mismatch, th.override, th.selftest, th.mechanism, th.dry = None, None, None, "cgroup", False
+        th.may_start, th._run_since = None, 0.0   # the miner has been running for a while
         th.tc = lambda: cfg["throttle"]
         th._set_quota = lambda level: (True, "test")
         th.log = lambda *a, **k: None
@@ -200,24 +201,22 @@ class SmartTickTests(unittest.TestCase):
         self.assertEqual(lifted, [None])
 
     def test_no_limit_while_miner_starts_or_syncs(self):
-        # start-up: the miner checks its threads against the CPUs it may use, so a starting/syncing miner is not limited
+        # 2.0.3 (audit H1): only the start-up thread check runs unlimited (START_WINDOW_S); a sync after that keeps
+        # the user's limit and every safety rule
+        from siwdash.throttle import START_WINDOW_S
         th = self.make()
         lifted = []
         th._set_quota = lambda level: (lifted.append(level), (True, "test"))[1]
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, False)               # stopped -> lifted
+        self.assertEqual(lifted, [None])
         th.tick({"idle_s": 1, "others_cpu": 0.0, "syncing": True}, True, True)
         self.assertIsNone(th.level)
-        self.assertEqual(lifted, [None])
-        self.assertEqual(th.reasons, ["miner_syncing"])
-        th.tick({"idle_s": 1, "others_cpu": 0.0, "syncing": True}, True, True)   # only once
-        self.assertEqual(lifted, [None])
-        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)   # mining: the limit comes back
+        self.assertEqual(th.reasons, ["miner_starting"])
+        th._run_since -= START_WINDOW_S + 1
+        th.tick({"idle_s": 1, "others_cpu": 0.0, "syncing": True}, True, True)   # still syncing: limited anyway
         self.assertEqual(th.level, 40)
-        # 2.0.2 (owner: a setting is a setting): syncing again while it already runs under the limit keeps the limit
-        del lifted[:]
-        th.tick({"idle_s": 1, "others_cpu": 0.0, "syncing": True}, True, True)
+        th.tick({"idle_s": 1, "others_cpu": 0.0}, True, True)
         self.assertEqual(th.level, 40)
-        self.assertNotIn(None, lifted)
-        self.assertEqual(th.reasons, ["miner_syncing"])
 
     def test_back_to_pc_drops_immediately(self):
         th = self.make()
@@ -317,7 +316,8 @@ class NewInstallDefaults(unittest.TestCase):
     def test_tool_features_start_off(self):
         t = DEFAULTS["throttle"]
         self.assertFalse(t["enabled"])
-        self.assertFalse(t["verify_boost"])
+        self.assertNotIn("verify_boost", t)        # 2.0.3: removed (it did nothing since 2.0.2)
+        self.assertNotIn("up_interval_s", t)       # 2.0.3: removed (the ramp is fixed: +2 every 10 s)
         self.assertFalse(t["low_priority"])
 
 
@@ -479,7 +479,7 @@ class SelfTestTests(unittest.TestCase):
         t = th.selftest
         self.assertEqual(t["state"], "done")
         self.assertTrue(t["pass"], t["results"])
-        self.assertEqual([r["level"] for r in t["results"]], [None, 30, 60, 90])
+        self.assertEqual([r["level"] for r in t["results"]], [65, 30, 60])   # 2.0.3: never over the cap (65)
         self.assertEqual(th.cfg["throttle"], saved)       # never touches the saved settings
         self.assertIsNone(th.override)
 
@@ -732,6 +732,10 @@ class CapComesBackTests(unittest.TestCase):
         th = SmartTickTests.make(self, smart_idle_cap=95, smart_active_cap=85)
         th.tick({"idle_s": 300, "others_cpu": 0.0}, True, False)    # restarting: lifted
         self.assertIsNone(th.level)
+        th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)     # 2.0.3: the start-up window (thread check)
+        self.assertIsNone(th.level)
+        self.assertEqual(th.reasons, ["miner_starting"])
+        th._run_since -= 31
         th.tick({"idle_s": 300, "others_cpu": 0.0}, True, True)     # mining again
         self.assertEqual(th.level, 95)
 

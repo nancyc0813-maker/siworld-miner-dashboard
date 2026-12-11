@@ -625,6 +625,20 @@ bash "$SRC/scripts/install.sh"
 }
 
 /// Make sure the miner service is enabled and running (an adopted old install may have it stopped).
+/// 2.0.3 (audit H3): the one rule every start path of the desktop app follows. A miner is held (not started) when
+/// the user stopped it (the dashboard's Stop also disables the unit, so this works without the dashboard) or the
+/// dashboard says it is paused for heat / stopped by the user. A dashboard that does not answer does not hold it.
+fn miner_on_hold(st: &State) -> bool {
+    let en = wsl_as(&st.distro, &st.user, &["bash", "-c", "export XDG_RUNTIME_DIR=/run/user/$(id -u); systemctl --user is-enabled siworld-miner.service 2>/dev/null"], 30);
+    if en.text.lines().any(|l| l.trim() == "disabled") {
+        return true;
+    }
+    let port = if st.port == 0 { 8787 } else { st.port };
+    let probe = format!("curl -fsS -m 8 http://127.0.0.1:{port}/api/snapshot | python3 -c 'import json,sys; d=json.load(sys.stdin); t=d.get(\"throttle\") or {{}}; print(\"HOLD\" if d.get(\"user_stopped\") or t.get(\"paused\") else \"GO\")'");
+    let q = wsl_as(&st.distro, &st.user, &["bash", "-c", &probe], 30);
+    q.text.lines().any(|l| l.trim() == "HOLD")
+}
+
 fn ensure_mining(distro: &str, user: &str) {
     let o = wsl_as(
         distro,
@@ -832,8 +846,14 @@ pub fn setup(p: &Progress, mut st: State) -> Result<Outcome, String> {
         return Err("還沒有收款地址（錢包沒有建立成功）。請按「重試」。".into());
     }
     let port = install_miner(p, &distro, &user, &addr, pick_port(if st.port == 0 { 8787 } else { st.port }))?;
-    ensure_mining(&distro, &user);
-    p.ok("miner", "官方礦工已安裝並開始挖礦");
+    // 2.0.3 (audit H3b): a repair never starts a miner the user stopped; a first install starts it
+    let held = configured && miner_on_hold(&State { distro: distro.clone(), user: user.clone(), port, ..st.clone() });
+    if held {
+        p.ok("miner", "官方礦工已安裝（你先前按了停止，維持停止）");
+    } else {
+        ensure_mining(&distro, &user);
+        p.ok("miner", "官方礦工已安裝並開始挖礦");
+    }
 
     // 4. keep running
     p.run("service", "設定開機自動執行");
@@ -904,15 +924,10 @@ pub fn diagnose(st: &State) -> crate::diag::Diagnosis {
     }
     let d = classify(&x);
     if d.code == "miner_stopped" {
-        // 2.0.2 (audit P4): never restart a miner the user stopped, or one the throttle paused by stopping it.
-        // Ask the dashboard; restart only on a clear "GO" (dashboard down = leave it, the keepalive restarts it).
-        let port = if st.port == 0 { 8787 } else { st.port };
-        let probe = format!("curl -fsS -m 8 http://127.0.0.1:{port}/api/snapshot | python3 -c 'import json,sys; d=json.load(sys.stdin); t=d.get(\"throttle\") or {{}}; print(\"HOLD\" if d.get(\"user_stopped\") or d.get(\"intentional_stop\") or t.get(\"paused\") else \"GO\")'");
-        let q = wsl_as(&st.distro, &st.user, &["bash", "-c", &probe], 30);
-        if q.text.contains("GO") && !q.text.contains("HOLD") {
-            ensure_mining(&st.distro, &st.user);
+        if miner_on_hold(st) {
+            log("diagnosis: miner stopped on purpose (by the user or an overheat pause); not restarting it");
         } else {
-            log("diagnosis: miner stopped on purpose or dashboard unreachable; not restarting it");
+            ensure_mining(&st.distro, &st.user);
         }
     }
     log(&format!("diagnosis: {} (ram {:?} wsl {:?} conns {:?} height {:?}/{:?})", d.code, d.ram, d.wsl_mem, d.conns, d.height, d.net_height));
@@ -929,16 +944,20 @@ pub fn set_payout_address(st: &State, addr: &str) -> Result<(), String> {
     if !common::is_full_address(addr) {
         return Err("地址格式不對".into());
     }
-    let script = "export XDG_RUNTIME_DIR=/run/user/$(id -u); set -e; systemctl --user stop siworld-miner.service; \
+    // 2.0.3 (audit H3c): a stopped miner stays stopped after the address change; only a running one is started again
+    let script = "export XDG_RUNTIME_DIR=/run/user/$(id -u); set -e; was=$(systemctl --user is-active siworld-miner.service || true); \
+        systemctl --user stop siworld-miner.service; \
         ~/.local/bin/siworld-miner config reward-mode voyager >/dev/null; ~/.local/bin/siworld-miner config address \"$1\" >/dev/null; \
-        systemctl --user start siworld-miner.service; echo SWITCHED";
+        if [ \"$was\" = active ]; then systemctl --user start siworld-miner.service; fi; echo SWITCHED";
     let o = wsl_as(&st.distro, &st.user, &["bash", "-c", script, "switch", addr], 180);
     if o.text.lines().any(|l| l.trim() == "SWITCHED") {
         log("payout address switched (pool join/leave)");
         Ok(())
     } else {
-        // try to get the miner running again whatever happened
-        ensure_mining(&st.distro, &st.user);
+        // get the miner running again unless the user stopped it
+        if !miner_on_hold(st) {
+            ensure_mining(&st.distro, &st.user);
+        }
         Err("切換收款地址失敗，礦工維持原本的設定。".into())
     }
 }

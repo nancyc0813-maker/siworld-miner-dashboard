@@ -128,7 +128,6 @@ powershell -ExecutionPolicy Bypass -File \\wsl$\Ubuntu\home\<你的使用者>\.l
 | `profile` | `smart` | `smart`（智能，見下）/ `max`（不限）/ `balanced`（75%）/ `eco`（55%）/ `custom` / `pause` |
 | `smart_active_cap` | 40 | 智能：你在用電腦（或讀不到閒置時間、顯示卡在忙）時，礦工最多用整機 40% |
 | `smart_idle_cap` / `smart_idle_s` | 90 / 60 | 智能：滑鼠鍵盤 60 秒沒動就加到 90%；常被打斷時等待時間會自動拉長（最多 300 秒） |
-| `verify_boost` | 關 | 礦工驗證新區塊那幾秒暫時加速（你在用電腦時最多比上限多 10%；其他程式忙時不加速） |
 | `heavy_app_percent` | 0（關） | 其他程式用掉整機 CPU 超過此值 → 暫停挖礦 |
 | `pause_gpu_percent` | 0（關） | GPU 忙碌超過此值 → 暫停 |
 | `max_temp_c` / `max_gpu_temp_c` | 95 / 0（關） | 讀得到溫度時，超過即暫停（Windows CPU 溫度需 LibreHardwareMonitor 或系統允許的 ACPI 感測器，否則顯示 n/a） |
@@ -138,7 +137,7 @@ powershell -ExecutionPolicy Bypass -File \\wsl$\Ubuntu\home\<你的使用者>\.l
 | `pause_method` | `quota` | `quota`：限流到 1%，節點保持連線；`stop`：停止服務釋放記憶體（只會重新啟動自己停掉的礦工） |
 | `low_priority` | 關 | 挖礦執行緒（`eng2-pow-*`）nice 19、服務 `CPUWeight=1`；節點與驗證執行緒維持一般優先權 |
 
-運作方式：每 3 秒取樣，用 `systemctl --user set-property --runtime <service> CPUQuota=…` 即時調整（cgroup v2，不需重啟礦工）；降速 15 秒內、升速至少間隔 90 秒、暫停後需穩定 60 秒才恢復，避免忽快忽慢。cgroup 不可用時退回 SIGSTOP/SIGCONT 工作週期。**它永遠不會啟動你手動停止的礦工。**
+運作方式：每 3 秒取樣，用 `systemctl --user set-property --runtime <service> CPUQuota=…` 即時調整（cgroup v2，不需重啟礦工）；超過上限立刻降、讓位給其他程式 15 秒內、升速每 10 秒最多 +2%、暫停後需穩定 60 秒才恢復，避免忽快忽慢。cgroup 不可用時退回 SIGSTOP/SIGCONT 工作週期。**它永遠不會啟動你手動停止的礦工。**
 
 > 小提醒：WSL2 是虛擬機，Linux 的 nice 只在 WSL 內有效，Windows 程式感覺不到；真正讓位靠的是上面的 CPU 配額。
 

@@ -56,7 +56,6 @@ DEFAULTS = {
         # smart: share of the whole machine while the user is at the PC / after it has been idle a while
         # (same idea as XMRig pause-on-active and NiceHash MinIdleSeconds, but keeps mining while active)
         "smart_active_cap": 40,
-        "verify_boost": False,         # give block verification ~4 CPUs so the miner resumes hashing sooner
         "huge_pages": False,           # opt-in: transparent huge pages for the RandomX dataset (applies on next miner start)
         "smart_idle_cap": 90,
         "smart_idle_s": 60,
@@ -77,7 +76,6 @@ DEFAULTS = {
         "pause_level": 1,              # CPU level kept while paused (node stays connected)
         "pause_method": "quota",       # quota | stop (stop frees RAM, restarted by the throttle only)
         "down_interval_s": 15,
-        "up_interval_s": 90,
         "resume_after_s": 60,
         "hysteresis": 8,
         "low_priority": False,         # Nice=19 + CPUWeight=1 for the miner
@@ -138,8 +136,12 @@ class Config:
             tc = self.data["throttle"] = copy.deepcopy(DEFAULTS["throttle"])
         if not isinstance(file_version, int) or file_version >= 2:
             return
-        for k in ("heavy_app_percent", "pause_gpu_percent", "max_temp_c", "max_gpu_temp_c", "min_free_ram_gib", "min_level"):
-            tc[k] = DEFAULTS["throttle"][k]
+        # 2.0.3 (audit L1, owner: "a setting is a setting"): only the OLD built-in defaults listed above are moved
+        # to the 2.0 policy; a value the user picked is kept as it is
+        old = {"heavy_app_percent": 40, "pause_gpu_percent": 50, "max_temp_c": 85, "max_gpu_temp_c": 83, "min_free_ram_gib": 2}
+        for k, v in old.items():
+            if tc.get(k) == v:
+                tc[k] = DEFAULTS["throttle"][k]
         tc["policy_version"] = 2
         try:
             self.save()

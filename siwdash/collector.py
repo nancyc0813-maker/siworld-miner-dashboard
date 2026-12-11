@@ -182,6 +182,8 @@ class Collector:
         self.throttle = Throttle(cfg, store, self.broadcast, lambda: self._pid, None)
         self.throttle.pid_fn = lambda: self._pid
         self.throttle.dry = miner.demo
+        # 2.0.3 (audit H3): nothing in the dashboard starts a miner the user stopped
+        self.throttle.may_start = lambda: str(self.store.kv_get("user_stopped") or "0") != "1"
         self._pid = None
         self.wallet = wallet_mod.WalletServer(cfg, os.path.join(cfg.data_dir, "official-wallet"))
         self.wallet_lock = threading.Lock()
@@ -538,7 +540,11 @@ class Collector:
         return True
 
     def _clear_user_stop(self, svc, now=None):
+        # 2.0.3 (audit H3): "stop" also disables the unit, so only a deliberate start (the dashboard's or the desktop
+        # app's Start, which enable it again) brings it back. A miner that runs while still disabled was started by
+        # something else and does not cancel the user's stop.
         if ((svc or {}).get("active_state") == "active" and (now or time.time()) >= self.intentional_until
+                and (svc or {}).get("unit_file_state", "enabled") == "enabled"
                 and str(self.store.kv_get("user_stopped") or "0") == "1"):
             self.store.kv_set("user_stopped", 0)
 
@@ -824,6 +830,13 @@ class Collector:
         st = (self.snapshot.get("status") or {})
         max_threads = (st.get("hardware") or {}).get("maximum_threads")
         ok, msg = self.miner.control(action, value, max_threads=max_threads)
+        if ok and action == "threads" and source != "auto":
+            self.store.kv_set("auto_tune", "done")     # 2.0.3 (audit M3): never overwrite a value the user chose
+        if ok and action == "service" and value == "stop" and getattr(self, "throttle", None) is not None:
+            # (audit H3a) a stop by the user also ends an overheat stop-pause: cooling down must not start it again
+            self.throttle.stopped_by_throttle = False
+            self.throttle.paused = False
+            self.throttle._save_pause()
         if ok:
             if action != "service" or value in ("stop", "restart"):
                 self.intentional_until = time.time() + 600

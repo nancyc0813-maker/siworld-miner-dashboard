@@ -16,6 +16,7 @@ import signal
 import subprocess
 import threading
 import json
+import re
 import time
 
 PROFILES = {"max": 95, "balanced": 75, "eco": 55}
@@ -51,6 +52,10 @@ RAMP_BIG = 20                # also for going up: after busy programs (floor -> 
 # and networking included, is never frozen for long stretches (kernel sched-bwc: a small period gives a
 # consistent latency response). Older systemd without CPUQuotaPeriodSec keeps the plain quota.
 QUOTA_PERIOD = "20ms"
+# 2.0.3 (audit H1/M2): the miner checks its thread count against the CPUs it may use only WHEN IT STARTS. The quota
+# is lifted for that start only (the unit's ExecStartPre) and put back START_WINDOW_S seconds later, not for the
+# whole sync (a sync after a restart can take an hour, and the user's cap and the overheat pause held for none of it).
+START_WINDOW_S = 30
 
 
 def dropin_text(tc):
@@ -316,7 +321,6 @@ class Throttle:
         self.clear_since = None
         self.state = {"others_ema": None}
         self.mechanism = "cgroup"
-        self._load_pause()
         self.duty = None
         self.reasons = []
         self.status = "standby"
@@ -335,6 +339,9 @@ class Throttle:
         # touches the saved settings (they stay exactly as the user left them).
         self.override = None       # {"level": int|None, "until": ts}
         self.selftest = None
+        self.may_start = None      # 2.0.3: callable -> False while the user has stopped the miner (set by the collector)
+        self._run_since = None
+        self._load_pause()
 
     @property
     def unit(self):
@@ -459,6 +466,15 @@ class Throttle:
             except OSError:
                 pass
 
+    def restore_priority(self):
+        """Low priority switched off: give the unit its normal CPU weight back at once. The hashing threads' nice 19
+        cannot be raised again without privileges; it ends at the miner's next start (the panel offers that)."""
+        if self.dry:
+            return
+        _run(["systemctl", "--user", "set-property", "--runtime", self.unit, "CPUWeight="])
+        self.lowprio_pid = None
+        self.log("low_priority", {"text": "off: CPU weight restored, nice 19 ends at the next miner start"})
+
     def ensure_low_priority(self, pid):
         if not self.tc().get("low_priority", True) or not pid or self.dry:
             return
@@ -527,8 +543,10 @@ class Throttle:
         # panel shows); a miner that is not running (and not paused by the throttle) starts its warm-up again
         self.state["_ema_by_tick"] = True
         _temp_ema(m.get("cpu_temp"), self.state)
-        if not miner_running and not self.paused and not self.stopped_by_throttle:
-            self.state["temp_n"], self.state["hot_n"], self.state["hot_on"] = 0, 0, False
+        if not miner_running and not self.paused and not self.stopped_by_throttle and not self.state.get("hot_on"):
+            # a miner that is not running starts its warm-up again; an overheat in progress is kept (audit H1:
+            # a restart used to wipe it and the hot miner ran again at full speed)
+            self.state["temp_n"], self.state["hot_n"] = 0, 0
         o = m.get("others_cpu")
         if o is not None:
             ema = self.state["others_ema"]
@@ -543,6 +561,7 @@ class Throttle:
                 self.stop_selftest("stopped: miner not running")
             else:
                 _lv, act, why, _pf = decide(tc, m, self.state, now)
+                self._selftest_allowed = _lv if tc.get("enabled") else None
                 if act == "pause":
                     self.stop_selftest("stopped: " + ",".join(why))
         if self.selftest and self.selftest.get("state") == "running":
@@ -550,6 +569,10 @@ class Throttle:
                 self._selftest_step(m, now)
             if self.override and now < self.override["until"]:
                 lvl = self.override["level"]
+                # 2.0.3 (audit M4): a test step never goes over what the user's settings allow right now
+                allowed = self.__dict__.get("_selftest_allowed")
+                if allowed is not None and (lvl is None or lvl > allowed):
+                    lvl = allowed
                 if self.paused and not self.stopped_by_throttle:
                     self._resume(lvl, ["selftest"])
                 elif lvl != self.level:
@@ -558,51 +581,47 @@ class Throttle:
                 self.reasons = ["selftest"]
                 self._check_limit(m, now)
                 return
-        if not tc.get("enabled"):
-            self.release("disabled")
-            self.status, self.reasons = "off", []
-            return
+        enabled = bool(tc.get("enabled"))
+        if not enabled:
+            # 2.0.3 (audit H2): "no limit" is not "no protection". The overheat / GPU / RAM safety net the user set
+            # (max_temp_c etc.) always works; only the limits and the schedule are off.
+            tc = dict(tc, profile="max", schedule=[], heavy_app_percent=0, idle_only=False, pause_gpu_percent=0)
         if self.stopped_by_throttle and not svc_active:
             running_ok = True
         else:
             running_ok = svc_active and miner_running
             if self.stopped_by_throttle and svc_active:
                 self.stopped_by_throttle = False
-        # (audit 2026-12-10 21:40: a paused miner reported "syncing" for a moment and the overheat pause was lifted
-        # without a trace) a pause holds through syncing; it ends only by its own resume rule
-        if running_ok and m.get("syncing") and not self.stopped_by_throttle and not self.paused and self.level is not None \
-                and self.__dict__.get("_ran_limited"):
-            # 2.0.2 review: syncing while it was already running under the user's limit (it fell behind) keeps the
-            # limit: the miner already passed its start-up thread check, and lifting it went over the user's cap
-            self.status, self.reasons = "throttled", ["miner_syncing"]
-            return
-        if running_ok and m.get("syncing") and not self.stopped_by_throttle and not self.paused:
-            # starting / first sync: never limit it (official defaults); the limit applies once it mines
-            self.status, self.reasons = "standby", ["miner_syncing"]
-            if self.level is not None or self.paused or not self.__dict__.get("_lifted"):
-                ok, how = self._set_quota(None)
-                self.log("level", {"from": self.level, "to": None, "reason": "miner_syncing", "how": how})
-                self._lifted = True
-            self.level, self.paused = None, False
-            if self.duty:
-                self._duty(None)
-            return
         if not running_ok:
-            self._ran_limited = False
-            self.status, self.reasons = "standby", ["miner_stopped"]
-            if self.level is not None or self.paused or not self.__dict__.get("_lifted"):
+            self._run_since = None
+            self.status, self.reasons = ("paused" if self.paused else "standby"), (self.reasons if self.paused else ["miner_stopped"])
+            if self.level is not None or not self.__dict__.get("_lifted"):
                 # The miner checks its thread count against the CPUs it may use WHEN IT STARTS, and a CPU
                 # quota counts as fewer CPUs ("threads must be 1..4"). Lift our quota while it is not running
                 # so a start or watchdog restart never fails; the limit is applied again once it runs.
                 ok, how = self._set_quota(None)
                 self.log("level", {"from": self.level, "to": None, "reason": "miner_not_running", "how": how})
                 self._lifted = True
-            self.level, self.paused = None, False
+            self.level = None          # an overheat pause (self.paused) is kept: it ends by its own rule only
             if self.duty:
                 self._duty(None)
+            if self.paused:
+                self._pause_rules(tc, m, now)
+            return
+        if self.__dict__.get("_run_since") is None:
+            self._run_since = now
+        if now - self._run_since < START_WINDOW_S and not self.stopped_by_throttle:
+            # start-up: the miner's thread check runs now (see START_WINDOW_S); every limit comes back right after.
+            # An overheat pause holds even here (review 2.0.3): the miner already reports "running", so its thread
+            # check is done, and a hot CPU must not run at full speed for these seconds.
+            if self.paused:
+                self._set_quota(tc.get("pause_level", 1))
+                self.status = "paused"
+                self._pause_rules(tc, m, now)
+                return
+            self.status, self.reasons = "standby", ["miner_starting"]
             return
         self._lifted = False
-        self._ran_limited = True
         if (self.level is not None or self.paused) and not self.stopped_by_throttle and now - self.__dict__.get("_asserted", 0) >= 60:
             # a quick restart (missed by this loop) removed the limit at start: put it back without logging
             self._set_quota(self.level if not self.paused else tc.get("pause_level", 1))
@@ -623,62 +642,77 @@ class Throttle:
         self._target = None if pause else target     # what the user's settings ask for right now (None = no limit)
         hyst = tc.get("hysteresis", 8)
         since = now - self.last_change
+        if pause or self.paused:
+            self._pause_rules(tc, m, now, (target, pause, reasons))
+        else:
+            # 2.0.2 (owner: "a setting is a setting"; no sudden jumps): three plain rules.
+            #  1. over the cap the owner set -> down to it at once (also right after a cap/schedule change);
+            #  2. a target clearly lower (busy programs, slowdown) -> down after the usual short wait;
+            #  3. a higher target -> up RAMP_STEP points every RAMP_S seconds, never a jump (after a pause,
+            #     a busy spell, the end of quiet hours or a dashboard restart alike).
+            cur = 100 if self.level is None else self.level
+            tgt = 100 if target is None else target
+            cap_now = self.state.get("cap")
+            mode, since_sw = self.state.get("smart_mode"), now - self.state.get("smart_since", 0)
+            down_wait = 0 if mode == "active" and since_sw < 30 else tc.get("down_interval_s", 15)
+            self._glide = False
+            if cap_now is None or cur <= cap_now:
+                self.state["back_from_idle"] = False     # the glide is over (or there is nothing to glide)
+            if self.level is None and target is not None:
+                self._apply(target, reasons)            # from "no limit" down to the limit the user set
+            elif cap_now is not None and cur > cap_now:
+                # the one exception the owner asked for (2026-12-10, "95 -> 85"): coming back to the PC in
+                # the smart profile steps a small gap down 2 points at a time (first step at once, then every
+                # RAMP_S), never above her idle cap. Every other cap (custom, schedule, busy programs, a lower
+                # setting) is applied at once.
+                smart_back = (self.profile == "smart" and mode == "active" and self.state.get("back_from_idle")
+                              and cur - cap_now <= RAMP_BIG
+                              and bool({"user_active_share", "idle_unknown"} & set(reasons))   # a game gets its CPU at once (audit L2)
+                              and not {"others_busy", "cpu_slowdown"} & set(reasons)
+                              and cur <= int(tc.get("smart_idle_cap", 90) or 90))
+                if not smart_back:
+                    self._apply(min(tgt, cap_now), reasons)
+                elif since >= RAMP_S or self.__dict__.get("_back_for") != self.state.get("smart_since"):
+                    self._back_for = self.state.get("smart_since")     # the first step right at the switch
+                    nxt = max(min(tgt, cap_now), cur - RAMP_STEP)
+                    self._apply(nxt, reasons + (["ramp"] if nxt > min(tgt, cap_now) else []))
+            elif tgt < cur - min(hyst, RAMP_STEP) and (now - self.__dict__.get("_last_down", 0) >= down_wait or tgt < cur - hyst):
+                # 2.0.2 review: busy programs get their CPU back quickly; a big drop at once, a small one after
+                # the usual short wait (counted from the last step DOWN, not from the last ramp step up)
+                self._last_down = now
+                self._apply(target, reasons)
+            elif tgt > cur and since >= RAMP_S:
+                nxt = cur + RAMP_STEP
+                if nxt >= tgt:
+                    self._apply(target, reasons)        # reached (None = no limit)
+                else:
+                    self._apply(nxt, reasons + ["ramp"])
+        self.status = "paused" if self.paused else ("off" if not enabled else ("full" if self.level is None else "throttled"))
+        if not enabled and not self.paused:
+            self.reasons = []
+        self._check_limit(m, now)
+
+    def _pause_rules(self, tc, m, now, decided=None):
+        """Pause / resume by the safety rules. Runs while the miner mines AND while it is down, so a restart never
+        ends an overheat pause by itself (audit H1)."""
+        if decided is None:
+            target, pause, reasons, _pf = decide(dict(tc, schedule=tc.get("schedule")), m, self.state, now)
+        else:
+            target, pause, reasons = decided
         if pause:
             self.clear_since = None
-            if not self.paused and since >= tc.get("down_interval_s", 15):
+            if not self.paused and now - self.last_change >= tc.get("down_interval_s", 15):
                 self._pause(reasons)
-        else:
-            if self.paused:
-                self.clear_since = self.clear_since or now
-                if now - self.clear_since >= tc.get("resume_after_s", 60):
-                    # 2.0.2: come back low and ramp up (was a jump from 1 straight to the target)
-                    start = max(1, min(100 if target is None else target, int(tc.get("pause_level", 1) or 1) + RAMP_STEP))
-                    self._resume(start, reasons + ["ramp"])
-            else:
-                # 2.0.2 (owner: "a setting is a setting"; no sudden jumps): three plain rules.
-                #  1. over the cap the owner set -> down to it at once (also right after a cap/schedule change);
-                #  2. a target clearly lower (busy programs, slowdown) -> down after the usual short wait;
-                #  3. a higher target -> up RAMP_STEP points every RAMP_S seconds, never a jump (after a pause,
-                #     a busy spell, the end of quiet hours or a dashboard restart alike).
-                cur = 100 if self.level is None else self.level
-                tgt = 100 if target is None else target
-                cap_now = self.state.get("cap")
-                mode, since_sw = self.state.get("smart_mode"), now - self.state.get("smart_since", 0)
-                down_wait = 0 if mode == "active" and since_sw < 30 else tc.get("down_interval_s", 15)
-                self._glide = False
-                if cap_now is None or cur <= cap_now:
-                    self.state["back_from_idle"] = False     # the glide is over (or there is nothing to glide)
-                if self.level is None and target is not None:
-                    self._apply(target, reasons)            # from "no limit" down to the limit the user set
-                elif cap_now is not None and cur > cap_now:
-                    # the one exception the owner asked for (2026-12-10, "95 -> 85"): coming back to the PC in
-                    # the smart profile steps a small gap down 2 points at a time (first step at once, then every
-                    # RAMP_S), never above her idle cap. Every other cap (custom, schedule, busy programs, a lower
-                    # setting) is applied at once.
-                    smart_back = (self.profile == "smart" and mode == "active" and self.state.get("back_from_idle")
-                                  and cur - cap_now <= RAMP_BIG
-                                  and bool({"user_active_share", "idle_unknown", "gpu_in_use"} & set(reasons))
-                                  and not {"others_busy", "cpu_slowdown"} & set(reasons)
-                                  and cur <= int(tc.get("smart_idle_cap", 90) or 90))
-                    if not smart_back:
-                        self._apply(min(tgt, cap_now), reasons)
-                    elif since >= RAMP_S or self.__dict__.get("_back_for") != self.state.get("smart_since"):
-                        self._back_for = self.state.get("smart_since")     # the first step right at the switch
-                        nxt = max(min(tgt, cap_now), cur - RAMP_STEP)
-                        self._apply(nxt, reasons + (["ramp"] if nxt > min(tgt, cap_now) else []))
-                elif tgt < cur - min(hyst, RAMP_STEP) and (now - self.__dict__.get("_last_down", 0) >= down_wait or tgt < cur - hyst):
-                    # 2.0.2 review: busy programs get their CPU back quickly; a big drop at once, a small one after
-                    # the usual short wait (counted from the last step DOWN, not from the last ramp step up)
-                    self._last_down = now
-                    self._apply(target, reasons)
-                elif tgt > cur and since >= RAMP_S:
-                    nxt = cur + RAMP_STEP
-                    if nxt >= tgt:
-                        self._apply(target, reasons)        # reached (None = no limit)
-                    else:
-                        self._apply(nxt, reasons + ["ramp"])
-        self.status = "paused" if self.paused else ("full" if self.level is None else "throttled")
-        self._check_limit(m, now)
+            elif self.paused:
+                self._pause_reasons = reasons
+                self._save_pause()
+        elif self.paused:
+            self.clear_since = self.clear_since or now
+            self._save_pause()
+            if now - self.clear_since >= tc.get("resume_after_s", 60):
+                # 2.0.2: come back low and ramp up (was a jump from 1 straight to the target)
+                start = max(1, min(100 if target is None else target, int(tc.get("pause_level", 1) or 1) + RAMP_STEP))
+                self._resume(start, reasons + ["ramp"])
 
     # ---------- self-test ----------
     SELFTEST_LEVELS = (None, 30, 60, 90)   # None = unlimited (the miner's full speed, the reference)
@@ -690,6 +724,16 @@ class Throttle:
             return False, "already running"
         step = max(self.SELFTEST_SKIP_S + 60, int(step_s or self.SELFTEST_STEP_S))   # at least a minute of measuring
         lv = list(levels) if levels else list(self.SELFTEST_LEVELS)
+        # 2.0.3 (audit M4, owner: "a setting is a setting"): the test never runs over the cap the user's settings
+        # allow right now; the reference step is that cap itself, and only the levels under it are tried
+        tc = self.tc()
+        top = self.__dict__.get("_target", "unset") if tc.get("enabled") else None
+        if top == "unset":
+            import copy
+            top, _p, _r, _pf = decide(tc, dict(self.last_metrics or {}), copy.deepcopy(self.state), time.time())
+        if top is not None:
+            lv = [top] + [x for x in lv if x is not None and x < top]
+        self._selftest_ref = lv[0]
         self.selftest = {"state": "running", "started": time.time(), "step_s": step, "levels": lv, "i": -1, "results": []}
         self.log("selftest", {"text": "start %s" % ",".join("full" if x is None else "%d%%" % x for x in lv)})
         return True, "started"
@@ -735,15 +779,17 @@ class Throttle:
     def _selftest_finish(self, t):
         self.override = None
         self.last_change = 0
-        full = next((r for r in t["results"] if r["level"] is None and r.get("hashrate")), None)
+        ref_lv = self.__dict__.get("_selftest_ref")
+        full = next((r for r in t["results"] if r["level"] == ref_lv and r.get("hashrate")), None)
         ok = bool(full)
-        for r in t["results"]:
-            if r["level"] is None:
-                r["pass"] = r.get("hashrate") is not None
+        for i, r in enumerate(t["results"]):
+            if i == 0:
+                r["pass"], r["reference"] = r.get("hashrate") is not None, True
                 continue
             r["speed_pct"] = round(100.0 * r["hashrate"] / full["hashrate"], 1) if (full and r.get("hashrate")) else None
+            expect = 100.0 * r["level"] / (100.0 if ref_lv is None else ref_lv)
             holds = r.get("used_cpus") is not None and r["used_cpus"] <= r["allowed_cpus"] * 1.10 + 0.25
-            close = r.get("speed_pct") is not None and abs(r["speed_pct"] - r["level"]) <= 10
+            close = r.get("speed_pct") is not None and abs(r["speed_pct"] - expect) <= 10
             r["pass"] = bool(holds and close)
             ok = ok and r["pass"]
         t["state"], t["finished"], t["pass"] = "done", time.time(), ok
@@ -848,13 +894,23 @@ class Throttle:
         else:
             ok, how = self._set_quota(tc.get("pause_level", 1))
         self.paused, self.last_change = True, time.time()
+        self._pause_reasons = reasons
         self._save_pause()
         self.log("pause", {"reason": ",".join(reasons), "how": how})
 
     def _resume(self, target, reasons):
         if self.stopped_by_throttle:
-            _run(["systemctl", "--user", "start", self.unit], timeout=60)
             self.stopped_by_throttle = False
+            if self.may_start is not None and not self.may_start():
+                # 2.0.3 (audit H3a): the user stopped the miner meanwhile: the pause ends, the miner stays stopped
+                self.paused, self.level, self.last_change, self.clear_since = False, None, time.time(), None
+                self._save_pause()
+                self.log("resume", {"to": None, "reason": ",".join(reasons), "how": "kept stopped (stopped by the user)"})
+                return
+            rc, out = _run(["systemctl", "--user", "start", self.unit], timeout=60)
+            if rc != 0:
+                self.last_error = "resume start failed: " + out[:120]
+                self.log("resume", {"to": target, "reason": ",".join(reasons), "how": "start failed: " + out[:120]})
         ok, how = self._set_quota(target)
         self.paused, self.level, self.last_change, self.clear_since = False, target, time.time(), None
         self._save_pause()
@@ -865,8 +921,13 @@ class Throttle:
     def _save_pause(self):
         try:
             if self.store is not None:
-                self.store.kv_set("throttle_pause", json.dumps({"paused": bool(self.paused), "stopped": bool(self.stopped_by_throttle),
-                                                                "t": time.time()}))
+                st = self.state
+                self.store.kv_set("throttle_pause", json.dumps({
+                    "paused": bool(self.paused), "stopped": bool(self.stopped_by_throttle), "t": time.time(),
+                    # 2.0.3 (audit M1): the whole overheat state, so a dashboard restart keeps its hysteresis
+                    "hot_on": bool(st.get("hot_on")), "temp_ema": st.get("temp_ema"), "temp_n": st.get("temp_n", 0),
+                    "seen": st.get("seen") or {}, "clear_since": self.clear_since,
+                    "reasons": self.__dict__.get("_pause_reasons") or []}))
         except Exception:  # noqa: BLE001
             pass
 
@@ -877,6 +938,10 @@ class Throttle:
             d = {}
         if d.get("paused") and time.time() - float(d.get("t") or 0) < 6 * 3600:
             self.paused, self.stopped_by_throttle, self.last_change = True, bool(d.get("stopped")), time.time()
+            self.clear_since = d.get("clear_since")
+            self.state.update({"hot_on": bool(d.get("hot_on")), "temp_ema": d.get("temp_ema"),
+                               "temp_n": int(d.get("temp_n") or 0), "seen": dict(d.get("seen") or {})})
+            self._pause_reasons = list(d.get("reasons") or [])
 
     def view(self):
         tc = self.tc()

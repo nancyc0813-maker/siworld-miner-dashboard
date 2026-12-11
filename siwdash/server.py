@@ -2,6 +2,7 @@
 import math
 import hmac
 import http.cookies
+import copy
 import json
 import mimetypes
 import os
@@ -213,7 +214,10 @@ def make_handler(cfg, col):
                     res["toast"] = {"ok": ok, "detail": d}
                 if body.get("channel") in (None, "telegram"):
                     tg = a["telegram"]
-                    ok, d = telegram(tg.get("bot_token"), tg.get("chat_id"), "🔔 SIWORLD Dashboard", "測試通知 Test notification ✓")
+                    # 2.0.3 (audit): test what is typed in the form, saved or not (the stored values otherwise)
+                    tok = str(body.get("bot_token") or "").strip() or tg.get("bot_token")
+                    chat = str(body.get("chat_id") or "").strip() or tg.get("chat_id")
+                    ok, d = telegram(tok, chat, "🔔 SIWORLD Dashboard", "測試通知 Test notification ✓")
                     res["telegram"] = {"ok": ok, "detail": d}
                 return self.send_json({"ok": True, "results": res})
             if p == "/api/throttle/config":
@@ -249,7 +253,7 @@ def make_handler(cfg, col):
             ints = {"custom_cap": (5, 100), "heavy_app_percent": (0, 100), "pause_gpu_percent": (0, 100),
                     "max_temp_c": (0, 110), "max_gpu_temp_c": (0, 110), "idle_minutes": (1, 240),
                     "min_level": (1, 90), "pause_level": (1, 20), "down_interval_s": (5, 3600),
-                    "up_interval_s": (10, 3600), "resume_after_s": (10, 3600), "hysteresis": (2, 50),
+                    "resume_after_s": (10, 3600), "hysteresis": (2, 50),
                     "smart_active_cap": (5, 95), "smart_idle_cap": (5, 95), "smart_idle_s": (15, 3600)}
             try:
                 for k, (lo, hi) in ints.items():
@@ -260,7 +264,7 @@ def make_handler(cfg, col):
                     if not math.isfinite(v):
                         raise ValueError("min_free_ram_gib must be a number")
                     tc["min_free_ram_gib"] = max(0.0, min(64.0, v))
-                for k in ("enabled", "idle_only", "low_priority", "verify_boost", "huge_pages"):
+                for k in ("enabled", "idle_only", "low_priority", "huge_pages"):
                     if k in body:
                         tc[k] = bool(body[k])
                 if body.get("profile") in ("smart", "max", "balanced", "eco", "custom", "pause"):
@@ -286,10 +290,16 @@ def make_handler(cfg, col):
                 return self.send_json({"ok": False, "error": str(e)}, 400)
             cfg.data["throttle"] = tc   # one assignment: readers see the old or the new settings, never a mix
             cfg.save()
+            dropin_err = None
             try:
                 col.throttle.write_dropin()   # e.g. huge pages on/off: applies on the miner's next start
-            except OSError:
-                pass
+            except OSError as e:
+                # 2.0.3 (audit): the user is told the setting could not be written (it used to say "saved")
+                dropin_err = "drop-in: %s" % e
+                col.throttle.last_error = dropin_err
+                col.broadcast("event", col.store.add_event("throttle", "error", {"action": "dropin", "how": "failed: %s" % e}))
+            if live.get("low_priority") and not tc.get("low_priority"):
+                col.throttle.restore_priority()   # 2.0.3: CPUWeight back now; nice 19 ends at the miner's next start
             # what changed, from what to what, and from where (the dashboard page marks its own requests;
             # anything else, e.g. a script, shows as "api") - so a setting can always be traced back
             changes = [{"key": k, "from": live.get(k), "to": tc.get(k)}
@@ -297,10 +307,13 @@ def make_handler(cfg, col):
             src = "panel" if self.headers.get("X-Siwdash-Source") == "panel" else "api"
             col.broadcast("event", col.store.add_event("throttle", "info", {"action": "config", "profile": tc["profile"],
                                                                                "enabled": tc["enabled"], "changes": changes, "source": src}))
-            return self.send_json({"ok": True, "config": cfg.public_view()})
+            return self.send_json({"ok": True, "config": cfg.public_view(), "warning": dropin_err})
 
         def save_alerts(self, body):
-            a = cfg["alerts"]
+            # 2.0.3 (audit): check everything on a copy first; a bad field changes nothing (it used to keep the
+            # fields before it half-saved)
+            a = copy.deepcopy(cfg["alerts"])
+            rep = copy.deepcopy(cfg.data.get("report") or {})
             try:
                 if "windows_toast" in body:
                     a["windows_toast"] = bool(body["windows_toast"])
@@ -327,9 +340,12 @@ def make_handler(cfg, col):
                         a["telegram"]["bot_token"] = ""
                 rp = body.get("report")          # anonymous problem reports on/off (1.1.4)
                 if isinstance(rp, dict) and "enabled" in rp:
-                    cfg.data.setdefault("report", {})["enabled"] = bool(rp["enabled"])
+                    rep["enabled"] = bool(rp["enabled"])
             except (TypeError, ValueError) as e:
                 return self.send_json({"ok": False, "error": str(e)}, 400)
+            cfg.data["alerts"] = a
+            if rep:
+                cfg.data["report"] = rep
             cfg.save()
             return self.send_json({"ok": True, "config": cfg.public_view()})
 

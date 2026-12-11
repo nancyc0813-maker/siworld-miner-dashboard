@@ -161,6 +161,14 @@ NOTES = [
         "en": {"changes": ['The limit you set is never exceeded: in quiet hours, at a new block and when other programs are busy. Lowering the limit takes effect at once.', 'Speeding up is always gradual (at most +2 % every 10 s), so the fan no longer roars up suddenly; resuming after a pause also starts low.', 'A miner you stopped stays stopped: a PC or WSL restart or the desktop app\'s self-check no longer starts it again.'],
                "todo": ['Nothing. Your settings are unchanged.']},
     }),
+    ("2.0.3", {
+        "zh": {"changes": ['你設的上限一定不超過，礦工重啟後也一樣：只有礦工剛啟動那 30 秒（官方礦工要先檢查執行緒）不限制，之後馬上套回。', '過熱保護一定有效：讓位功能關著也會保護；礦工重啟、同步中、面板更新後都不會失效。', '你按「停止」的礦工，任何功能都不會再自己把它打開（過熱恢復、桌面程式修復、礦池切換都一樣）。', '拿掉兩個按了沒作用的設定（新區塊加速、升速間隔）；設定精靈「只儲存」不會再讓礦工停著；存設定只送你改的欄位，不會蓋掉工具自動改好的值。'],
+               "todo": ['不用做任何事，你的設定都沒改。']},
+        "zh-CN": {"changes": ['你设的上限一定不超过，矿工重启后也一样：只有矿工刚启动那 30 秒（官方矿工要先检查线程）不限制，之后马上套回。', '过热保护一定有效：让位功能关着也会保护；矿工重启、同步中、面板更新后都不会失效。', '你按「停止」的矿工，任何功能都不会再自己把它打开（过热恢复、桌面程序修复、矿池切换都一样）。', '拿掉两个按了没作用的设置（新区块加速、升速间隔）；设置向导「只保存」不会再让矿工停着；保存设置只送你改的字段，不会盖掉工具自动改好的值。'],
+                  "todo": ['不用做任何事，你的设置都没改。']},
+        "en": {"changes": ['Your cap holds after a miner restart too: only the first 30 seconds of a start (the official miner checks its threads) run unlimited, then the cap is back at once.', 'Overheat protection always works: also with the throttle off, after a miner restart, while syncing and after a dashboard update.', 'A miner you stopped is never started by anything else (cool-down, the desktop app repair, a pool switch).', 'Removed two settings that did nothing (new-block boost, speed-up interval); the setup wizard "save only" no longer leaves the miner stopped; saving sends only the fields you changed, so a value the tool set is not overwritten.'],
+               "todo": ['Nothing. Your settings are unchanged.']},
+    }),
 ]
 
 # Installs from before this note existed recorded nothing: treat them as coming from the last release without it.

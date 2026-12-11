@@ -355,9 +355,10 @@ class RealMiner:
             return False, "miner service is not installed (re-run the installer)"
         args = ["config", "address", address] if configured else ["config", "init", address, "--reward-mode", "voyager"]
         steps = self._config_steps(args, label="siworld-miner config %s <your address>" % ("address" if configured else "init"))
-        steps = steps[:2]
         if start:
-            steps.append(("start miner", lambda: self._systemctl("start")))
+            steps = steps[:2] + [("start miner", lambda: self._systemctl("start"))]
+        # 2.0.3 (audit): "save only" keeps the miner as it was: a running miner is started again after the change
+        # (it used to stay stopped while the wizard said "done"), a stopped one stays stopped
         return self._start_job("setup", "address", steps)
 
     def _start_job(self, action, value, steps):

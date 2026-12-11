@@ -102,12 +102,17 @@ class StopStaysStoppedTests(unittest.TestCase):
     def test_desktop_diagnosis_asks_the_dashboard_before_restarting(self):
         src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                 "desktop", "src-tauri", "src", "win.rs"), encoding="utf-8").read()
+        # every start path of the desktop app goes through miner_on_hold (2.0.3, audit H3)
+        hold = src[src.index("fn miner_on_hold"):src.index("fn ensure_mining")]
+        for word in ("is-enabled", "disabled", "user_stopped", "paused", "HOLD"):
+            self.assertIn(word, hold)
         i = src.index('if d.code == "miner_stopped"')
-        block = src[i:i + 900]
-        self.assertIn("user_stopped", block)
-        self.assertIn("paused", block)
-        self.assertLess(block.index("HOLD"), block.index("ensure_mining"))
-
+        self.assertLess(src.index("miner_on_hold", i), src.index("ensure_mining", i))
+        setup = src[src.index("let port = install_miner("):src.index('p.run("service"')]
+        self.assertLess(setup.index("miner_on_hold"), setup.index("ensure_mining"))
+        pool = src[src.index("pub fn set_payout_address"):src.index("pub fn miner_status")]
+        self.assertIn('was\\" = active', pool.replace('\\"', '\\"'))
+        self.assertLess(pool.index("miner_on_hold"), pool.index("ensure_mining"))
 
 class ReviewFindingTests(unittest.TestCase):
     def make(self, **kw):
@@ -149,10 +154,12 @@ class ReviewFindingTests(unittest.TestCase):
             def kv_set(self, k, v): kv[k] = v
         th = Throttle.__new__(Throttle)
         th.store, th.paused, th.stopped_by_throttle = Store(), True, True
+        th.state, th.clear_since = {"hot_on": True, "temp_ema": 96.0}, None
         th._save_pause()
         th2 = Throttle({"throttle": tc()}, Store(), lambda *a, **k: None, lambda: None, lambda: None)
         self.assertTrue(th2.paused)
         self.assertTrue(th2.stopped_by_throttle)
+        self.assertTrue(th2.state["hot_on"])            # the hysteresis survives too (audit M1)
         th2.paused = False
         th2._save_pause()
         th3 = Throttle({"throttle": tc()}, Store(), lambda *a, **k: None, lambda: None, lambda: None)
