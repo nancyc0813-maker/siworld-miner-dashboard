@@ -50,7 +50,7 @@ function Siworld-Values {
         }
     }
 }
-function Task-Exists { & schtasks.exe /Query /TN $Task 2>$null | Out-Null; return ($LASTEXITCODE -eq 0) }
+function Task-Exists { return [bool](Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue) }
 
 function Install-App {
     $p = Start-Process -FilePath $Installer -ArgumentList '/S' -PassThru -Wait
