@@ -9,7 +9,7 @@ import subprocess
 import time
 import urllib.request
 
-from . import __version__, economics, parsers
+from . import __version__, economics, parsers, why
 from .alerts import Alerts, is_wsl
 from .throttle import Throttle
 from .winmetrics import MachineMetrics
@@ -453,6 +453,8 @@ class Collector:
             "miner_tail": list(self.miner_tail),
             "report": self.reporter.view() if getattr(self, "reporter", None) else None,
         }
+        # why the miner is not mining, in the desktop app's diagnosis codes (overview banner)
+        snap["not_mining"] = why.not_mining(snap)
         return snap
 
     # ---------- problems the user should fix (shown as banners with a one-click fix) ----------
