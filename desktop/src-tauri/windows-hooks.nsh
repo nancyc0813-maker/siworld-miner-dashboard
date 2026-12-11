@@ -34,6 +34,8 @@
   ${If} $UpdateMode <> 1
   ${AndIf} $EXEDIR != $INSTDIR
   ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    ; an update check left armed (update-guard.ps1 ended early, e.g. killed) would start PowerShell at the next sign-in
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\RunOnce" "SIWORLD Miner Update Check"
     ; the running window/tray app would otherwise keep WSL busy or start the miner again
     nsExec::Exec 'taskkill /F /IM ${MAINBINARYNAME}.exe'
     Pop $0

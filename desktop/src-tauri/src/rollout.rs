@@ -295,4 +295,20 @@ mod tests {
         let no_new_sha = Pending { new_sha256: "", ..no_prev };
         assert!(pending_json(&no_new_sha).is_err());
     }
+
+    /// The Windows CI job writes pending.json with tests/windows/pending_json.py; tests/test_pending_json.py checks that
+    /// script against the same fixture, so CI drives update-guard.ps1 with exactly the bytes the app writes.
+    #[test]
+    fn pending_json_matches_the_ci_fixture() {
+        let (new_sha, prev_sha) = ("AB".repeat(32), "cd".repeat(32));
+        let p = Pending {
+            new_version: "v2.0.4",
+            new_installer: "C:\\測試 用戶\\AppData\\Local\\Temp\\SIWORLD-Miner_2.0.4_x64-setup.exe",
+            new_sha256: &new_sha,
+            prev_version: "2.0.3",
+            prev_installer: Some(("C:\\測試 用戶\\AppData\\Local\\SIWORLD Miner\\update\\prev-𠀋.exe", &prev_sha)),
+            app_exe: "C:\\測試 用戶\\AppData\\Local\\SIWORLD 礦機\\SIWORLD-Miner.exe",
+        };
+        assert_eq!(pending_json(&p).unwrap(), include_str!("../../../tests/fixtures/pending-nonascii.json").trim_end());
+    }
 }

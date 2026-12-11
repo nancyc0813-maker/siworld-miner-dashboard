@@ -72,6 +72,17 @@ class UninstallTests(unittest.TestCase):
         self.assertLess(run.index('"--uninstall"'), run.index("tauri_plugin_single_instance"))
         self.assertIn("win::uninstall(false, quiet)", run)   # never deletes the miner's Linux / chain data
 
+    def test_apps_uninstaller_removes_an_armed_update_check(self):
+        # update-guard.ps1 arms HKCU RunOnce 'SIWORLD Miner Update Check'; a real uninstall must not leave it behind,
+        # an upgrade must (the guard arms it again after the installer, see update-guard.ps1 "Arm")
+        h = read(TAURI, "windows-hooks.nsh")
+        pre = h[h.index("!macro NSIS_HOOK_PREUNINSTALL"):]
+        pre = pre[:pre.index("!macroend")]
+        name = read(TAURI, "src", "update-guard.ps1").split("$RunOnceName = '")[1].split("'")[0]
+        i = pre.index('"%s"' % name)
+        self.assertLess(pre.index("${AndIf} $EXEDIR != $INSTDIR"), i)
+        self.assertIn("DeleteRegValue HKCU", pre[pre.rindex("\n", 0, i - 60):i])
+
     def test_silent_uninstall_shows_no_administrator_prompt(self):
         rm = self.win[self.win.index("fn remove_temperature"):]
         rm = rm[:rm.index("\n}\n")]
