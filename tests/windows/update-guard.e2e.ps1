@@ -130,7 +130,8 @@ $r = Start-Guard @()
 Write-Host "guard exit $($r.Code) after $($r.Secs) s"
 Write-Host (Log)
 Check ($r.Code -eq 0) 'healthy: guard exit code 0'
-Check ((Runs $NewInst).Count -eq 1 -and (Runs $NewInst)[0] -eq 'ran /S') 'healthy: new installer (non-ASCII path from pending.json) ran once with /S'
+$nr = (Runs $NewInst) -join ' | '
+Check ($nr -eq 'ran /S') "healthy: new installer (non-ASCII path from pending.json) ran once with /S [$nr]"
 Check ((Runs $PrevInst).Count -eq 0) 'healthy: previous installer NOT run (no rollback)'
 Check ((Sha (Join-Path $Upd 'bad-versions.txt')) -eq $badBefore) 'healthy: bad-versions.txt untouched'
 Check ((Log) -match 'version 2\.0\.4 started OK') 'healthy: log says started OK'
@@ -156,8 +157,8 @@ Check (@($bad | Where-Object { $_ -eq '2.0.4' }).Count -eq 1) 'broken: 2.0.4 wri
 Check (@($bad | Where-Object { $_ -eq '1.9.9' }).Count -eq 1) 'broken: earlier bad-versions.txt entry kept'
 $bb = [IO.File]::ReadAllBytes((Join-Path $Upd 'bad-versions.txt'))
 Check (-not ($bb[0] -eq 0xEF -and $bb[1] -eq 0xBB)) 'broken: bad-versions.txt has no BOM'
-$prevRuns = Runs $PrevInst
-Check ($prevRuns.Count -eq 1 -and $prevRuns[0] -eq 'ran /S') 'broken: previous installer ran exactly once with /S (rollback)'
+$prevRuns = (Runs $PrevInst) -join ' | '
+Check ($prevRuns -eq 'ran /S') "broken: previous installer ran exactly once with /S (rollback) [$prevRuns]"
 Check ((Log) -match 'version 2\.0\.4 failed the start check') 'broken: log says failed the start check'
 Check ((Log) -match 'rolled back to 2\.0\.3: installer exit 0') 'broken: log says rolled back to 2.0.3'
 $restarts = @((Launches) | Where-Object { $_ -match '--background' }).Count
