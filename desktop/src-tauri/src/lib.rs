@@ -1,6 +1,7 @@
 mod common;
 mod diag;
 mod pool;
+mod rollout;
 
 /// Setup or repair is running: the periodic self-check must not touch WSL meanwhile.
 static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -595,6 +596,119 @@ fn installer_fits(name: &str) -> bool {
     name.contains("Nancy") || (st.installed && common::is_full_address(&st.address))
 }
 
+/// The installer this PC takes from a list of release file names: the personal one if it fits, else the x64 one.
+/// `version`: only an installer of exactly that version (used to keep the previous installer).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pick_installer(names: &[&str], version: Option<&str>) -> Option<String> {
+    let ok = |n: &str| installer_fits(n) && version.map_or(true, |v| n.contains(&format!("_{v}_")));
+    let find = |pred: &dyn Fn(&str) -> bool| names.iter().map(|n| *n).find(|&n| ok(n) && pred(n)).map(str::to_string);
+    find(&|n| n.contains("Nancy") && n.contains("x64")).or_else(|| find(&|n| n.contains("x64"))).or_else(|| find(&|_| true))
+}
+
+/// Files of the update machinery: %LOCALAPPDATA%\SIWORLD Miner\update (health mark, bad versions, kept installer).
+fn update_dir() -> std::path::PathBuf {
+    let d = common::app_dir().join("update");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// The app's anonymous install id (the same random id the self-diagnosis uses; its first 8 characters are shown on
+/// the status screen). A staged release names the PCs that get it first by this id. It never leaves the PC for this.
+fn install_id() -> String {
+    let mut st = common::load_state();
+    if st.diag_id.len() != 32 {
+        st.diag_id = diag::new_id();
+        common::save_state(&st);
+    }
+    st.diag_id
+}
+
+/// "Started OK": this version runs and its update loop is alive. The update guard waits for this mark after an
+/// update and puts the previous version back if it does not come.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn mark_healthy() {
+    let _ = std::fs::write(update_dir().join("health.txt"), rollout::health_mark(env!("CARGO_PKG_VERSION")));
+}
+
+fn bad_versions() -> String {
+    std::fs::read_to_string(update_dir().join("bad-versions.txt")).unwrap_or_default()
+}
+
+/// SHA256SUMS of release `tag` and the release's download base, only if the owner's signature over it checks out.
+fn signed_sums(tag: &str) -> Result<(String, String), String> {
+    if tag.is_empty() || !tag.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
+        return Err(format!("odd release tag {tag:?}"));
+    }
+    let base = format!("https://github.com/{REPO}/releases/download/{tag}/");
+    let sums = common::get_text(&format!("{base}SHA256SUMS"), 3)?;
+    // the release must carry SHA256SUMS.sig made with the owner's offline key; no signature, no update
+    let sig = common::get_text(&format!("{base}SHA256SUMS.sig"), 3).map_err(|_| format!("{tag} 沒有簽章檔 SHA256SUMS.sig，不更新"))?;
+    if !common::sums_signature_ok(sums.as_bytes(), &sig) {
+        return Err(format!("{tag} 簽章驗證失敗，不更新"));
+    }
+    Ok((sums, base))
+}
+
+/// May this PC install release `tag` now? Not a version the update guard marked bad, signed SHA256SUMS, and the
+/// signed staged rollout (if the release has one) includes this PC. Returns the signed SHA256SUMS and download base.
+fn release_gate(tag: &str) -> Result<(String, String), String> {
+    if rollout::is_bad_version(&bad_versions(), tag) {
+        return Err(format!("{tag} 曾在這台電腦啟動失敗（已退回上一版），不再自動安裝"));
+    }
+    let (sums, base) = signed_sums(tag)?;
+    let ro = if rollout::listed_hash(&sums, rollout::ROLLOUT_FILE).is_some() {
+        common::get_bytes(&format!("{base}{}", rollout::ROLLOUT_FILE), 2).ok()
+    } else {
+        None
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    match rollout::rollout_gate(&sums, ro.as_deref(), tag, &install_id(), now) {
+        rollout::Gate::Skip(why) => Err(why),
+        rollout::Gate::Everyone => Ok((sums, base)),
+        g => {
+            log_once(&format!("staged release {tag}: this PC is included ({g:?})"));
+            Ok((sums, base))
+        }
+    }
+}
+
+/// Log a "not updating" reason only when it changes (the check runs every 10 minutes).
+fn log_once(msg: &str) {
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    let mut l = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *l != msg {
+        log(msg);
+        *l = msg.to_string();
+    }
+}
+
+/// Keep the installer of the version running now, so the update guard can put it back if the new version does not
+/// start. Taken only from this version's own release and only if that release's owner signature checks out; reused
+/// when already kept. Older kept installers are removed.
+#[cfg(windows)]
+fn keep_previous_installer() -> Result<(std::path::PathBuf, String), String> {
+    let cur = env!("CARGO_PKG_VERSION");
+    let (sums, base) = signed_sums(&format!("v{cur}"))?;
+    let names: Vec<&str> = sums.lines().filter_map(|l| l.split_whitespace().nth(1)).map(|n| n.trim_start_matches('*')).collect();
+    let name = pick_installer(&names, Some(cur)).ok_or(format!("v{cur} 沒有這台電腦能用的安裝檔"))?;
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
+        return Err("odd installer name".into());
+    }
+    let want = common::sum_for(&sums, &name).ok_or("SHA256SUMS 裡沒有安裝檔")?;
+    let dir = update_dir().join("prev");
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy() != name.as_str() {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let dest = dir.join(&name);
+    common::download_verified(&format!("{base}{name}"), &dest, &want, |_, _| {})?;
+    Ok((dest, want))
+}
+
 /// The release everyone should run, read like 罗宾猫雷达 does: from the release files themselves
 /// (github.com/.../releases/latest/download/SHA256SUMS), not from the GitHub API, which allows only 60 requests
 /// an hour per internet address (an office with several PCs would be refused). The result has the shape of an API
@@ -708,8 +822,16 @@ async fn check_update() -> UpdateInfo {
         let has_installer = r["assets"].as_array().map_or(false, |a| {
             a.iter().any(|x| installer_fits(x["name"].as_str().unwrap_or(""))) && a.iter().any(|x| x["name"].as_str() == Some("SHA256SUMS"))
         });
+        let mut available = has_installer && !tag.is_empty() && !same_version(&tag) && version_newer(&tag, env!("CARGO_PKG_VERSION"));
+        if available {
+            // signed, not marked bad here, and (staged rollout) meant for this PC now
+            if let Err(e) = release_gate(&tag) {
+                log_once(&format!("update {tag} not installed on this PC now: {e}"));
+                available = false;
+            }
+        }
         UpdateInfo {
-            available: has_installer && !tag.is_empty() && !same_version(&tag) && version_newer(&tag, env!("CARGO_PKG_VERSION")),
+            available,
             critical: notes.contains("[critical]"),
             notes: notes.lines().take(8).collect::<Vec<_>>().join("\n"),
             page: r["html_url"].as_str().unwrap_or("").to_string(),
@@ -720,54 +842,66 @@ async fn check_update() -> UpdateInfo {
     .unwrap_or_default()
 }
 
-/// One-click update: download the new installer from the latest GitHub release, check it against
-/// that release's SHA256SUMS, run it silently and start the new version.
+/// The update guard (see update-guard.ps1): installs the new version, waits for its "started OK" mark and puts the
+/// kept previous version back once if the mark does not come.
+#[cfg(windows)]
+const UPDATE_GUARD_PS1: &str = include_str!("update-guard.ps1");
+
+/// One-click (and automatic) update: download the new installer from the latest GitHub release, check it against
+/// that release's owner-signed SHA256SUMS (and its signed staged rollout), keep this version's own signed installer
+/// for a rollback, then hand over to the update guard, which installs silently and watches the new version start.
 #[tauri::command]
 async fn do_update(app: AppHandle) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let path = tauri::async_runtime::spawn_blocking(|| -> Result<std::path::PathBuf, String> {
+        let (path, new_sha, tag, prev) = tauri::async_runtime::spawn_blocking(|| -> Result<(std::path::PathBuf, String, String, Option<(std::path::PathBuf, String)>), String> {
             let r = latest_release()?;
-            if !version_newer(r["tag_name"].as_str().unwrap_or(""), env!("CARGO_PKG_VERSION")) {
+            let tag = r["tag_name"].as_str().unwrap_or("").to_string();
+            if !version_newer(&tag, env!("CARGO_PKG_VERSION")) {
                 return Err("已經是最新版".into());   // never install an older release over a newer build
             }
             let assets = r["assets"].as_array().cloned().unwrap_or_default();
-            let find = |pred: &dyn Fn(&str) -> bool| {
-                assets.iter().find(|a| pred(a["name"].as_str().unwrap_or(""))).map(|a| {
-                    (a["name"].as_str().unwrap_or("").to_string(), a["browser_download_url"].as_str().unwrap_or("").to_string())
-                })
-            };
-            let (name, url) = find(&|n: &str| installer_fits(n) && n.contains("Nancy") && n.contains("x64"))
-                .or_else(|| find(&|n: &str| installer_fits(n) && n.contains("x64")))
-                .or_else(|| find(&|n: &str| installer_fits(n)))
-                .ok_or("新版沒有可用的 Windows 安裝檔")?;
-            let (_, sums_url) = find(&|n: &str| n == "SHA256SUMS").ok_or("新版沒有 SHA256SUMS")?;
-            let sums = common::get_text(&sums_url, 3)?;
-            // the release must carry SHA256SUMS.sig made with the owner's offline key; no signature, no update
-            let sig = common::get_text(&format!("{sums_url}.sig"), 3).map_err(|_| "新版沒有簽章檔 SHA256SUMS.sig，不更新".to_string())?;
-            if !common::sums_signature_ok(sums.as_bytes(), &sig) {
-                return Err("新版簽章驗證失敗，不更新".into());
-            }
+            let names: Vec<&str> = assets.iter().filter_map(|a| a["name"].as_str()).collect();
+            let name = pick_installer(&names, None).ok_or("新版沒有可用的 Windows 安裝檔")?;
+            let (sums, base) = release_gate(&tag)?;
             let want = common::sum_for(&sums, &name).ok_or("SHA256SUMS 裡沒有安裝檔")?;
             let dest = std::env::temp_dir().join(&name);
-            common::download_verified(&url, &dest, &want, |_, _| {})?;
-            Ok(dest)
+            common::download_verified(&format!("{base}{name}"), &dest, &want, |_, _| {})?;
+            let prev = match keep_previous_installer() {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    // e.g. a test build that was never published: update anyway, but say that no automatic way back exists
+                    log(&format!("update: could not keep the installer of {} ({e}); no automatic rollback for this update", env!("CARGO_PKG_VERSION")));
+                    None
+                }
+            };
+            Ok((dest, want, tag, prev))
         })
         .await
         .map_err(|e| e.to_string())??;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let script = format!(
-            "Start-Sleep -Seconds 2; $p = Start-Process -FilePath '{}' -ArgumentList '/S' -Wait -PassThru; Add-Content -LiteralPath ($env:LOCALAPPDATA + '\\SIWORLD Miner\\logs\\app.log') -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' update installer exit ' + $p.ExitCode); Start-Process -FilePath '{}'",
-            path.display().to_string().replace('\'', "''"),
-            exe.display().to_string().replace('\'', "''")
-        );
+        let (path_s, exe_s) = (path.display().to_string(), exe.display().to_string());
+        let prev_s = prev.as_ref().map(|(p, h)| (p.display().to_string(), h.clone()));
+        let plan = rollout::pending_json(&rollout::Pending {
+            new_version: &tag,
+            new_installer: &path_s,
+            new_sha256: &new_sha,
+            prev_version: env!("CARGO_PKG_VERSION"),
+            prev_installer: prev_s.as_ref().map(|(p, h)| (p.as_str(), h.as_str())),
+            app_exe: &exe_s,
+        })?;
+        let dir = update_dir();
+        let guard = dir.join("update-guard.ps1");
+        std::fs::write(dir.join("pending.json"), plan).map_err(|e| e.to_string())?;
+        std::fs::write(&guard, UPDATE_GUARD_PS1.replace("\r\n", "\n").replace('\n', "\r\n")).map_err(|e| e.to_string())?;
         use std::os::windows::process::CommandExt;
         std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&guard)
             .creation_flags(0x0800_0000)
             .spawn()
             .map_err(|e| e.to_string())?;
-        log("update: installer started, exiting");
+        log(&format!("update: guard started for {tag} (previous installer kept: {}), exiting", prev.is_some()));
         app.exit(0);
         Ok(())
     }
@@ -919,6 +1053,8 @@ pub fn run() {
                     let ha = app.handle().clone();
                     std::thread::spawn(move || loop {
                         std::thread::sleep(std::time::Duration::from_secs(180 + jitter_s()));
+                        // this version runs and its updater is alive: the update guard waits for this mark
+                        mark_healthy();
                         // hold BUSY from the check until the installer takes over (or the update fails), so the
                         // dashboard sync never starts an install that the app's exit would cut off
                         if BUSY.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_ok() {
@@ -998,6 +1134,12 @@ pub fn run() {
                         std::thread::sleep(std::time::Duration::from_secs(1680));
                     });
 
+                } else {
+                    // not set up yet (no update loop): "started OK" after a minute of running
+                    std::thread::spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_secs(60));
+                        mark_healthy();
+                    });
                 }
             }
             Ok(())
@@ -1061,6 +1203,18 @@ mod tests {
             assert!(super::installer_fits(public) && !super::installer_fits(personal));
         }
         assert!(!super::installer_fits("SHA256SUMS"));
+    }
+
+    #[test]
+    fn previous_installer_is_exactly_this_version() {
+        let names = ["SHA256SUMS", "ROLLOUT", "SIWORLD-Miner_2.0.3_aarch64.dmg", "SIWORLD-Miner_2.0.3_x64-setup.exe", "SIWORLD-Miner_2.0.30_x64-setup.exe"];
+        if crate::common::preset_address().is_none() {
+            assert_eq!(super::pick_installer(&names, Some("2.0.3")).as_deref(), Some("SIWORLD-Miner_2.0.3_x64-setup.exe"));
+            assert_eq!(super::pick_installer(&names, Some("2.0.30")).as_deref(), Some("SIWORLD-Miner_2.0.30_x64-setup.exe"));
+            assert!(super::pick_installer(&names, Some("2.0.4")).is_none());
+            assert!(super::pick_installer(&names, None).is_some());
+        }
+        assert!(super::pick_installer(&["SHA256SUMS", "ROLLOUT"], None).is_none());
     }
 
     #[test]
