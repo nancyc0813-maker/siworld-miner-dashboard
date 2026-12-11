@@ -16,6 +16,11 @@ AI agents can use this table directly. Each row gives a code, its cause and the 
 | `not_installed` | Setup has not finished. | Open the app and let it finish (it continues by itself). |
 | `unknown` | The miner status could not be read, for example during startup. | Wait 5–10 minutes and check again. Reopen the app if it stays like this. |
 
+The dashboard overview shows the same codes as a banner while the PC is not mining (`not_mining` in `/api/snapshot`,
+worked out by `siwdash/why.py`). For `miner_stopped` it also says who stopped it: `by: "user"` (Stop was pressed; a Start
+button is shown), `by: "throttle"` (the dashboard's own safety pause, e.g. overheat; it resumes by itself) or `by: "restart"`
+(a setting is being applied).
+
 ## Anonymous diagnosis reports
 
 So the admin can help without asking for logs, the app sends one small report every 30 minutes to the pool server. It sends nothing else.

@@ -241,6 +241,9 @@ def make_handler(cfg, col):
                 cfg.data["setup_done"] = True
                 cfg.save()
                 return self.send_json({"ok": True})
+            if p == "/api/demo/sim" and col.miner.demo:     # demo only: show a not-mining cause
+                ok = col.miner.simulate(str(body.get("state") or ""))
+                return self.send_json({"ok": ok}, 200 if ok else 400)
             if p == "/api/demo/block" and col.miner.demo:
                 col.miner.demo_find_block()
                 col.demo_refresh()

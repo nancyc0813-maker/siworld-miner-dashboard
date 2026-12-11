@@ -114,6 +114,12 @@
 
   // ---------- render snapshot ----------
   function stateOf(s) {
+    const r = stateOf0(s), nm = s.not_mining;
+    // the header pill never says "mining" while the overview banner says why it is not (throttle pause, miner error)
+    if (r[0] === 'ok' && nm) return nm.code === 'miner_failure' ? ['bad', 'st_failed'] : nm.by === 'throttle' ? ['sync', 'st_paused'] : ['sync', 'st_unknown'];
+    return r;
+  }
+  function stateOf0(s) {
     const st = s.status, svc = s.service || {};
     if (!st) return svc.active_state === 'failed' ? ['bad', 'st_failed'] : ['bad', 'st_offline'];
     if (svc.active_state === 'failed') return ['bad', 'st_failed'];
@@ -133,6 +139,54 @@
     if ((st.sync_status === 'caught_up' || betweenBlocks) && st.phase && st.phase !== 'unconfigured') return ['ok', 'st_mining_wait'];
     return ['sync', st.phase ? null : 'st_unknown', st.phase];
   }
+
+  // ---------- why this PC is not mining (overview banner) ----------
+  // The cause comes from the dashboard (siwdash/why.py, the desktop app's diagnosis codes). Only plain wording is
+  // shown: unknown codes fall back to "unknown", throttle reasons without a label are left out.
+  const WHY_HOT = new Set(['cpu_hot', 'gpu_hot']);
+  function whyView(nm) {
+    if (!nm) return null;
+    const v = { cls: 'info', title: '', body: '', start: nm.action === 'start' };
+    switch (nm.code) {
+      case 'miner_stopped':
+        if (nm.by === 'user') { v.cls = 'warn'; v.title = t('why_t_user'); v.body = t('why_b_user'); }
+        else if (nm.by === 'throttle') {
+          const rs = (nm.reasons || []).filter(r => has('rs_' + r));
+          const hot = rs.some(r => WHY_HOT.has(r));
+          v.title = t(hot ? 'why_t_hot' : 'why_t_throttle');
+          v.body = hot ? t('why_b_hot') : rs.length ? t('why_b_throttle', { r: rs.map(r => t('rs_' + r)).join(S.lang === 'en' ? ', ' : '、') }) : t('why_b_throttle0');
+          if (nm.resume_in_s != null) v.body += ' ' + t('why_resume', { s: dur(nm.resume_in_s) });
+        } else if (nm.by === 'restart') { v.title = t('why_t_restart'); v.body = t('why_b_restart'); }
+        else { v.cls = 'bad'; v.title = t(nm.failed ? 'why_t_failed' : 'why_t_stopped'); v.body = t(nm.failed ? 'why_b_failed' : 'why_b_stopped'); }
+        break;
+      case 'syncing':
+        if (nm.starting) { v.title = t('why_t_starting'); v.body = t('why_b_starting'); }
+        else {
+          v.title = t('why_t_syncing');
+          v.body = nm.h != null && nm.tip != null ? t('why_b_syncing', { h: num(nm.h), tip: num(nm.tip), p: nm.pct != null ? num(nm.pct, 1) : '—' }) : t('why_b_syncing0');
+        }
+        break;
+      case 'low_wsl_memory': v.cls = 'bad'; v.title = t('why_t_low_wsl_memory'); v.body = t('why_b_low_wsl_memory', { g: num(nm.gb, 1) }); break;
+      case 'no_peers': v.title = t('why_t_no_peers'); v.body = t('why_b_no_peers'); break;
+      case 'miner_failure': v.cls = 'bad'; v.title = t('why_t_miner_failure'); v.body = t('why_b_miner_failure'); break;
+      case 'not_installed': v.cls = 'warn'; v.title = t('why_t_not_installed'); v.body = t('why_b_not_installed'); break;
+      default: v.cls = 'bad'; v.title = t('why_t_unknown'); v.body = t('why_b_unknown');
+    }
+    return v;
+  }
+  function renderWhy(s) {
+    const nm = s.not_mining || null, v = whyView(nm), box = $('#whyBox');
+    box.hidden = !v;
+    $('#mined').classList.toggle('idle', !!v); $('#minedIdle').hidden = !v;
+    // reward estimate: no per-day number or reward split while nothing is mined (history stays below)
+    $('#earnBig').hidden = $('#splitBar').hidden = $('#splitLegend').hidden = !!v; $('#earnEmpty').hidden = !v;
+    if (!v) return;
+    box.className = 'why ' + v.cls;
+    $('#whyTitle').textContent = v.title; $('#whyBody').textContent = v.body;
+    const busy = s.job && s.job.state === 'running', active = (s.service || {}).active_state;
+    const sb = $('#whyStart'); sb.hidden = !v.start; sb.disabled = busy || active === 'active' || active === 'activating';
+  }
+  $('#whyStart').onclick = () => control('service', 'start', t('confirm_start'), t('confirm_start_b'));
 
   // "what have I mined": totals and per-day rows from the blocks this dashboard recorded
   function dayKey(ms) { const d = new Date(ms); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
@@ -212,6 +266,7 @@ function renderMined(blocks, eco) {
     } else if (tempBanner(s.temp_component, ban, false)) {
       // shown by tempBanner(): its outcome or the offer, after every other hint (1.1.7 review)
     } else { ban.hidden = true; ban.dataset.k = ''; ban.dataset.html = ''; }
+    renderWhy(s);
 
     // gauge
     const cur = hr.current ?? hr.m1;

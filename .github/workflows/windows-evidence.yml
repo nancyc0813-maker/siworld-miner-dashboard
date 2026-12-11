@@ -1,0 +1,82 @@
+name: windows-evidence
+# Real-Windows checks for the update guard and the Apps uninstaller (no user PC involved):
+#  - update-guard: update-guard.ps1 on Windows PowerShell 5.1 with a non-ASCII user folder, pending.json as the app
+#    writes it, stub installers and a fake app (healthy / broken / tampered installer).
+#  - uninstall: builds the real NSIS installer, installs it silently, runs the Apps uninstaller silently and checks
+#    that the PC is left clean (install folder, HKCU Run/RunOnce, CPU temperature task, the user's .wslconfig).
+# Test-only: nothing is published or released here.
+on:
+  push:
+    branches: [claude/fix-stop-reason-uninstall-rollout]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update-guard:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: pending_json.py writes the same bytes as rollout::pending_json
+        shell: bash
+        run: python -m unittest discover -s tests -p test_pending_json.py -v
+      - name: update-guard.ps1 end to end (Windows PowerShell 5.1, non-ASCII paths)
+        shell: powershell
+        run: |
+          & .\tests\windows\update-guard.e2e.ps1 -WindowS 60
+          exit $LASTEXITCODE
+
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      BASH: 'C:\Program Files\Git\bin\bash.exe'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+      - name: Pack the dashboard payload
+        shell: bash
+        run: bash desktop/build-payload.sh
+      - name: Rust unit tests
+        shell: bash
+        run: cd desktop/src-tauri && cargo test --lib
+      - name: Build
+        shell: bash
+        run: cd desktop && npm ci && npx tauri build --bundles nsis
+      - name: Collect
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp desktop/src-tauri/target/release/bundle/nsis/*-setup.exe out/SIWORLD-Miner-test_x64-setup.exe
+          sha256sum out/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: evidence-installer
+          path: out/*
+          retention-days: 3
+
+  uninstall:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: evidence-installer
+          path: dist
+      - name: Apps uninstaller end to end (silent install, silent uninstall)
+        shell: powershell
+        run: |
+          $exe = (Get-ChildItem dist\*-setup.exe | Select-Object -First 1).FullName
+          & .\tests\windows\uninstall.e2e.ps1 -Installer $exe
+          exit $LASTEXITCODE
