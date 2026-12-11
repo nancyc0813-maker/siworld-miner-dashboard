@@ -239,7 +239,11 @@ fn force_wsl_memory(gib: u32) -> bool {
     } else {
         t = format!("{}\n[wsl2]\nmemory={gib}GB\n", t.trim_end());
     }
-    std::fs::write(&path, format!("{}\n", t.trim()).replace('\n', "\r\n")).is_ok()
+    let ok = std::fs::write(&path, format!("{}\n", t.trim()).replace('\n', "\r\n")).is_ok();
+    if ok {
+        record_wslconfig(&[format!("memory={gib}GB")]);
+    }
+    ok
 }
 
 // ---------- existing installs ----------
@@ -374,7 +378,7 @@ fn merge_wslconfig(ram: f64) -> bool {
     if !has_sec(&t, "wsl2") {
         t = format!("{}\n[wsl2]\n", t.trim_end());
     }
-    let mut add_wsl2 = Vec::new();
+    let mut add_wsl2: Vec<String> = Vec::new();
     if !has(&t, "memory") {
         add_wsl2.push(format!("memory={}GB", wsl_memory_gib(ram)));
     }
@@ -388,9 +392,11 @@ fn merge_wslconfig(ram: f64) -> bool {
     if !has_sec(&t, "general") {
         t = format!("{}\n\n[general]\n", t.trim_end());
     }
+    let mut added = add_wsl2.clone();
     if !has(&t, "instanceIdleTimeout") {
         let re = regex::Regex::new(r"(?im)^\[general\]\s*$").unwrap();
         t = re.replacen(&t, 1, "[general]\ninstanceIdleTimeout=-1").into_owned();
+        added.push("instanceIdleTimeout=-1".into());
     }
     let t = format!("{}\n", t.trim()).replace('\n', "\r\n");
     if t.replace("\r\n", "\n").trim() == orig.replace("\r\n", "\n").trim() {
@@ -398,8 +404,77 @@ fn merge_wslconfig(ram: f64) -> bool {
     }
     backup_wslconfig_once(&path);
     let ok = std::fs::write(&path, t).is_ok();
+    if ok {
+        record_wslconfig(&added);
+    }
     log(&format!("updated {} (backup in app folder): {ok}", path.display()));
     ok
+}
+
+/// Remember the exact lines this app wrote into .wslconfig (wslconfig.added in the app folder), so uninstall takes
+/// out only those and never a value the user set.
+fn record_wslconfig(lines: &[String]) {
+    let p = common::app_dir().join("wslconfig.added");
+    let mut t = std::fs::read_to_string(&p).unwrap_or_default();
+    for l in lines {
+        t = crate::wslcfg::record(&t, l);
+    }
+    let _ = std::fs::write(&p, t);
+}
+
+/// Uninstall: give the user's .wslconfig back (see wslcfg::revert). The user's original file (wslconfig.original)
+/// comes back as it was; a file this app created loses only the lines it wrote (deleted if nothing else is in it).
+/// `installed`: this PC was set up by the app (state.json), so an older install without wslconfig.added may still
+/// have our lines. Returns a short note for the user, or "" when nothing was changed.
+fn restore_wslconfig(installed: bool) -> String {
+    let dir = common::app_dir();
+    let (bak, rec) = (dir.join("wslconfig.original"), dir.join("wslconfig.added"));
+    let Some(path) = dirs::home_dir().map(|h| h.join(".wslconfig")) else { return String::new() };
+    let written: Option<Vec<String>> = std::fs::read_to_string(&rec).ok().map(|t| t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect());
+    if !bak.exists() && written.is_none() && !installed {
+        return String::new(); // nothing of ours (e.g. "移除" in the app already ran)
+    }
+    let original = if bak.exists() {
+        match read_wslconfig(&bak) {
+            Some(t) => Some(t),
+            None => {
+                log("wslconfig.original is not UTF-8; .wslconfig left as it is");
+                return String::new();
+            }
+        }
+    } else {
+        None
+    };
+    let done = || {
+        let _ = std::fs::remove_file(&bak);
+        let _ = std::fs::remove_file(&rec);
+    };
+    if !path.exists() {
+        done(); // the user removed it: never bring it back
+        return String::new();
+    }
+    let Some(cur) = read_wslconfig(&path) else {
+        log(".wslconfig is not UTF-8; left as it is on uninstall");
+        return String::new();
+    };
+    let res = match crate::wslcfg::revert(&cur, original.as_deref(), written.as_deref()) {
+        None => std::fs::remove_file(&path).map(|_| "deleted"),
+        Some(t) if original.as_deref() == Some(t.as_str()) => std::fs::copy(&bak, &path).map(|_| "restored"),
+        Some(t) if t.trim() == cur.replace("\r\n", "\n").trim() => Ok("unchanged"),
+        Some(t) => std::fs::write(&path, t.replace('\n', "\r\n")).map(|_| "cleaned"),
+    };
+    log(&format!("uninstall: .wslconfig {res:?}"));
+    match res {
+        Ok("unchanged") => {
+            done();
+            String::new()
+        }
+        Ok(_) => {
+            done();
+            "已把 Linux 子系統的設定（.wslconfig）改回原本的樣子。".into()
+        }
+        Err(_) => String::new(),
+    }
 }
 
 fn import_ubuntu(p: &Progress) -> Result<(), String> {
@@ -876,6 +951,7 @@ pub fn setup(p: &Progress, mut st: State) -> Result<Outcome, String> {
 
 pub fn uninstall(remove_everything: bool) -> String {
     let st = common::load_state();
+    let installed = common::state_path().exists();
     unregister_autostart();
     let mut msg = String::from("已移除開機自動執行。");
     // never leave a miner paying the pool behind: payout back to the user's own address, tell the pool
@@ -885,18 +961,92 @@ pub fn uninstall(remove_everything: bool) -> String {
         msg.push_str("已退出礦池並改回你自己的收款地址。");
     }
     if !st.distro.is_empty() {
-        let _ = wsl_as(&st.distro, &st.user, &["bash", "-c", "export XDG_RUNTIME_DIR=/run/user/$(id -u); systemctl --user disable --now siworld-miner.service siworld-dashboard.service 2>/dev/null; true"], 120);
+        // stop and disable both services; a miner process left over without systemd is ended too
+        let _ = wsl_as(
+            &st.distro,
+            &st.user,
+            &["bash", "-c", "export XDG_RUNTIME_DIR=/run/user/$(id -u); systemctl --user disable --now siworld-miner.service siworld-dashboard.service 2>/dev/null; pkill -u \"$(id -u)\" -f '/\\.local/bin/siworld-miner( |$)' 2>/dev/null; true"],
+            120,
+        );
+        // our keep-alive (it kept WSL, and with it a miner, running until the next restart)
+        let _ = wsl(&["-d", &st.distro, "-u", "root", "--exec", "pkill", "-f", &format!("sleep {KEEPALIVE_SECS}")], 30);
         msg.push_str("已停止挖礦。");
         if remove_everything && st.distro == NEW_DISTRO {
             let _ = wsl(&["--unregister", NEW_DISTRO], 300);
             msg.push_str("已刪除本工具建立的 Ubuntu（SIWORLD）。");
+        } else if st.distro == NEW_DISTRO {
+            let _ = wsl(&["--terminate", NEW_DISTRO], 60); // our own distro only; a reused one is the user's
         }
+    }
+    msg.push_str(&remove_temperature());
+    msg.push_str(&restore_wslconfig(installed));
+    // the restored settings (and no more vmIdleTimeout=-1) apply once WSL restarts; never stop other running distros
+    let r = wsl(&["-l", "--running", "-q"], 30);
+    let running: Vec<String> = r
+        .text
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
+        .collect();
+    if r.code > -1 && running.iter().all(|d| d == NEW_DISTRO) {
+        let _ = wsl(&["--shutdown"], 60);
+    } else {
+        log(&format!("uninstall: other distros running ({running:?}); WSL not shut down"));
     }
     let _ = std::fs::remove_file(common::state_path());
     msg.push_str("錢包備份資料夾沒有刪除。");
     msg
 }
 
+// ---------- CPU temperature component (siwdash/wintemp) ----------
+/// The dashboard's own script: uninstall runs its "remove" exactly like the dashboard's remove button does
+/// (scheduled task, its folder, and PawnIO only if this tool installed it).
+const TEMP_SETUP_PS1: &str = include_str!("../../../siwdash/wintemp/setup.ps1");
+const TEMP_TASK: &str = "SIWORLD Miner CPU temperature";
+
+/// Something of the component is on this PC: its folder, PawnIO installed by it, or its scheduled task.
+pub fn temperature_installed() -> bool {
+    let env = |v: &str| std::path::PathBuf::from(std::env::var_os(v).unwrap_or_default());
+    env("ProgramFiles").join("SIWORLD Miner Temperature").is_dir()
+        || env("ProgramData").join("SIWORLD Miner").join("pawnio-by-siworld").is_file()
+        || run("schtasks.exe", &["/Query", "/TN", TEMP_TASK], None, &[], 30).code == 0
+}
+
+/// Needs administrator rights: Windows shows ONE prompt. A "No" (or a failure) does not stop the uninstall; the
+/// script is left in the app folder with a .cmd the user can run as administrator later. Returns a note for the user.
+fn remove_temperature() -> String {
+    if !temperature_installed() {
+        return String::new();
+    }
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("siworld-temp-{secs}"));
+    let setup = dir.join("setup.ps1");
+    let mut code = -2;
+    if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&setup, TEMP_SETUP_PS1).is_ok() {
+        let args = format!("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\" remove -RunId uninstall-{secs}", setup.display());
+        let ps = format!(
+            "try {{ $p = Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '{}'; exit $p.ExitCode }} catch {{ exit 1223 }}",
+            args.replace('\'', "''")
+        );
+        code = powershell(&ps, 900).code;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let left = temperature_installed();
+    log(&format!("uninstall: CPU temperature component remove exit {code}, still there: {left}"));
+    if !left {
+        return "已移除 CPU 溫度元件。".into();
+    }
+    let app = common::app_dir();
+    let _ = std::fs::write(app.join("remove-cpu-temperature.ps1"), TEMP_SETUP_PS1);
+    let _ = std::fs::write(
+        app.join("remove-cpu-temperature.cmd"),
+        "@echo off\r\npowershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0remove-cpu-temperature.ps1\" remove\r\necho exit code %ERRORLEVEL% (0 = removed)\r\npause\r\n",
+    );
+    format!(
+        "CPU 溫度元件沒有移除（Windows 的管理員確認被拒絕或沒有完成）。之後要移除：打開資料夾 {}，在 remove-cpu-temperature.cmd 按右鍵 →「以系統管理員身分執行」。",
+        app.display()
+    )
+}
 
 // ---------- self-diagnosis ----------
 /// Gather the facts for `diag::classify`. Restarts a stopped miner (the only automatic action here).
