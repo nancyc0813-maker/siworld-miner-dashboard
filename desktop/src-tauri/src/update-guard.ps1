@@ -11,6 +11,10 @@
 # A HKCU RunOnce entry runs this script again (-Resume) at the next sign-in if the PC restarts during the wait.
 # If the app was uninstalled meanwhile, the script stops without reinstalling anything.
 # Mining runs in WSL and is never touched; only the window/tray app is replaced. Messages are ASCII on purpose.
+# Text files: Windows PowerShell 5.1 reads a file without BOM in the ANSI code page, so every read says UTF8
+# (pending.json holds non-ASCII paths, e.g. the install folder, and the app writes it as pure ASCII with \u escapes
+# as well) and every write goes through Add-Utf8 (UTF-8 without BOM; the app reads these files as UTF-8).
+# The start-check window counts only time the PC is awake: the app's own "started OK" timer stops while the PC sleeps.
 param([switch]$Resume)
 
 $ErrorActionPreference = 'Continue'
@@ -23,19 +27,23 @@ $Bad = Join-Path $Upd 'bad-versions.txt'
 $RunOnce = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
 $RunOnceName = 'SIWORLD Miner Update Check'
 
+function Add-Utf8($path, $line) {
+    [System.IO.File]::AppendAllText($path, $line + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+}
+
 function Say($m) {
-    try { Add-Content -LiteralPath $Log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' update guard: ' + $m) } catch { }
+    try { Add-Utf8 $Log ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' update guard: ' + $m) } catch { }
 }
 
 if (-not (Test-Path -LiteralPath $PendingPath)) { exit 0 }
-try { $p = Get-Content -LiteralPath $PendingPath -Raw | ConvertFrom-Json } catch { Say 'pending.json unreadable; nothing to do'; exit 0 }
+try { $p = Get-Content -LiteralPath $PendingPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { Say 'pending.json unreadable; nothing to do'; exit 0 }
 $newVersion = [string]$p.new_version
 
 function Finish {
     Remove-ItemProperty -Path $RunOnce -Name $RunOnceName -ErrorAction SilentlyContinue
     # remove the plan only if it is still ours (the new app may already have started a newer update)
     try {
-        $now = Get-Content -LiteralPath $PendingPath -Raw | ConvertFrom-Json
+        $now = Get-Content -LiteralPath $PendingPath -Raw -Encoding UTF8 | ConvertFrom-Json
         if ([string]$now.new_version -eq $newVersion) { Remove-Item -LiteralPath $PendingPath -Force -ErrorAction SilentlyContinue }
     } catch { }
 }
@@ -77,32 +85,56 @@ if (-not $Resume) {
     Start-Sleep -Seconds 30  # the sign-in entry starts the app itself
 }
 
+# the new version's "started OK" mark: its version, written after this script started
+function Test-Healthy {
+    if (-not (Test-Path -LiteralPath $Health)) { return $false }
+    $h = Get-Item -LiteralPath $Health
+    $v = ''
+    try { $v = (Get-Content -LiteralPath $Health -Raw -Encoding UTF8).Trim([char[]]@([char]0xFEFF, [char]32, [char]9, [char]13, [char]10)) } catch { }
+    # a failed install leaves the old version in place: then any fresh mark means the app works again
+    return ($h.LastWriteTime -ge $start -and ($v -eq $newVersion -or -not $installOk))
+}
+
 $window = [int]$p.window_s
 if ($window -lt 60) { $window = 900 }
 $maxStarts = [int]$p.max_starts
 $starts = 0
 $ok = $false
-$deadline = $start.AddSeconds($window)
-while ((Get-Date) -lt $deadline) {
+# Awake time only. Wall clock (Get-Date) runs on while the PC sleeps (lid closed) but the app's timer does not, so a
+# healthy version would miss a wall-clock deadline and be rolled back. Sum the loop's steps instead; a step that took
+# far longer than it should is a sleep (or a clock jump): count only the step and leave the app at least 5 awake
+# minutes from then on (the extra time is limited to one more window).
+$step = 10
+$awake = 0
+$extra = 0
+$last = Get-Date
+while ($awake -lt ($window + $extra)) {
     if ($installOk -and -not (Test-Path -LiteralPath ([string]$p.app_exe))) {
         Say 'app was uninstalled during the check; nothing more to do'
         Finish
         exit 0
     }
-    if (Test-Path -LiteralPath $Health) {
-        $h = Get-Item -LiteralPath $Health
-        $v = ''
-        try { $v = (Get-Content -LiteralPath $Health -Raw).Trim() } catch { }
-        # a failed install leaves the old version in place: then any fresh mark means the app works again
-        if ($h.LastWriteTime -ge $start -and ($v -eq $newVersion -or -not $installOk)) { $ok = $true; break }
-    }
+    if (Test-Healthy) { $ok = $true; break }
     if (-not (Get-Process -Name 'SIWORLD-Miner' -ErrorAction SilentlyContinue) -and $starts -lt $maxStarts) {
         $starts++
         Say ("app not running; start " + $starts + "/" + $maxStarts)
         Start-Process -FilePath ([string]$p.app_exe) -ArgumentList '--background' -ErrorAction SilentlyContinue
     }
-    Start-Sleep -Seconds 10
+    Start-Sleep -Seconds $step
+    $now = Get-Date
+    $gap = ($now - $last).TotalSeconds
+    $last = $now
+    if ($gap -gt ($step + 60) -or $gap -lt 0) {
+        $left = $window + $extra - $awake - $step
+        if ($left -lt 300 -and $extra -lt $window) { $extra += 300 - $left }
+        Say ("the PC slept or the clock jumped (" + [int]$gap + " s for a " + $step + " s step); start check extended, awake " + [int]$awake + " s of " + ($window + $extra) + " s")
+        $awake += $step
+    } else {
+        $awake += $gap
+    }
 }
+# one last look before anything is marked bad (the mark may have come during the last step)
+if (-not $ok -and (Test-Healthy)) { $ok = $true }
 
 if ($ok) {
     Say ("version " + $newVersion + " started OK")
@@ -112,8 +144,8 @@ if ($ok) {
 
 # not healthy in time: never again this version, and put the previous one back once
 if ($installOk) {
-    Add-Content -LiteralPath $Bad -Value $newVersion
-    Say ("version " + $newVersion + " failed the start check (no OK mark within " + $window + " s); marked bad, it will not be installed again")
+    try { Add-Utf8 $Bad $newVersion } catch { Say ("could not write bad-versions.txt: " + $_) }
+    Say ("version " + $newVersion + " failed the start check (no OK mark within " + [int]$awake + " s awake time); marked bad, it will not be installed again")
 }
 Finish   # before the rollback: whatever happens next, it runs only once
 

@@ -922,7 +922,7 @@ async fn uninstall(app: AppHandle, remove_everything: bool) -> String {
         if let Some(mut c) = app.state::<Runtime>().keepalive.lock().unwrap().take() {
             let _ = c.kill();
         }
-        tauri::async_runtime::spawn_blocking(move || win::uninstall(remove_everything)).await.unwrap_or_default()
+        tauri::async_runtime::spawn_blocking(move || win::uninstall(remove_everything, false)).await.unwrap_or_default()
     }
     #[cfg(not(windows))]
     {
@@ -955,12 +955,13 @@ pub fn run() {
     // the app (stop mining, CPU temperature component, .wslconfig). Runs before the single-instance check on purpose.
     #[cfg(windows)]
     if args.iter().any(|a| a == "--uninstall") {
-        let msg = win::uninstall(false);
+        // silent uninstall (/S -> --quiet): no administrator prompt and no message box
+        let quiet = args.iter().any(|a| a == "--quiet");
+        let msg = win::uninstall(false, quiet);
         log(&format!("uninstall from Windows Apps: {msg}"));
-        // the administrator prompt was declined: say how to remove the CPU temperature component later (not in a
-        // silent uninstall, --quiet)
+        // the administrator prompt was declined: say how to remove the CPU temperature component later
         let left = win::temperature_installed();
-        if left && !args.iter().any(|a| a == "--quiet") {
+        if left && !quiet {
             use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
             let w = |t: &str| t.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
             let (text, title) = (w(&msg), w("SIWORLD 礦機"));

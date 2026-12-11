@@ -54,7 +54,8 @@ pub fn listed_hash(sums: &str, file: &str) -> Option<String> {
 }
 
 fn plain_version(v: &str) -> &str {
-    v.trim().trim_start_matches('v')
+    // a UTF-8 BOM (bad-versions.txt edited or written by another tool) is not whitespace for trim()
+    v.trim().trim_start_matches('\u{feff}').trim().trim_start_matches('v')
 }
 
 fn id_matches(entry: &str, install_id: &str) -> bool {
@@ -140,6 +141,26 @@ pub struct Pending<'a> {
     pub app_exe: &'a str,
 }
 
+/// JSON text with every non-ASCII character written as \uXXXX (UTF-16, surrogate pairs above U+FFFF), so the file is
+/// pure ASCII. Windows PowerShell 5.1 reads a BOM-less file in the ANSI code page; the paths in pending.json always
+/// hold non-ASCII (the install folder "SIWORLD 礦機", Chinese user names in %TEMP%). Valid because serde_json puts
+/// non-ASCII only inside strings, where \u escapes mean the same character.
+pub fn ascii_json(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            let mut buf = [0u16; 2];
+            for u in c.encode_utf16(&mut buf) {
+                out.push_str(&format!("\\u{:04x}", u));
+            }
+        }
+    }
+    out
+}
+
+/// update/pending.json, pure ASCII (see ascii_json).
 pub fn pending_json(p: &Pending) -> Result<String, String> {
     let sha_ok = |h: &str| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit());
     let (prev_path, prev_sha) = p.prev_installer.unwrap_or(("", ""));
@@ -164,6 +185,7 @@ pub fn pending_json(p: &Pending) -> Result<String, String> {
         "max_starts": HEALTH_MAX_STARTS,
     })
     .to_string())
+    .map(|j| ascii_json(&j))
 }
 
 #[cfg(test)]
@@ -241,6 +263,7 @@ mod tests {
         assert!(is_bad_version(list, "v2.0.4") && is_bad_version(list, "2.0.6"));
         assert!(!is_bad_version(list, "2.0.5") && !is_bad_version(list, "") && !is_bad_version("", "2.0.4"));
         assert!(!is_bad_version("2.0.40", "2.0.4"));
+        assert!(is_bad_version("\u{feff}2.0.4\r\n", "2.0.4"));
         assert_eq!(health_mark("v2.0.4"), "2.0.4\n");
     }
 
@@ -252,6 +275,18 @@ mod tests {
         assert_eq!(v["new_version"], "2.0.4");
         assert_eq!(v["prev_sha256"], sha.as_str());
         assert_eq!(v["window_s"], HEALTH_WINDOW_S);
+        // non-ASCII paths (install folder "SIWORLD 礦機", a Chinese user name, a character above U+FFFF) come out as
+        // pure ASCII and read back unchanged
+        let exe = "C:\\Users\\王小明\\AppData\\Local\\SIWORLD 礦機\\SIWORLD-Miner.exe";
+        let odd = "C:\\Users\\𠀋\\new.exe";
+        let wide = Pending { app_exe: exe, new_installer: odd, ..p };
+        let j = pending_json(&wide).unwrap();
+        assert!(j.is_ascii(), "{j}");
+        assert!(j.contains("\\u7926\\u6a5f") && j.contains("\\ud840\\udc0b"), "{j}");
+        let v: serde_json::Value = serde_json::from_str(&j).unwrap();
+        assert_eq!(v["app_exe"], exe);
+        assert_eq!(v["new_installer"], odd);
+        assert_eq!(ascii_json("{\"a\":\"é\"}"), "{\"a\":\"\\u00e9\"}");
         let no_prev = Pending { prev_installer: None, ..p };
         let v: serde_json::Value = serde_json::from_str(&pending_json(&no_prev).unwrap()).unwrap();
         assert_eq!(v["prev_installer"], "");

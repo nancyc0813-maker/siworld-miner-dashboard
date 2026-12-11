@@ -39,7 +39,7 @@ class UninstallTests(unittest.TestCase):
         self.assertIn("remove -RunId", rm)
         self.assertIn("exit 1223", rm)                       # a "No" is an answer, the uninstall goes on
         self.assertIn("remove-cpu-temperature.cmd", rm)      # and the user is told how to remove it later
-        self.assertIn("remove_temperature()", self.un)
+        self.assertIn("remove_temperature(quiet)", self.un)
         # same task name as the script
         self.assertIn("'SIWORLD Miner CPU temperature'", read(ROOT, "siwdash", "wintemp", "setup.ps1"))
         self.assertIn('"SIWORLD Miner CPU temperature"', self.win)
@@ -70,7 +70,34 @@ class UninstallTests(unittest.TestCase):
         run = lib[lib.index("pub fn run()"):]
         # handled before the single-instance plugin would hand it to an already running window
         self.assertLess(run.index('"--uninstall"'), run.index("tauri_plugin_single_instance"))
-        self.assertIn("win::uninstall(false)", run)          # never deletes the miner's Linux / chain data
+        self.assertIn("win::uninstall(false, quiet)", run)   # never deletes the miner's Linux / chain data
+
+    def test_silent_uninstall_shows_no_administrator_prompt(self):
+        rm = self.win[self.win.index("fn remove_temperature"):]
+        rm = rm[:rm.index("\n}\n")]
+        # under --quiet the function returns before the RunAs prompt and leaves the .cmd
+        self.assertLess(rm.index("if quiet {"), rm.index("-Verb RunAs"))
+        q = rm[rm.index("if quiet {"):rm.index("-Verb RunAs")]
+        self.assertIn("leave_temperature_remover()", q)
+        self.assertIn("log(", q)
+        lib = read(TAURI, "src", "lib.rs")
+        run = lib[lib.index("pub fn run()"):]
+        self.assertIn('let quiet = args.iter().any(|a| a == "--quiet");', run)
+
+    def test_wslconfig_touched_marker(self):
+        # both writers set the marker even when they write nothing, before deciding
+        for fn in ("fn force_wsl_memory", "fn merge_wslconfig"):
+            body = self.win[self.win.index(fn):]
+            body = body[:body.index("\n}\n")]
+            self.assertIn("mark_wslconfig_touched();", body)
+            self.assertLess(body.index("mark_wslconfig_touched();"), body.index("std::fs::write(&path"))
+        m = self.win[self.win.index("fn merge_wslconfig"):]
+        self.assertLess(m.index("mark_wslconfig_touched();"), m.index("return false;\n    }\n    backup_wslconfig_once"))
+        r = self.win[self.win.index("fn restore_wslconfig"):]
+        r = r[:r.index("\n}\n")]
+        self.assertIn("wslcfg::undo_plan(", r)
+        self.assertIn("Undo::Recorded => crate::wslcfg::revert_recorded(", r)
+        self.assertIn("remove_file(&mark)", r)
 
 
 if __name__ == "__main__":

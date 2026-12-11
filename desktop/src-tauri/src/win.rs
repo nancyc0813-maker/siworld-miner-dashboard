@@ -229,6 +229,7 @@ fn ensure_wsl_memory(p: &Progress, distro: &str, user: &str, ram: f64) -> Result
 fn force_wsl_memory(gib: u32) -> bool {
     let Some(path) = dirs::home_dir().map(|h| h.join(".wslconfig")) else { return false };
     let Some(orig) = read_wslconfig(&path) else { return false };
+    mark_wslconfig_touched();
     backup_wslconfig_once(&path);
     let mut t = orig.replace("\r\n", "\n");
     let re = regex::Regex::new(r"(?im)^\s*memory\s*=.*$").unwrap();
@@ -372,6 +373,7 @@ fn merge_wslconfig(ram: f64) -> bool {
         log(".wslconfig is not UTF-8; left untouched");
         return false;
     };
+    mark_wslconfig_touched(); // also when nothing is written: then uninstall knows the user's file is all theirs
     let mut t = orig.replace("\r\n", "\n");
     let has = |t: &str, k: &str| regex::Regex::new(&format!(r"(?im)^\s*{k}\s*=")).unwrap().is_match(t);
     let has_sec = |t: &str, s: &str| regex::Regex::new(&format!(r"(?im)^\[{s}\]\s*$")).unwrap().is_match(t);
@@ -411,6 +413,18 @@ fn merge_wslconfig(ram: f64) -> bool {
     ok
 }
 
+/// Write wslconfig.touched once (see wslcfg::Touched). "legacy" if a version before the marker already set this PC
+/// up or changed .wslconfig (it may have written lines without recording them), else "clean".
+fn mark_wslconfig_touched() {
+    let dir = common::app_dir();
+    let m = dir.join("wslconfig.touched");
+    if m.exists() {
+        return;
+    }
+    let before = common::load_state().installed || dir.join("wslconfig.original").exists() || dir.join("wslconfig.added").exists();
+    let _ = std::fs::write(&m, crate::wslcfg::touched_marker(before));
+}
+
 /// Remember the exact lines this app wrote into .wslconfig (wslconfig.added in the app folder), so uninstall takes
 /// out only those and never a value the user set.
 fn record_wslconfig(lines: &[String]) {
@@ -424,15 +438,21 @@ fn record_wslconfig(lines: &[String]) {
 
 /// Uninstall: give the user's .wslconfig back (see wslcfg::revert). The user's original file (wslconfig.original)
 /// comes back as it was; a file this app created loses only the lines it wrote (deleted if nothing else is in it).
-/// `installed`: this PC was set up by the app (state.json), so an older install without wslconfig.added may still
-/// have our lines. Returns a short note for the user, or "" when nothing was changed.
+/// `installed`: this PC was set up by the app (state.json). Which lines count as ours: wslcfg::undo_plan. With the
+/// wslconfig.touched marker only recorded lines are removed, and a file the app never changed is left alone; the
+/// old guess (is_own_line) is kept only for installs made before the marker, which may have unrecorded lines.
+/// Returns a short note for the user, or "" when nothing was changed.
 fn restore_wslconfig(installed: bool) -> String {
     let dir = common::app_dir();
-    let (bak, rec) = (dir.join("wslconfig.original"), dir.join("wslconfig.added"));
+    let (bak, rec, mark) = (dir.join("wslconfig.original"), dir.join("wslconfig.added"), dir.join("wslconfig.touched"));
     let Some(path) = dirs::home_dir().map(|h| h.join(".wslconfig")) else { return String::new() };
     let written: Option<Vec<String>> = std::fs::read_to_string(&rec).ok().map(|t| t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect());
-    if !bak.exists() && written.is_none() && !installed {
-        return String::new(); // nothing of ours (e.g. "移除" in the app already ran)
+    let touched = crate::wslcfg::parse_touched(if mark.exists() { Some(std::fs::read_to_string(&mark).unwrap_or_default()) } else { None }.as_deref());
+    let plan = crate::wslcfg::undo_plan(touched, bak.exists(), written.is_some(), installed);
+    log(&format!("uninstall: .wslconfig marker {touched:?}, backup {}, list {}: {plan:?}", bak.exists(), written.is_some()));
+    if plan == crate::wslcfg::Undo::Nothing {
+        let _ = std::fs::remove_file(&mark);
+        return String::new(); // nothing of ours (never changed, or "移除" in the app already ran)
     }
     let original = if bak.exists() {
         match read_wslconfig(&bak) {
@@ -448,6 +468,7 @@ fn restore_wslconfig(installed: bool) -> String {
     let done = || {
         let _ = std::fs::remove_file(&bak);
         let _ = std::fs::remove_file(&rec);
+        let _ = std::fs::remove_file(&mark);
     };
     if !path.exists() {
         done(); // the user removed it: never bring it back
@@ -457,7 +478,11 @@ fn restore_wslconfig(installed: bool) -> String {
         log(".wslconfig is not UTF-8; left as it is on uninstall");
         return String::new();
     };
-    let res = match crate::wslcfg::revert(&cur, original.as_deref(), written.as_deref()) {
+    let reverted = match plan {
+        crate::wslcfg::Undo::Recorded => crate::wslcfg::revert_recorded(&cur, original.as_deref(), written.as_deref().unwrap_or(&[])),
+        _ => crate::wslcfg::revert(&cur, original.as_deref(), written.as_deref()),
+    };
+    let res = match reverted {
         None => std::fs::remove_file(&path).map(|_| "deleted"),
         Some(t) if original.as_deref() == Some(t.as_str()) => std::fs::copy(&bak, &path).map(|_| "restored"),
         Some(t) if t.trim() == cur.replace("\r\n", "\n").trim() => Ok("unchanged"),
@@ -949,7 +974,9 @@ pub fn setup(p: &Progress, mut st: State) -> Result<Outcome, String> {
     Ok(Outcome::Done(st))
 }
 
-pub fn uninstall(remove_everything: bool) -> String {
+/// `quiet`: silent uninstall (/S): never show a Windows prompt (no administrator prompt for the CPU temperature
+/// component; it is left with remove-cpu-temperature.cmd).
+pub fn uninstall(remove_everything: bool, quiet: bool) -> String {
     let st = common::load_state();
     let installed = common::state_path().exists();
     unregister_autostart();
@@ -978,7 +1005,7 @@ pub fn uninstall(remove_everything: bool) -> String {
             let _ = wsl(&["--terminate", NEW_DISTRO], 60); // our own distro only; a reused one is the user's
         }
     }
-    msg.push_str(&remove_temperature());
+    msg.push_str(&remove_temperature(quiet));
     msg.push_str(&restore_wslconfig(installed));
     // the restored settings (and no more vmIdleTimeout=-1) apply once WSL restarts; never stop other running distros
     let r = wsl(&["-l", "--running", "-q"], 30);
@@ -1013,10 +1040,15 @@ pub fn temperature_installed() -> bool {
 }
 
 /// Needs administrator rights: Windows shows ONE prompt. A "No" (or a failure) does not stop the uninstall; the
-/// script is left in the app folder with a .cmd the user can run as administrator later. Returns a note for the user.
-fn remove_temperature() -> String {
+/// script is left in the app folder with a .cmd the user can run as administrator later. `quiet` (silent uninstall):
+/// no prompt at all, straight to that .cmd. Returns a note for the user.
+fn remove_temperature(quiet: bool) -> String {
     if !temperature_installed() {
         return String::new();
+    }
+    if quiet {
+        log("uninstall: silent (--quiet), so no administrator prompt; CPU temperature component left, see remove-cpu-temperature.cmd");
+        return leave_temperature_remover();
     }
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let dir = std::env::temp_dir().join(format!("siworld-temp-{secs}"));
@@ -1036,6 +1068,11 @@ fn remove_temperature() -> String {
     if !left {
         return "已移除 CPU 溫度元件。".into();
     }
+    leave_temperature_remover()
+}
+
+/// The component stays: put its remove script and a .cmd for "Run as administrator" in the app folder.
+fn leave_temperature_remover() -> String {
     let app = common::app_dir();
     let _ = std::fs::write(app.join("remove-cpu-temperature.ps1"), TEMP_SETUP_PS1);
     let _ = std::fs::write(

@@ -82,7 +82,7 @@ class UpdateGuardScriptTests(unittest.TestCase):
         self.assertLess(refuse, run)
 
     def test_bad_mark_and_single_rollback(self):
-        bad = self.s.index("Add-Content -LiteralPath $Bad")
+        bad = self.s.index("Add-Utf8 $Bad $newVersion")
         finish = self.s.index("Finish   # before the rollback")
         self.assertLess(bad, finish)
         self.assertLess(finish, self.s.index("Start-Process -FilePath $prev"))
@@ -94,6 +94,34 @@ class UpdateGuardScriptTests(unittest.TestCase):
         install = self.s.index("-ArgumentList '/S' -Wait -PassThru")
         self.assertLess(install, self.s.index("    Arm\n"))
         self.assertIn("Remove-ItemProperty -Path $RunOnce -Name $RunOnceName", self.s)
+
+    def test_text_files_are_read_and_written_as_utf8(self):
+        # Windows PowerShell 5.1 reads BOM-less files in the ANSI code page: every read names UTF8
+        reads = re.findall(r"Get-Content[^\n|)]*", self.s)
+        self.assertGreaterEqual(len(reads), 3)
+        for r in reads:
+            self.assertIn("-Encoding UTF8", r)
+        # writes only through Add-Utf8 (UTF-8 without BOM), never the cmdlets' ANSI / BOM defaults
+        for cmd in ("Add-Content", "Set-Content", "Out-File"):
+            self.assertNotIn(cmd, self.s)
+        self.assertIn("New-Object System.Text.UTF8Encoding($false)", self.s)
+        self.assertIn("Add-Utf8 $Log", self.s)
+        # the app writes pending.json as pure ASCII (\u escapes)
+        ro = open(os.path.join(ROOT, "desktop", "src-tauri", "src", "rollout.rs"), encoding="utf-8").read()
+        self.assertIn(".map(|j| ascii_json(&j))", ro)
+
+    def test_start_window_counts_awake_time_only(self):
+        loop = self.s[self.s.index("$step = 10"):self.s.index("if ($ok) {")]
+        self.assertIn("while ($awake -lt ($window + $extra))", loop)
+        self.assertNotIn("$deadline", self.s)
+        # a step far longer than it should be (PC slept) counts as one step and extends the window
+        self.assertIn("if ($gap -gt ($step + 60) -or $gap -lt 0)", loop)
+        self.assertIn("$awake += $step", loop)
+        self.assertIn("$extra += 300 - $left", loop)
+        self.assertIn("$extra -lt $window", loop)            # bounded
+        # one last look at the mark before anything is marked bad
+        last = self.s.index("if (-not $ok -and (Test-Healthy)) { $ok = $true }")
+        self.assertLess(last, self.s.index("Add-Utf8 $Bad"))
 
     def test_lib_writes_what_the_guard_reads(self):
         lib = open(os.path.join(ROOT, "desktop", "src-tauri", "src", "lib.rs"), encoding="utf-8").read()
