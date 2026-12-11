@@ -107,6 +107,7 @@ $merged = "[wsl2]`r`nvmIdleTimeout=-1`r`nmemory=6GB`r`nprocessors=2`r`n`r`n[gene
 [IO.File]::WriteAllText((Join-Path $AppDir 'wslconfig.touched'), "clean`n", $Utf8)
 [IO.File]::WriteAllText($WslCfg, $merged, $Utf8)
 $exeQ = '"' + (Join-Path $i.Dir 'SIWORLD-Miner.exe') + '"'
+if (-not (Test-Path $RunOnce)) { New-Item -Path $RunOnce -Force | Out-Null }   # a fresh profile has no RunOnce key
 Set-ItemProperty -Path $RunOnce -Name 'SIWORLD Miner Setup' -Value "$exeQ --resume"
 Set-ItemProperty -Path $RunOnce -Name 'SIWORLD Miner Update Check' -Value ('powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + (Join-Path $AppDir 'update\update-guard.ps1') + '" -Resume')
 Write-Host ("pre: sign-in entries:`n  " + ((Siworld-Values) -join "`n  "))
