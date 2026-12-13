@@ -169,6 +169,14 @@ NOTES = [
         "en": {"changes": ['Your cap holds after a miner restart too: only the first 30 seconds of a start (the official miner checks its threads) run unlimited, then the cap is back at once.', 'Overheat protection always works: also with the throttle off, after a miner restart, while syncing and after a dashboard update.', 'A miner you stopped is never started by anything else (cool-down, the desktop app repair, a pool switch).', 'Removed two settings that did nothing (new-block boost, speed-up interval); the setup wizard "save only" no longer leaves the miner stopped; saving sends only the fields you changed, so a value the tool set is not overwritten.'],
                "todo": ['Nothing. Your settings are unchanged.']},
     }),
+    ("2.0.4", {
+        "zh": {"changes": ['沒在挖的時候，總覽頁最上面會寫出原因和該怎麼做（例如你按了停止、過熱暫停、同步中、沒連上節點、記憶體不夠），停止時可以直接按「開始挖礦」。', '解除安裝會清乾淨：停止礦工、移除本工具裝的溫度元件、把 .wslconfig 還原（你自己設的值保留）。', '更新更安全：新版可以先只給指定的電腦；更新後新版 15 分鐘內沒正常啟動，會自動退回上一版，而且不再裝那一版。'],
+               "todo": ['不用做任何事，你的設定都沒改。']},
+        "zh-CN": {"changes": ['没在挖的时候，总览页最上面会写出原因和该怎么做（例如你按了停止、过热暂停、同步中、没连上节点、内存不够），停止时可以直接按「开始挖矿」。', '卸载会清干净：停止矿工、移除本工具装的温度组件、把 .wslconfig 还原（你自己设的值保留）。', '更新更安全：新版可以先只给指定的电脑；更新后新版 15 分钟内没正常启动，会自动退回上一版，而且不再装那一版。'],
+                  "todo": ['不用做任何事，你的设置都没改。']},
+        "en": {"changes": ['When the miner is not mining, the top of the Overview page says why and what to do (for example you pressed Stop, an overheat pause, syncing, no node connection, not enough memory); when it is stopped you can press "Start mining" right there.', 'Uninstalling cleans up: it stops the miner, removes the temperature component this tool installed and restores .wslconfig (values you set yourself are kept).', 'Safer updates: a new version can go to chosen PCs first; if the new version does not start normally within 15 minutes after an update, it goes back to the previous version by itself and does not install that version again.'],
+               "todo": ['Nothing. Your settings are unchanged.']},
+    }),
 ]
 
 # Installs from before this note existed recorded nothing: treat them as coming from the last release without it.

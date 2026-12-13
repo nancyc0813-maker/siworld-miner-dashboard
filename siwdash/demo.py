@@ -34,6 +34,7 @@ class DemoMiner:
         self.last_block_h = None
         self._journal_sent = False
         self.found_heights = [self.height0 + 31, self.height0 + 86]
+        self.sim = None     # demo only: simulate a not-mining cause for screenshots (see simulate())
 
     def height(self):
         return self.height0 + int((time.time() - self.t0) / 238) + getattr(self, 'bonus', 0)
@@ -73,7 +74,33 @@ class DemoMiner:
                          "total_memory_bytes": 33_612_300_288, "available_memory_bytes": 24_090_476_544,
                          "effective_available_memory_bytes": 24_090_476_544, "fast_memory_bytes": 12_884_901_888},
         }
+        sim = self.sim if self.active else None
+        if sim == "no_peers":
+            st.update(phase="waiting_for_current_peer_tip", sync_status="behind", connections=0, local_height=h - 40,
+                      hashrate={"current": None, "m1": None, "m10": None})
+        elif sim == "syncing":
+            st.update(phase="syncing", sync_status="behind", local_height=h - 312,
+                      hashrate={"current": None, "m1": None, "m10": None})
+        elif sim == "failure":
+            st.update(phase="production_failed", production_failure="proof_timeout",
+                      hashrate={"current": None, "m1": None, "m10": None})
+        if self.sim == "low_memory" and not self.active:
+            st["hardware"] = dict(st["hardware"], effective_available_memory_bytes=8_100_000_000)
         return st, None
+
+    SIMS = ("no_peers", "syncing", "failure", "overheat", "low_memory")
+
+    def simulate(self, state):
+        """Demo only. None/"" = normal mining. "overheat" makes the fake CPU hot so the real overheat rule pauses
+        the miner (~1-2 minutes); "low_memory" stops the fake miner with too little memory to start."""
+        if state and state not in self.SIMS:
+            return False
+        self.sim = state or None
+        if state == "low_memory":
+            self.active = False
+        elif not state or state in ("no_peers", "syncing", "failure"):
+            self.active = True
+        return True
 
     def service(self):
         return {"active_state": "active" if self.active else "inactive", "sub_state": "running" if self.active else "dead",
@@ -237,5 +264,6 @@ class DemoMetrics:
         return {"source": "demo", "cpu_total": total, "miner_cpu": miner, "others_cpu": others,
                 "mem_avail_bytes": 21.5 * 1024 ** 3, "mem_total_bytes": 64 * 1024 ** 3,
                 "idle_s": 0 if gaming else (t % 420), "gpu": 78 if gaming else 4 + random.uniform(0, 3),
-                "gpu_temp": 71 if gaming else 46, "gpu_name": "Demo GPU", "cpu_temp": 61 + (8 if gaming else 0),
+                "gpu_temp": 71 if gaming else 46, "gpu_name": "Demo GPU",
+                "cpu_temp": 104 if self.miner.sim == "overheat" else 61 + (8 if gaming else 0),
                 "ncpu": 12, "windows_error": None}

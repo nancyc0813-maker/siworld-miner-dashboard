@@ -1,6 +1,6 @@
 [package]
 name = "siworld-miner-app"
-version = "2.0.3"
+version = "2.0.4"
 description = "SIWORLD 礦機 — one-click desktop app for the official SIWORLD CPU miner"
 edition = "2021"
 license = "MIT"
@@ -30,7 +30,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
-windows-sys = { version = "0.59", features = ["Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_Foundation"] }
+windows-sys = { version = "0.59", features = ["Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 opt-level = "s"

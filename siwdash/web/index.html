@@ -53,11 +53,21 @@
 <main>
   <div id="banner" class="banner" hidden></div>
 
+  <!-- ===== Overview: why this PC is not mining (cause + what to do), shown only while it is not mining ===== -->
+  <section class="why-wrap" data-page="overview">
+    <div id="whyBox" class="why" hidden role="status" aria-live="polite">
+      <i class="why-ico" aria-hidden="true"></i>
+      <div class="why-txt"><small id="whyHead" data-i18n="why_head">為什麼沒在挖礦</small><b id="whyTitle"></b><p id="whyBody"></p></div>
+      <button class="btn go" id="whyStart" hidden data-i18n="why_start">開始挖礦</button>
+    </div>
+  </section>
+
   <!-- ===== Overview: what have I mined ===== -->
   <section id="mined" class="mined" data-page="overview">
     <div class="mined-main">
       <span class="mined-label" data-i18n="mined_total">累計挖到</span>
       <b class="mono mined-big" id="minedSip">—</b><span class="mined-unit">SIP</span>
+      <span class="mined-idle" id="minedIdle" hidden data-i18n="mined_idle">目前沒在挖</span>
     </div>
     <div class="mined-stats">
       <div><span data-i18n="mined_today">今天</span><b class="mono" id="minedToday">—</b></div>
@@ -122,9 +132,10 @@
 
     <article class="card earn">
       <header><h2 data-i18n="rewards">獎勵估算</h2><span class="tag voyager" id="modeTag">VOYAGER</span></header>
-      <div class="earn-big"><b class="mono" id="sipDay">—</b><span>SIP / <i data-i18n="day">天</i></span></div>
+      <div class="earn-big" id="earnBig"><b class="mono" id="sipDay">—</b><span>SIP / <i data-i18n="day">天</i></span></div>
       <div class="split" id="splitBar" title=""></div>
       <div class="legend" id="splitLegend"></div>
+      <p class="earn-empty" id="earnEmpty" hidden data-i18n="earn_idle">目前沒在挖礦，所以沒有每日預估。已挖到的 SIP 不受影響。</p>
       <div class="kv2">
         <div><span data-i18n="per_block">每塊可用</span><b class="mono" id="perBlock">—</b></div>
         <div><span data-i18n="matured">已成熟</span><b class="mono" id="matured">—</b></div>
