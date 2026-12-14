@@ -16,6 +16,7 @@ import signal
 import subprocess
 import threading
 import json
+import math
 import re
 import time
 
@@ -56,6 +57,46 @@ QUOTA_PERIOD = "20ms"
 # is lifted for that start only (the unit's ExecStartPre) and put back START_WINDOW_S seconds later, not for the
 # whole sync (a sync after a restart can take an hour, and the user's cap and the overheat pause held for none of it).
 START_WINDOW_S = 30
+# 2.0.5 steady speed (owner 2026-12-14: "50 % should run about 3 threads steadily, not 6 threads that run and stop"):
+# under a cap the miner runs fewer threads (steady_threads()), so the cap is reached with threads that run all the
+# time instead of all of them being stopped and started by the CPU quota many times a second (the CPU temperature
+# sawed 60 <-> 87 C at 50 % and 60 %). Changing the thread count restarts the miner (1-2 minutes without mining), so
+# it follows only the cap of the time window (base_cap(): schedule window / profile), never the short busy or idle
+# swings, which the CPU quota still handles. A new thread count must be wanted for STEADY_SETTLE_S, and the miner is
+# restarted at most once per STEADY_GAP_S.
+STEADY_SETTLE_S = 120
+STEADY_GAP_S = 600
+# Optional, off by default: Windows "maximum processor state" 99 % (= CPU boost off) during the schedule windows;
+# exactly the values found before are put back afterwards. A failed change is tried again after BOOST_RETRY_S.
+BOOST_MAX_STATE = 99
+BOOST_RETRY_S = 600
+
+
+def steady_threads(cap, full):
+    """Threads that reach `cap` % of `full` threads running all the time: rounded up, so each thread runs at
+    least most of the time and the CPU quota (cap % of full) still keeps the miner exactly at the cap."""
+    full = max(1, int(full))
+    try:
+        cap = float(cap)
+    except (TypeError, ValueError):
+        return full
+    return max(1, min(full, int(math.ceil(cap / 100.0 * full - 1e-9))))
+
+
+def base_cap(tc, now=None):
+    """The cap of the current time window, without the short swings (smart at the PC / away, busy programs):
+    a schedule window's own cap or profile, else the profile. Smart counts its higher (away) cap. None = pause."""
+    win = schedule_window(tc.get("schedule"), now)
+    profile = (win.get("profile", "eco") if win else None) or tc.get("profile", "eco")
+    if profile == "pause":
+        return None
+    if profile == "max":
+        return 100
+    if profile == "smart":
+        return max(int(tc.get("smart_idle_cap", 90) or 90), int(tc.get("smart_active_cap", 40) or 40))
+    if profile == "custom":
+        return int((win.get("cap") if win and win.get("cap") else None) or tc.get("custom_cap", 60))
+    return PROFILES.get(profile, 55)
 
 
 def dropin_text(tc):
@@ -341,7 +382,14 @@ class Throttle:
         self.selftest = None
         self.may_start = None      # 2.0.3: callable -> False while the user has stopped the miner (set by the collector)
         self._run_since = None
+        # 2.0.5 steady speed: the user's own thread setting ("6" or "auto") and count, and the count the dashboard
+        # runs instead under a cap (None = hers). set_threads(value) changes the miner's threads (set by the collector).
+        self.full_threads, self.full_value, self.ours = None, None, None
+        self.set_threads = None
+        self.job_busy = None       # callable -> True while a miner control job (stop/config/start) runs
+        self.power = None          # winpower module (tests put a fake here)
         self._load_pause()
+        self._load_steady()
 
     @property
     def unit(self):
@@ -356,7 +404,7 @@ class Throttle:
         if level is None:
             val = "CPUQuota="
         else:
-            val = "CPUQuota=%d%%" % quota_percent(level, self.threads, ncpu)
+            val = "CPUQuota=%d%%" % quota_percent(level, self._qt(), ncpu)
         if self.dry:
             return True, val + " (demo)"
         if self.mechanism == "cgroup":
@@ -389,7 +437,7 @@ class Throttle:
         except (ValueError, ZeroDivisionError, IndexError):
             return None
         ncpu = max(1, int(m.get("linux_ncpu") or os.cpu_count() or 1))
-        lv = int(round(cpus / miner_cpus(self.threads, ncpu) * 100))
+        lv = int(round(cpus / miner_cpus(self._qt(), ncpu) * 100))
         return lv if 1 <= lv <= 100 else None
 
     def _real_cpu_max_full(self):
@@ -538,7 +586,11 @@ class Throttle:
         self.last_metrics = m
         self.threads = threads
         if threads:
-            m["threads"] = threads
+            m["threads"] = self._qt()      # levels are % of the user's own full speed, also while fewer threads run
+        try:
+            self._boost(tc, miner_running and svc_active, now)
+        except Exception as e:  # noqa: BLE001
+            self.last_error = "boost: %s: %s" % (type(e).__name__, e)
         # the CPU temperature average follows every reading, whatever the throttle does (it is also what the
         # panel shows); a miner that is not running (and not paused by the throttle) starts its warm-up again
         self.state["_ema_by_tick"] = True
@@ -637,6 +689,11 @@ class Throttle:
                 # target of 90 stayed at 84, because a 6-point gap is inside the hysteresis when not gliding)
                 self.level, self.last_change, self._glide = lv, now - 3600, True
                 self.log("level", {"from": None, "to": lv, "reason": "adopted_from_cgroup", "how": "kept the limit in place"})
+        if not self.paused:
+            try:
+                self._steady(self.tc(), m, now)
+            except Exception as e:  # noqa: BLE001 - review M9: never skip the throttle for this
+                self.last_error = "steady: %s: %s" % (type(e).__name__, e)
         target, pause, reasons, profile = decide(tc, m, self.state, now)
         self.profile, self.reasons = profile, reasons
         self._target = None if pause else target     # what the user's settings ask for right now (None = no limit)
@@ -714,6 +771,189 @@ class Throttle:
                 start = max(1, min(100 if target is None else target, int(tc.get("pause_level", 1) or 1) + RAMP_STEP))
                 self._resume(start, reasons + ["ramp"])
 
+    # ---------- 2.0.5 steady speed ----------
+    def _qt(self):
+        """Thread count the levels refer to: the user's own full speed when known (also while the dashboard runs
+        fewer threads), else what the miner reports."""
+        return self.__dict__.get("full_threads") or self.threads
+
+    def _kv(self, key):
+        try:
+            v = self.store.kv_get(key) if self.store is not None else None
+            return json.loads(v) if isinstance(v, str) else v
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _kv_put(self, key, value):
+        try:
+            if self.store is not None:
+                self.store.kv_set(key, json.dumps(value))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _save_steady(self):
+        d = self.__dict__
+        self._kv_put("steady_threads", {"full_n": d.get("full_threads"), "full_value": d.get("full_value"),
+                                        "ours": d.get("ours"), "last": d.get("_steady_last", 0)})
+
+    def _load_steady(self):
+        d = self._kv("steady_threads") or {}
+        self.full_threads = d.get("full_n") if isinstance(d.get("full_n"), int) else None
+        self.full_value = d.get("full_value") if isinstance(d.get("full_value"), str) else None
+        self.ours = d.get("ours") if isinstance(d.get("ours"), int) else None
+        # review: the once-per-STEADY_GAP_S rule also holds across a dashboard restart
+        self._steady_last = float(d.get("last") or 0) if isinstance(d.get("last"), (int, float)) else 0.0
+
+    def user_set_threads(self, value):
+        """The user (or the tool's own one-time tuning) chose a thread count: that is her full speed from now on.
+        Counts as a restart for the once-per-STEADY_GAP_S rule (the miner restarts for her change)."""
+        v = str(value)
+        now = time.time()
+        self.full_value, self.ours = v, None
+        self.full_threads = int(v) if v.isdigit() else None    # "auto": learnt from the miner once it runs again
+        self._steady_last, self._steady_since, self._steady_pending = now, None, None
+        self._save_steady()
+
+    def _busy(self):
+        jb = self.__dict__.get("job_busy")
+        try:
+            return bool(jb and jb())
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _steady(self, tc, m, now):
+        d = self.__dict__
+        for k in ("full_threads", "full_value", "ours", "set_threads"):
+            d.setdefault(k, None)
+        try:
+            threads = int(self.threads) if self.threads else None
+        except (TypeError, ValueError):
+            threads = None
+        if not threads or self.dry:
+            return
+        busy = self._busy()
+        pend = d.get("_steady_pending")
+        if pend:
+            if threads == pend[0] and not busy:
+                # our change is in place: only now is it recorded (a failed job changes nothing)
+                self.ours = None if pend[0] == self.full_threads else pend[0]
+                d["_steady_pending"] = None
+                self._save_steady()
+            elif busy or now - pend[1] <= STEADY_GAP_S:
+                return
+            else:
+                d["_steady_pending"] = None       # the change did not happen: try again after the gap
+        # her own count is learnt only when nothing of ours (or hers) changed the miner for a while (review M5/M6)
+        quiet = not busy and now - d.get("_steady_last", 0) >= STEADY_GAP_S
+        known = {self.full_threads, self.ours}
+        if not quiet:
+            d["_other_since"] = None
+        elif self.full_threads is None and self.ours is None:
+            self.full_threads, self.full_value = threads, self.full_value or str(threads)
+            self._save_steady()
+        elif threads not in known:
+            # changed outside the dashboard (command line, another tool) and held: that is her setting now (review M7)
+            d["_other_since"] = d.get("_other_since") or now
+            if now - d["_other_since"] >= STEADY_GAP_S:
+                self.full_threads, self.full_value, self.ours, d["_other_since"] = threads, str(threads), None, None
+                self._save_steady()
+                return
+        else:
+            d["_other_since"] = None
+        full = self.full_threads
+        if not full or self.set_threads is None or threads not in known:
+            return
+        on = bool(tc.get("enabled")) and tc.get("steady_threads", True)
+        cap = base_cap(tc, now) if on else 100
+        if cap is None:
+            return                                 # a pause window: the quota pauses, the threads stay
+        want = steady_threads(cap, full) if on else full
+        if want == threads:
+            d["_steady_since"] = None
+            return
+        if d.get("_steady_since") is None:
+            d["_steady_since"] = now
+        if (now - d["_steady_since"] < STEADY_SETTLE_S or now - d.get("_steady_last", 0) < STEADY_GAP_S or busy
+                or m.get("phase") != "mining" or m.get("syncing") or self.override
+                or (self.may_start is not None and not self.may_start())):
+            return
+        value = (self.full_value or str(full)) if want == full else str(want)
+        d["_steady_last"] = now
+        try:
+            ok, msg = self.set_threads(value)
+        except Exception as e:  # noqa: BLE001
+            ok, msg = False, "%s: %s" % (type(e).__name__, e)
+        if ok:
+            d["_steady_pending"], d["_steady_since"] = (want, now), None
+        self._save_steady()
+        self.log("threads", {"from": threads, "to": want, "reason": "steady" if want != full else "own_setting",
+                             "cap": cap, "how": "siworld-miner config threads %s: %s" % (value, msg if ok else "failed: " + str(msg)[:120])})
+
+    def _boost(self, tc, running, now):
+        """Optional: CPU boost off (maximum processor state 99 %) during the schedule windows, put back after.
+        Follows the window only (not miner restarts, review H4). The real powercfg calls run on a worker thread so
+        the throttle loop never waits for Windows (review H4); a test's fake power object runs inline."""
+        d = self.__dict__
+        want_off = bool(tc.get("enabled") and tc.get("boost_off_in_schedule")
+                        and schedule_window(tc.get("schedule"), now) is not None)
+        saved = self._kv("boost_saved")
+        if want_off == bool(saved) or now < d.get("_boost_retry", 0):
+            return
+        power = d.get("power")
+        if power is not None:
+            self._boost_step(power, want_off, now)
+            return
+        if self.dry:
+            return
+        w = d.get("_boost_worker")
+        if w is not None and w.is_alive():
+            return
+        from . import winpower
+        w = threading.Thread(target=self._boost_step, args=(winpower, want_off, now), daemon=True)
+        self._boost_worker = w
+        w.start()
+
+    def _boost_step(self, power, want_off, now):
+        d = self.__dict__
+        try:
+            if want_off:
+                scheme = power.active_scheme()
+                cur = power.read_max_state(scheme) if scheme else None
+                if cur is None:
+                    d["_boost_retry"] = now + BOOST_RETRY_S
+                    return
+                new = (min(cur[0], BOOST_MAX_STATE), min(cur[1], BOOST_MAX_STATE))
+                if new == tuple(cur):
+                    d["_boost_retry"] = now + BOOST_RETRY_S     # boost already off in her plan: nothing to do
+                    return
+                # review H1/H2: her values and the plan they belong to are saved BEFORE anything is written
+                self._kv_put("boost_saved", {"scheme": scheme, "ac": cur[0], "dc": cur[1], "set": list(new)})
+                if power.set_max_state(scheme, *new):
+                    self.log("boost", {"to": "off", "how": "maximum processor state %d %% (was %d %%)" % (new[0], cur[0])})
+                    return
+                d["_boost_retry"] = now + BOOST_RETRY_S
+                if power.set_max_state(scheme, cur[0], cur[1]):
+                    self._kv_put("boost_saved", None)            # rolled back: nothing of ours is left
+                self.log("boost", {"to": "off", "how": "failed: Windows did not accept the power setting"})
+            else:
+                saved = self._kv("boost_saved") or {}
+                scheme = saved.get("scheme")
+                cur = power.read_max_state(scheme) if scheme else None
+                ours = list(zip(saved.get("set") or [None, None], (saved.get("ac"), saved.get("dc"))))
+                # each value still ours (what we set, or hers if our write never got that far): put hers back
+                if cur is not None and not all(v in pair for v, pair in zip(cur, ours)):
+                    self._kv_put("boost_saved", None)            # she changed that plan herself meanwhile: hers stays
+                    self.log("boost", {"to": "on", "how": "kept the user's own power setting"})
+                elif scheme and power.set_max_state(scheme, saved["ac"], saved["dc"]):
+                    self._kv_put("boost_saved", None)
+                    self.log("boost", {"to": "on", "how": "maximum processor state back to %d %%" % saved["ac"]})
+                else:
+                    d["_boost_retry"] = now + BOOST_RETRY_S
+                    self.log("boost", {"to": "on", "how": "failed: Windows did not accept the power setting"})
+        except Exception as e:  # noqa: BLE001
+            d["_boost_retry"] = now + BOOST_RETRY_S
+            self.last_error = "boost: %s: %s" % (type(e).__name__, e)
+
     # ---------- self-test ----------
     SELFTEST_LEVELS = (None, 30, 60, 90)   # None = unlimited (the miner's full speed, the reference)
     SELFTEST_STEP_S = 300
@@ -770,7 +1010,7 @@ class Throttle:
 
     def _selftest_close(self, r):
         ncpu = max(1, int((self.last_metrics or {}).get("linux_ncpu") or os.cpu_count() or 1))
-        r["allowed_cpus"] = None if r["level"] is None else round(quota_percent(r["level"], self.threads, ncpu) / 100.0, 2)
+        r["allowed_cpus"] = None if r["level"] is None else round(quota_percent(r["level"], self._qt(), ncpu) / 100.0, 2)
         r["used_cpus"] = round(sum(r["used"]) / len(r["used"]), 2) if r["used"] else None
         r["hashrate"] = round(sum(r["hr"]) / len(r["hr"]), 1) if r["hr"] else None
         r["samples"] = len(r["hr"])
@@ -805,17 +1045,17 @@ class Throttle:
         measured_pct = the miner's speed share as % of its own full speed (what the user's % means)."""
         c = self.check
         ncpu = max(1, int(m.get("linux_ncpu") or os.cpu_count() or 1))
-        mcpu = miner_cpus(self.threads, ncpu)
+        mcpu = miner_cpus(self._qt(), ncpu)
         pct = m.get("miner_proc_pct")
         used = None if pct is None else round(pct / 100.0 * ncpu, 2)
         c["used_cpus"] = used
         c["measured_pct"] = None if used is None else int(round(min(100.0, used / mcpu * 100)))
         if self.paused:
-            c["allowed_cpus"] = round(quota_percent(self.tc().get("pause_level", 1), self.threads, ncpu) / 100.0, 2)
+            c["allowed_cpus"] = round(quota_percent(self.tc().get("pause_level", 1), self._qt(), ncpu) / 100.0, 2)
         elif self.level is None:
             c["allowed_cpus"] = None
         else:
-            c["allowed_cpus"] = round(quota_percent(self.level, self.threads, ncpu) / 100.0, 2)
+            c["allowed_cpus"] = round(quota_percent(self.level, self._qt(), ncpu) / 100.0, 2)
         # the panel shows a limit from the user's settings but none is in place (found on the owner's PC 2026-12-10:
         # "95 %" on screen, no quota after a miner restart): a data mismatch, reported like a limit that does not hold
         # (not during the self-test: its full-speed step has no limit on purpose). 1.1.7 review: also read the
@@ -954,6 +1194,7 @@ class Throttle:
                 "stopped_by_throttle": self.stopped_by_throttle, "cap": self._cap_view(tc),
                 "smart_need_idle_s": self.state.get("smart_need"),
                 "unit": "miner", "threads": self.threads, "check": dict(self.check), "selftest": self.selftest,
+                "full_threads": self.__dict__.get("full_threads"), "steady_threads": self.__dict__.get("ours"),
                 "resume_in_s": (max(0, int(tc.get("resume_after_s", 60) - (time.time() - self.clear_since)))
                                 if self.paused and self.clear_since else None)}
 

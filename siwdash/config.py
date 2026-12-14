@@ -73,6 +73,11 @@ DEFAULTS = {
             {"enabled": False, "start": "09:00", "end": "18:00", "profile": "eco", "days": [0, 1, 2, 3, 4]},
         ],
         "min_level": 15,               # the miner's share never goes below this while mining
+        # 2.0.5 (owner 2026-12-14): under a cap, run fewer miner threads steadily instead of all threads stop-and-go
+        # (changes the miner's thread count when the time window's cap changes; her own count comes back after)
+        "steady_threads": True,
+        # 2.0.5 opt-in: Windows maximum processor state 99 % (CPU boost off) during the schedule windows, restored after
+        "boost_off_in_schedule": False,
         "pause_level": 1,              # CPU level kept while paused (node stays connected)
         "pause_method": "quota",       # quota | stop (stop frees RAM, restarted by the throttle only)
         "down_interval_s": 15,

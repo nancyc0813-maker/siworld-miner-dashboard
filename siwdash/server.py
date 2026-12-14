@@ -267,7 +267,7 @@ def make_handler(cfg, col):
                     if not math.isfinite(v):
                         raise ValueError("min_free_ram_gib must be a number")
                     tc["min_free_ram_gib"] = max(0.0, min(64.0, v))
-                for k in ("enabled", "idle_only", "low_priority", "huge_pages"):
+                for k in ("enabled", "idle_only", "low_priority", "huge_pages", "steady_threads", "boost_off_in_schedule"):
                     if k in body:
                         tc[k] = bool(body[k])
                 if body.get("profile") in ("smart", "max", "balanced", "eco", "custom", "pause"):

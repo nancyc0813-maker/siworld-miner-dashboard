@@ -177,6 +177,14 @@ NOTES = [
         "en": {"changes": ['When the miner is not mining, the top of the Overview page says why and what to do (for example you pressed Stop, an overheat pause, syncing, no node connection, not enough memory); when it is stopped you can press "Start mining" right there.', 'Uninstalling cleans up: it stops the miner, removes the temperature component this tool installed and restores .wslconfig (values you set yourself are kept).', 'Safer updates: a new version can go to chosen PCs first; if the new version does not start normally within 15 minutes after an update, it goes back to the previous version by itself and does not install that version again.'],
                "todo": ['Nothing. Your settings are unchanged.']},
     }),
+    ("2.0.5", {
+        "zh": {"changes": ['均速：設了上限（例如晚上 50%）時，礦工改用較少線程一直穩定跑，不再全部線程跑一下停一下；同樣的 CPU 用量，算力明顯變高。只在時段上限改變時換一次線程（礦工重啟 1–2 分鐘），時段結束自動換回你自己的設定。', '新選項「排程時段關閉 CPU 加速」（預設關，在進階設定裡）：排程時段 CPU 溫度穩、風扇安靜，時段結束自動改回原本的電源設定。', '移除面板或解除安裝時，會把線程數和電源設定改回原本的值。'],
+               "todo": ['不用做任何事。有開讓位上限的電腦，礦工會在時段開始時自動換一次線程。']},
+        "zh-CN": {"changes": ['均速：设了上限（例如晚上 50%）时，矿工改用较少线程一直稳定跑，不再全部线程跑一下停一下；同样的 CPU 用量，算力明显变高。只在时段上限改变时换一次线程（矿工重启 1–2 分钟），时段结束自动换回你自己的设置。', '新选项「排程时段关闭 CPU 加速」（默认关，在高级设置里）：排程时段 CPU 温度稳、风扇安静，时段结束自动改回原本的电源设置。', '移除面板或卸载时，会把线程数和电源设置改回原本的值。'],
+                  "todo": ['不用做任何事。有开让位上限的电脑，矿工会在时段开始时自动换一次线程。']},
+        "en": {"changes": ['Steady speed: under a cap (for example 50 % at night) the miner runs fewer threads all the time instead of all threads stopping and starting; the same CPU use gives clearly more hashrate. Threads change only when the time window\'s cap changes (the miner restarts for 1-2 minutes); your own setting comes back when the window ends.', 'New option "CPU boost off during schedule windows" (off by default, in Advanced): steadier CPU temperature and a quieter fan in the windows; your power setting comes back when the window ends.', 'Removing the dashboard or uninstalling puts the thread count and the power setting back.'],
+               "todo": ['Nothing. On PCs with a cap, the miner changes its threads once when the window starts.']},
+    }),
 ]
 
 # Installs from before this note existed recorded nothing: treat them as coming from the last release without it.

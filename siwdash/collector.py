@@ -184,6 +184,8 @@ class Collector:
         self.throttle.dry = miner.demo
         # 2.0.3 (audit H3): nothing in the dashboard starts a miner the user stopped
         self.throttle.may_start = lambda: str(self.store.kv_get("user_stopped") or "0") != "1"
+        self.throttle.set_threads = lambda v: self.control("threads", v, source="steady")
+        self.throttle.job_busy = lambda: bool(self.miner.job and self.miner.job.get("state") == "running")
         self._pid = None
         self.wallet = wallet_mod.WalletServer(cfg, os.path.join(cfg.data_dir, "official-wallet"))
         self.wallet_lock = threading.Lock()
@@ -580,6 +582,9 @@ class Collector:
         elif self.store.kv_get("h0_since"):
             self.store.kv_set("h0_since", 0)   # height moved, or the miner is not running
         th = (st or {}).get("threads")
+        thr = getattr(self, "throttle", None)
+        if thr is not None and getattr(thr, "ours", None) and getattr(thr, "full_threads", None):
+            th = thr.full_threads        # 2.0.5 steady speed: judge her own setting, not the fewer threads it runs
         rec = ((st or {}).get("hardware") or {}).get("recommended_threads")
         l3 = l3_cache_kib()
         fit = max(1, l3 // 2048) if l3 else None
@@ -832,8 +837,10 @@ class Collector:
         st = (self.snapshot.get("status") or {})
         max_threads = (st.get("hardware") or {}).get("maximum_threads")
         ok, msg = self.miner.control(action, value, max_threads=max_threads)
-        if ok and action == "threads" and source != "auto":
+        if ok and action == "threads" and source not in ("auto", "steady"):
             self.store.kv_set("auto_tune", "done")     # 2.0.3 (audit M3): never overwrite a value the user chose
+        if ok and action == "threads" and source != "steady" and getattr(self, "throttle", None) is not None:
+            self.throttle.user_set_threads(value)      # 2.0.5: her own choice is her full speed from now on
         if ok and action == "service" and value == "stop" and getattr(self, "throttle", None) is not None:
             # (audit H3a) a stop by the user also ends an overheat stop-pause: cooling down must not start it again
             self.throttle.stopped_by_throttle = False
