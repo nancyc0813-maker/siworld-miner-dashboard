@@ -988,6 +988,17 @@ pub fn uninstall(remove_everything: bool, quiet: bool) -> String {
         msg.push_str("已退出礦池並改回你自己的收款地址。");
     }
     if !st.distro.is_empty() {
+        // 2.0.5: give back what the dashboard's "steady speed" / "CPU boost off" changed (the miner's own thread
+        // count, the Windows maximum processor state) before it goes; the dashboard is stopped first so it cannot
+        // change them again meanwhile
+        let r = wsl_as(
+            &st.distro,
+            &st.user,
+            &["bash", "-c", "export XDG_RUNTIME_DIR=/run/user/$(id -u); systemctl --user stop siworld-dashboard.service 2>/dev/null; cd \"$HOME/.local/share/siworld-dashboard/app\" 2>/dev/null && timeout 420 python3 -m siwdash.restore; true"],
+            480,
+        );
+        log(&format!("uninstall: restore: {}", r.text.trim()));
+        msg.push_str(&restore_power_plan(&r.text));
         // stop and disable both services; a miner process left over without systemd is ended too
         let _ = wsl_as(
             &st.distro,
@@ -1023,6 +1034,28 @@ pub fn uninstall(remove_everything: bool, quiet: bool) -> String {
     let _ = std::fs::remove_file(common::state_path());
     msg.push_str("錢包備份資料夾沒有刪除。");
     msg
+}
+
+/// `BOOST_RESTORE:<plan GUID>:<ac>:<dc>` from siwdash.restore = it could not reach Windows from WSL: put the user's
+/// maximum processor state back into that power plan here. Returns a note for the user (empty when nothing to do).
+fn restore_power_plan(out: &str) -> String {
+    for line in out.lines() {
+        let Some(rest) = line.trim().strip_prefix("BOOST_RESTORE:") else { continue };
+        let parts: Vec<&str> = rest.split(':').collect();
+        if parts.len() != 3 { continue; }
+        let guid_ok = parts[0].len() == 36 && parts[0].chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+        let val = |v: &str| v.parse::<u32>().ok().filter(|n| *n <= 100);
+        let (Some(ac), Some(dc)) = (val(parts[1]), val(parts[2])) else { continue };
+        if !guid_ok { continue; }
+        const SUB: &str = "54533251-82be-4824-96c1-47b60b740d00"; // SUB_PROCESSOR
+        const SET: &str = "bc5038f7-23e0-4960-96da-33abaf5935ec"; // PROCTHROTTLEMAX
+        let a = run("powercfg.exe", &["/setacvalueindex", parts[0], SUB, SET, &ac.to_string()], None, &[], 30).code;
+        let d = run("powercfg.exe", &["/setdcvalueindex", parts[0], SUB, SET, &dc.to_string()], None, &[], 30).code;
+        let _ = run("powercfg.exe", &["/setactive", "SCHEME_CURRENT"], None, &[], 30);
+        log(&format!("uninstall: power plan {} maximum processor state back to {ac}/{dc}: {a}/{d}", parts[0]));
+        return if a == 0 && d == 0 { "已把 CPU 加速設定改回原本的值。".into() } else { String::new() };
+    }
+    String::new()
 }
 
 // ---------- CPU temperature component (siwdash/wintemp) ----------
