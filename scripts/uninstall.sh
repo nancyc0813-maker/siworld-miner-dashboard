@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # Removes the dashboard service and program files. Keeps config + history unless --purge.
-# Never touches the miner, its service, its data or any wallet files.
+# Never touches the miner's data or any wallet files; only gives back the thread count the dashboard changed (2.0.5).
 set -euo pipefail
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/siworld-dashboard"
 CONFDIR="${XDG_CONFIG_HOME:-$HOME/.config}/siworld-dashboard"
 UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/siworld-dashboard.service"
+# 2.0.5: give back the miner's own thread count and the Windows power setting if the dashboard changed them
+if [ -d "$DATA/app/siwdash" ]; then
+  command -v systemctl >/dev/null && systemctl --user stop siworld-dashboard.service 2>/dev/null || true
+  (cd "$DATA/app" && timeout 420 python3 -m siwdash.restore) || true
+fi
 if command -v systemctl >/dev/null; then
   systemctl --user disable --now siworld-dashboard.service 2>/dev/null || true
 fi
