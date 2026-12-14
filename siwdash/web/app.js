@@ -351,7 +351,9 @@ function renderMined(blocks, eco) {
     setText('#fastNeed', bytes(hw.fast_memory_bytes));
     setText('#hugeMem', (sys.proc || {}).huge_pages_bytes == null ? NA() : bytes(sys.proc.huge_pages_bytes));
     const rx = $('#rxTag'); rx.textContent = st.randomx_mode ? 'RandomX ' + st.randomx_mode.toUpperCase() + (st.randomx_preference ? ' · pref ' + st.randomx_preference : '') : NA(); rx.className = 'tag ' + (st.randomx_mode === 'fast' ? 'good' : st.randomx_mode ? 'warn' : '');
-    setText('#threads', st.threads == null ? NA() : st.threads + (hw.maximum_threads ? ' / ' + hw.maximum_threads : ''));
+    // 2.0.5 steady speed: under a cap fewer threads run; her own setting stays what she chose
+    const own = ownThreads(s);
+    setText('#threads', st.threads == null ? NA() : (own !== st.threads ? t('thr_steady', { n: st.threads, f: own }) : st.threads + (hw.maximum_threads ? ' / ' + hw.maximum_threads : '')));
     setText('#uptime', dur(s.uptime_ms != null ? s.uptime_ms / 1000 : null));
     setText('#watchdog', st.watchdog_restarts == null ? NA() : st.watchdog_restarts);
 
@@ -364,7 +366,7 @@ function renderMined(blocks, eco) {
     });
     const sl = $('#thrSlider');
     if (hw.maximum_threads) sl.max = hw.maximum_threads;
-    if (!S.thrDirty) { sl.value = st.threads || hw.recommended_threads || 1; }
+    if (!S.thrDirty) { sl.value = ownThreads(s) || hw.recommended_threads || 1; }
     updSlider();
     $('#thrHint').textContent = hw.recommended_threads ? t('recommended', { r: hw.recommended_threads, p: hw.physical_cores ?? '?', m: hw.maximum_threads }) : '';
     if (S.rxSel == null) S.rxSel = st.randomx_preference || 'auto';
@@ -533,14 +535,17 @@ function renderMined(blocks, eco) {
     el.querySelector('[data-r=apply]').onclick = onApply;
     el.querySelector('[data-r=keep]').onclick = () => { setDismissed(key, sugg); if (onKeep) onKeep(); el.hidden = true; };
   }
+  // the user's own thread setting (2.0.5: while steady speed runs fewer threads, hers is full_threads)
+  function ownThreads(s) { const th = s.throttle || {}; return (th.steady_threads && th.full_threads) || (s.status || {}).threads; }
   function renderRec(s) {
     const r = s.recommend || {}, st = s.status || {}, jobBusy = s.job && s.job.state === 'running';
     const th = r.threads;
-    recBox($('#thrRec'), 'recThr', th && th.value, st.threads,
+    const ownThr = ownThreads(s);
+    recBox($('#thrRec'), 'recThr', th && th.value, ownThr,
       th ? esc(t('rec_threads', { v: th.value, why: th.why === 'cache' ? t('rec_threads_cache', { l3: th.l3_mib }) : t('rec_threads_official') })) : '',
       () => { if (!jobBusy) control('threads', String(th.value), t('thr_fix', { r: th.value }), t('thr_fix_body')); },
       // the cache banner says the same thing: keeping mine hides both
-      () => { try { localStorage.setItem('siwdash.keepThreads', st.threads + '/' + (th.fit ?? th.value)); } catch (e) { /* ignore */ } });
+      () => { try { localStorage.setItem('siwdash.keepThreads', ownThr + '/' + (th.fit ?? th.value)); } catch (e) { /* ignore */ } });
     const rx = r.randomx;
     recBox($('#rxRec'), 'recRx', rx && rx.value, st.randomx_mode, rx ? esc(t('rec_rx', { v: String(rx.value).toUpperCase() })) : '',
       () => { if (!jobBusy) control('randomx', rx.value, t('confirm_rx', { v: rx.value }), t('confirm_cfg_b')); });
@@ -716,9 +721,9 @@ function renderMined(blocks, eco) {
   });
   $('#thLegend').innerHTML = '<span><i style="background:#22e5ff"></i><b data-i18n="th_cpu_series"></b></span><span><i style="background:#ff9b3d"></i><b data-i18n="th_others_series"></b></span><span><i style="background:#3dff9e"></i><b data-i18n="th_level_series"></b></span>';
   const RS_BAD = new Set(['cpu_hot', 'gpu_hot', 'ram_low']);
-  const RS_GOOD = new Set(['full_power', 'cap', 'idle_boost', 'user_active_share', 'light_use', 'user_busy']);
+  const RS_GOOD = new Set(['full_power', 'cap', 'steady', 'own_setting', 'idle_boost', 'user_active_share', 'light_use', 'user_busy']);
   const CFG_LBL = { custom_cap: 'f_custom_cap', smart_active_cap: 'f_smart_active', smart_idle_cap: 'f_smart_idle', smart_idle_s: 'f_smart_idle_s',
-    huge_pages: 'f_huge', enabled: 'enabled', profile: 'sched_profile', schedule: 'schedule' };
+    huge_pages: 'f_huge', steady_threads: 'f_steady', boost_off_in_schedule: 'f_boost_off', enabled: 'enabled', profile: 'sched_profile', schedule: 'schedule' };
   function cfgVal(k, v) {
     if (v === true) return '✓'; if (v === false) return '✗'; if (v == null) return '—';
     if (k === 'profile') return tf('p_' + v, String(v).toUpperCase());
@@ -733,7 +738,9 @@ function renderMined(blocks, eco) {
     }
     const a = tf('a_' + d.action, d.action);
     const r = (d.reason || '').split(',').filter(Boolean).map(x => tf('rs_' + x, x)).join(' · ');
-    const lvl = d.to === undefined ? '' : (d.to === null ? ' → ' + t('unlimited') : ' → ' + d.to + '%');
+    // 2.0.5: thread changes show counts (6 → 3), the boost switch shows on/off, not a %
+    const lvl = d.action === 'threads' ? ' ' + d.from + ' → ' + d.to : d.action === 'boost' ? ' → ' + (d.to === 'off' ? '✗' : '✓')
+      : d.to === undefined ? '' : (d.to === null ? ' → ' + t('unlimited') : ' → ' + d.to + '%');
     // 2.0.3 (audit): a failed step (stop, start, drop-in) is shown, not only kept in the raw event
     const bad = d.how && /fail|kept stopped/.test(d.how) ? ' · ⚠ ' + d.how : '';
     return a + lvl + (r ? ' · ' + r : '') + (d.text ? ' · ' + d.text : '') + bad;
