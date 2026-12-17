@@ -294,7 +294,7 @@ function renderMined(blocks, eco) {
     setText('#netHr', hps(pub.network_hashrate != null ? pub.network_hashrate : pub.network_hashrate_observed));  // same number as siworld.io (2^256 / target / 300 s)
     // siworld.io numbers older than 5 minutes (site down or slow): grey them and say how old they are
     const pubOld = s.public_age_s != null && s.public_age_s > 300;
-    ['#netHr', '#avgBlock'].forEach(id => { const el = $(id); if (el) { el.classList.toggle('stale', pubOld); el.title = pubOld ? t('pub_stale', { m: Math.round(s.public_age_s / 60) }) : ''; } });
+    ['#netHr', '#avgBlock'].forEach(id => { const el = $(id); if (el) { el.classList.toggle('stale', pubOld); el.title = pubOld ? t('pub_stale', { m: Math.round(s.public_age_s / 60) }) : (s.public_source === 'local' ? t('pub_local', { n: s.local_window_blocks || '' }) : ''); } });
 
     // hunt
     const est = eco.estimate;
@@ -308,7 +308,8 @@ function renderMined(blocks, eco) {
     FX.ring($('#luck'), prob || 0, { width: 10, pad: 10, colors: ['#3dff9e', '#ffd84d', '#ff4fd8'] }, C.ring);
     setText('#luckPct', prob == null ? '—' : Math.max(0, Math.min(100, Math.round(prob * 100))) + '%');
     $('#shareLine').textContent = (est && est.network_share != null ? t('share', { p: (est.network_share * 100).toFixed(2) }) : (s.public_enabled ? (s.public_error ? t('public_err') : '') : t('public_off')))
-      + (pubOld ? ' · ' + t('pub_stale', { m: Math.round(s.public_age_s / 60) }) : '');
+      + (pubOld ? ' · ' + t('pub_stale', { m: Math.round(s.public_age_s / 60) }) : '')
+      + (s.public_source === 'local' ? ' · ' + t('pub_local', { n: s.local_window_blocks || '' }) : '');
 
     // earnings
     const b = eco.block || {};

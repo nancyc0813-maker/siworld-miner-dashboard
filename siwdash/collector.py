@@ -9,7 +9,7 @@ import subprocess
 import time
 import urllib.request
 
-from . import __version__, economics, parsers, why
+from . import __version__, economics, localstats, parsers, why
 from .alerts import Alerts, is_wsl
 from .throttle import Throttle
 from .winmetrics import MachineMetrics
@@ -160,6 +160,17 @@ class Collector:
         self.snapshot = {}
         self.public = {"stats": None, "blocks": [], "error": None, "fetched": None}
         self.local_blocks = collections.deque(maxlen=400)  # accepted block times seen by this node
+        # 2.0.6: keep network numbers when siworld.io is down. The last good siworld.io reading survives a restart
+        # (shown with its age), and the node's own cumulative work gives a local estimate (localstats.py).
+        self.work_samples = []
+        try:
+            ws = self.store.kv_get("work_samples") or []
+            self.work_samples = [list(x) for x in ws if isinstance(x, (list, tuple)) and len(x) == 3][-80:]
+            pc = self.store.kv_get("public_cache") or {}
+            if isinstance(pc, dict) and isinstance(pc.get("stats"), dict) and pc.get("fetched"):
+                self.public = {"stats": pc["stats"], "blocks": [], "error": None, "fetched": float(pc["fetched"])}
+        except Exception:  # noqa: BLE001 - an old or damaged value only means no head start
+            pass
         self._pow_prev = None        # (run_id, pow_attempts, ts) for the effective hashrate
         # stops of the miner (any phase other than mining while running), last hour: (start_ms, end_ms, block_came)
         self.stops = collections.deque(maxlen=600)
@@ -278,6 +289,10 @@ class Collector:
                     except Exception:  # noqa: BLE001
                         blocks = self.public.get("blocks") or []
                     self.public = {"stats": stats, "blocks": blocks, "error": None, "fetched": time.time()}
+                    try:
+                        self.store.kv_set("public_cache", {"stats": stats, "fetched": self.public["fetched"]})
+                    except Exception:  # noqa: BLE001
+                        pass
                 except Exception as e:  # noqa: BLE001
                     self.public["error"] = "%s: %s" % (type(e).__name__, str(e)[:160])
                 self.broadcast("chain", self.public_view())
@@ -287,6 +302,35 @@ class Collector:
         stats, blocks = self.miner.demo_public_stats()
         self.public = {"stats": stats, "blocks": blocks, "error": None, "fetched": time.time()}
         self.broadcast("chain", self.public_view())
+
+    PUBLIC_FRESH_S = 600   # siworld.io numbers older than this give way to the local node's own estimate
+
+    def _network_stats(self, node):
+        """-> (stats, source). source: "siworld" (fresh or the last good reading when no local estimate exists yet)
+        or "local" (siworld.io failing or older than 10 minutes, estimate from this node's chain)."""
+        try:
+            if node and node.get("height") is not None and node.get("cumulative_work") is not None:
+                if localstats.add_sample(self.work_samples, node.get("height"), node.get("cumulative_work"),
+                                         node.get("updated_unix_ms") or int(time.time() * 1000)):
+                    self.store.kv_set("work_samples", self.work_samples)
+        except Exception:  # noqa: BLE001
+            pass
+        pub = self.public.get("stats") or {}
+        fetched = self.public.get("fetched")
+        fresh = bool(pub) and fetched and (time.time() - fetched) <= self.PUBLIC_FRESH_S
+        if fresh or self.miner.demo:
+            return pub, "siworld"
+        try:
+            bt = {b["height"]: b["ts"] for b in self.local_blocks if b.get("height") is not None and b.get("ts")}
+            loc = localstats.estimate(self.work_samples, bt, pub.get("target_interval_seconds") or 300)
+        except Exception:  # noqa: BLE001
+            loc = None
+        if loc:
+            for k in ("holder_pool_atoms", "voyager_blocks", "holder_blocks"):   # only siworld.io knows these
+                if pub.get(k) is not None:
+                    loc[k] = pub[k]
+            return loc, "local"
+        return pub, ("siworld" if pub else None)
 
     def public_view(self):
         p = dict(self.public)
@@ -382,7 +426,7 @@ class Collector:
                 self.miner.level_factor = 0.02 if th.paused else (1.0 if th.level is None else min(1.0, th.level / 83.0))
         except Exception as e:  # noqa: BLE001
             self.throttle.last_error = "%s: %s" % (type(e).__name__, e)
-        stats = self.public.get("stats") or {}
+        stats, pub_source = self._network_stats(node)
         local_h = (st or {}).get("local_height")
         tips = [x for x in (stats.get("height"), node.get("peer_tip"), local_h) if x is not None]
         tip = max(tips) if tips else None
@@ -429,7 +473,8 @@ class Collector:
             "public": {k: stats.get(k) for k in ("network_hashrate", "network_hashrate_observed", "average_block_seconds",
                                                   "expected_hashes_per_block", "holder_pool_atoms", "voyager_blocks",
                                                   "holder_blocks", "target_interval_seconds", "as_of")} if stats else None,
-            "public_error": self.public.get("error"), "public_enabled": bool(self.cfg["public_stats"].get("enabled") or self.miner.demo),
+            "public_error": self.public.get("error"), "public_source": pub_source,
+            "local_window_blocks": stats.get("window_blocks") if pub_source == "local" else None, "public_enabled": bool(self.cfg["public_stats"].get("enabled") or self.miner.demo),
             "economics": {"estimate": est, "block": {k: v / economics.ATOMS if isinstance(v, int) and k not in ("available_at",) else v for k, v in vb.items()},
                           "next_change": economics.next_subsidy_change(height_now), "blocks": blocks,
                           "matured_sip": sum(b["available_sip"] for b in blocks if b["blocks_left"] == 0),
@@ -437,7 +482,7 @@ class Collector:
                           "maturity_blocks": economics.MATURITY_BLOCKS},
             "hr_avg_1h": hr_avg_1h, "hr_avg_1h_n": n1, "hr_avg_24h": hr_avg_24h,
             "hr_eff_1h": eff_1h, "hr_eff_24h": eff_24h, "stops_1h": self.stops_view(),
-            "public_age_s": (int(time.time() - self.public["fetched"]) if self.public.get("fetched") else None),
+            "public_age_s": (int(time.time() - self.public["fetched"]) if (self.public.get("fetched") and pub_source == "siworld") else None),
             "uptime_ms": (int(time.time() * 1000) - started) if started else None,
             "job": self.miner.job, "intentional_stop": time.time() < self.intentional_until,
             "user_stopped": str(self.store.kv_get("user_stopped") or "0") == "1",
