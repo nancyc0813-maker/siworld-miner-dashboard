@@ -1,0 +1,22 @@
+{
+ "base": "2.0.5",
+ "patch": 1,
+ "commit": "bec5b53f8047cf70af4fd9116fa4cd16444fc9b0",
+ "files": {
+  "siwdash/localstats.py": "a91fe089e2d0feeb5b018481b8fd4b1babec817431e909dba5b4c03a6c78366f",
+  "siwdash/collector.py": "5ecb9786453961270c9bf39be5deae51627e3373a93f9ddfc7d37d516c6606d6",
+  "siwdash/web/app.js": "0a5012392f9c3c98c05e7fb2fee4282723e685dedff15708bcc721d99434e958",
+  "siwdash/web/i18n.js": "3747456ef60422bb7b7296e75b6b6168472605d75dd75cf88452c368346b81cc"
+ },
+ "notes": {
+  "zh": [
+   "官網數據連不上時，全網算力、平均出塊、預期出塊改用本機節點自己收到的區塊估算，不再顯示 n/a；工具重開後也沿用上次抓到的官網數據。"
+  ],
+  "zh-CN": [
+   "官网数据连不上时，全网算力、平均出块、预期出块改用本机节点自己收到的区块估算，不再显示 n/a；工具重开后也沿用上次抓到的官网数据。"
+  ],
+  "en": [
+   "When siworld.io is unreachable, network hashrate, block time and expected blocks are estimated from this PC's own node instead of n/a; the last siworld.io reading is kept across restarts."
+  ]
+ }
+}
