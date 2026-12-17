@@ -761,6 +761,13 @@ class Throttle:
             if not self.paused and now - self.last_change >= tc.get("down_interval_s", 15):
                 self._pause(reasons)
             elif self.paused:
+                if {"cpu_hot", "gpu_hot"} & set(reasons) and not self.stopped_by_throttle and not self.dry \
+                        and now - self.__dict__.get("_hot_stop_try", 0) >= 300:
+                    # an overheat pause made with the old tiny quota (before this update, or a stop that failed):
+                    # stop the miner now so its watchdog cannot restart it hot; retried at most every 5 minutes
+                    self._hot_stop_try = now
+                    self._pause(reasons)
+                    return
                 self._pause_reasons = reasons
                 self._save_pause()
         elif self.paused:
@@ -1127,8 +1134,17 @@ class Throttle:
 
     def _pause(self, reasons):
         tc = self.tc()
-        if tc.get("pause_method") == "stop" and not self.dry:
-            rc, out = _run(["systemctl", "--user", "stop", self.unit], timeout=330)
+        # 2.0.5 patch 2 (owner 2026-12-17): an OVERHEAT pause stops the miner instead of a tiny CPU quota. Starved
+        # at ~1 %, the official miner's own five-minute PoW watchdog called it stalled and restarted it (18:47 pause,
+        # 18:54 restart), and the restart refills RandomX at full speed - heat while the CPU is already too hot.
+        # Stopped, it uses no CPU at all; _resume starts it again once the CPU has cooled (a user stop still wins).
+        hot = bool({"cpu_hot", "gpu_hot"} & set(reasons or []))
+        try:
+            unit = self.unit
+        except Exception:  # noqa: BLE001 - no unit known: the quota pause below still protects
+            unit = None
+        if (tc.get("pause_method") == "stop" or hot) and unit and not self.dry:
+            rc, out = _run(["systemctl", "--user", "stop", unit], timeout=330)
             self.stopped_by_throttle = rc == 0
             how = "systemctl stop" if rc == 0 else "stop failed: " + out[:120]
         else:
