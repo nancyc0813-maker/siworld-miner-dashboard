@@ -137,6 +137,11 @@ pub fn parse_running(text: &str) -> Option<Vec<String>> {
     )
 }
 
+/// `wsl -l -q` (installed distros) names ours: WSL answered with a real list, not with an error text.
+pub fn wsl_answers(listing: &str, distro: &str) -> bool {
+    parse_running(listing).map_or(false, |names| names.iter().any(|n| n.eq_ignore_ascii_case(distro)))
+}
+
 pub fn wsl_works() -> bool {
     wsl(&["--status"], 30).code == 0 || wsl(&["-l", "-q"], 30).code == 0
 }
@@ -769,7 +774,7 @@ fn ensure_mining(distro: &str, user: &str) {
     let o = wsl_as(
         distro,
         user,
-        &["bash", "-c", "export XDG_RUNTIME_DIR=/run/user/$(id -u); systemctl --user enable --now siworld-miner.service >/dev/null 2>&1; systemctl --user is-active siworld-miner.service"],
+        &["bash", "-c", &format!("rm -f \"$HOME/{CLOSED_MARK}\"; export XDG_RUNTIME_DIR=/run/user/$(id -u); systemctl --user enable --now siworld-miner.service >/dev/null 2>&1; systemctl --user is-active siworld-miner.service")],
         90,
     );
     log(&format!("ensure mining: {} {}", o.code, o.text));
@@ -898,8 +903,11 @@ pub fn shutdown_wanted(running_after: Option<&[String]>) -> bool {
 pub fn close_wsl(st: &State) -> String {
     let t = wsl(&["--terminate", &st.distro], 60);
     let running = running_distros();
-    let mut out = format!("terminate {}={} still running: {:?}", st.distro, t.code, running);
-    if shutdown_wanted(running.as_deref()) {
+    // 2.0.8: an error text from wsl.exe has no distro names in it and would read as "nothing is running". Shut the
+    // whole VM down only when WSL demonstrably answers: its list of installed distros names ours.
+    let answers = wsl_answers(&wsl(&["-l", "-q"], 30).text, &st.distro);
+    let mut out = format!("terminate {}={} still running: {:?} wsl answers: {}", st.distro, t.code, running, answers);
+    if answers && shutdown_wanted(running.as_deref()) {
         let s = wsl(&["--shutdown"], 60);
         out.push_str(&format!(" shutdown={}", s.code));
     }

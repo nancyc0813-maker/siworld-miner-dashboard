@@ -1093,13 +1093,14 @@ fn close_everything(app: &AppHandle) {
         close_refused(app, "正在安裝或更新，現在還不能關閉。請幾分鐘後再關一次。");
         return;
     }
-    let _work = work; // kept until the app exits
+    let work_guard = work; // kept until the app exits
     let release = BusyRelease;
     let st = common::load_state();
     if st.installed && !st.distro.is_empty() {
         let closed = win::close_services(&st);
         if closed == win::Closed::UpdateRunning {
             drop(release);
+            drop(work_guard); // the message box below can stay open for hours: background work must not wait for it
             close_refused(app, "官方礦工正在更新，現在還不能關閉。請幾分鐘後再關一次。");
             return;
         }
@@ -1479,6 +1480,14 @@ mod tests {
         assert_eq!(parse_running("沒有執行中的發行版。\n"), Some(vec![]));
         assert_eq!(parse_running("timed out after 30s"), None);
         assert_eq!(parse_running("cannot start wsl.exe: not found"), None);
+        // 2.0.8: the whole VM is shut down only when WSL's own list of installed distros names ours
+        use crate::win::wsl_answers;
+        assert!(wsl_answers("Ubuntu\ndocker-desktop\n", "Ubuntu"));
+        assert!(wsl_answers("ubuntu\n", "Ubuntu"));
+        assert!(!wsl_answers("存取被拒。\nError code: Wsl/Service/E_ACCESSDENIED\n", "Ubuntu"));
+        assert!(!wsl_answers("", "Ubuntu"));
+        assert!(!wsl_answers("timed out after 30s", "Ubuntu"));
+        assert!(!wsl_answers("docker-desktop\n", "Ubuntu"));
     }
 
     #[test]

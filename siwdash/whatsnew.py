@@ -193,6 +193,14 @@ NOTES = [
         "en": {"changes": ['Closing the tool really closes it: the window\'s X asks once. "Yes" stops mining and shuts down the WSL it mines in, so the tool uses nothing on the PC; mining starts again when you open the tool (not at sign-in). "No" closes only the window and keeps mining in the background, as before. "Quit" in the tray icon menu also closes everything.', 'Fixed: after you pressed Stop, a finished automatic official-miner update started the miner again. A miner you stopped now stays stopped until you press Start.'],
                "todo": ['Nothing. To keep mining in the background, answer "No" when you close the window.']},
     }),
+    ("2.0.8", {
+        "zh": {"changes": ['關掉工具時更穩：官方礦工正在更新而不能關時，背景的自動檢查不再跟著卡住；WSL 回報錯誤時不會把電腦上其他的 WSL（例如 Docker）一起關掉；重新打開工具後一定會把礦工啟動。'],
+               "todo": ['不用做任何事。']},
+        "zh-CN": {"changes": ['关掉工具时更稳：官方矿工正在更新而不能关时，后台的自动检查不再跟着卡住；WSL 报错时不会把电脑上其他的 WSL（例如 Docker）一起关掉；重新打开工具后一定会把矿工启动。'],
+                  "todo": ['不用做任何事。']},
+        "en": {"changes": ['Closing the tool is more robust: when the official miner is updating and the tool cannot close yet, background checks no longer wait for the message box; when WSL answers with an error, other WSL systems on the PC (Docker, for example) are not shut down; opening the tool again always starts the miner.'],
+               "todo": ['Nothing to do.']},
+    }),
 ]
 
 # Installs from before this note existed recorded nothing: treat them as coming from the last release without it.

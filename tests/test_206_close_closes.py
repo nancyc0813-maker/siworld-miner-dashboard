@@ -93,10 +93,31 @@ class CloseEverything(unittest.TestCase):
         closing = fn_body(self.lib, "close_everything")
         flag, lock, services = closing.find("CLOSING_ALL.swap(true, SeqCst)"), closing.find("WSL_WORK.try_lock()"), closing.find("win::close_services(&st)")
         self.assertTrue(0 <= flag < lock < services)
-        self.assertIn("let _work = work;", closing)                    # kept until the app exits
+        self.assertIn("let work_guard = work;", closing)               # kept until the app exits
         self.assertIn("drop(work); // never across the wait", self.lib)
         start = self.lib[self.lib.index("held to the end: a close that comes right after the start"):][:400]
         self.assertTrue(0 <= start.find("wsl_work()") < start.find("restart_keepalive(") < start.find("resume_after_close("))
+
+    def test_a_refused_close_does_not_keep_background_work_waiting(self):
+        # 2.0.8: "the official miner is updating" is a message box that can stay open for hours; the lock that every
+        # background job waits for is given back before it is shown, in both refusals
+        closing = fn_body(self.lib, "close_everything")
+        update = closing[closing.index("win::Closed::UpdateRunning"):]
+        self.assertTrue(0 <= update.find("drop(work_guard);") < update.find("close_refused("))
+        busy = closing[closing.index("if !got"):closing.index("let work_guard = work;")]
+        self.assertTrue(0 <= busy.find("drop(work);") < busy.find("close_refused("))
+
+    def test_wsl_goes_down_only_when_wsl_answers_with_our_distro(self):
+        # 2.0.8: an error text from wsl.exe has no names in it and read as "nothing else runs" (Docker would go down)
+        close = fn_body(self.win, "close_wsl")
+        self.assertIn('wsl_answers(&wsl(&["-l", "-q"], 30).text, &st.distro)', close)
+        self.assertIn("if answers && shutdown_wanted(running.as_deref())", close)
+        self.assertIn("eq_ignore_ascii_case(distro)", fn_body(self.win, "wsl_answers"))
+
+    def test_opening_again_removes_the_marker_before_it_starts_the_miner(self):
+        # 2.0.8: if the first removal timed out (cold WSL), "enable --now" was refused by the condition, silently
+        start = fn_body(self.win, "ensure_mining")
+        self.assertTrue(0 <= start.find('rm -f \\"$HOME/{CLOSED_MARK}\\"') < start.find("enable --now siworld-miner.service"))
 
     def test_a_second_launch_during_closing_does_not_cancel_closed(self):
         run = self.lib[self.lib.index("pub fn run()"):]
@@ -147,7 +168,7 @@ class CloseEverything(unittest.TestCase):
     def test_never_in_the_middle_of_an_install_or_update(self):
         closing = fn_body(self.lib, "close_everything")
         self.assertIn("BUSY.compare_exchange(false, true", closing)
-        busy = closing[closing.index("if !got"):closing.index("let _work = work;")]
+        busy = closing[closing.index("if !got"):closing.index("let work_guard = work;")]
         self.assertIn("close_refused", busy)
         self.assertNotIn("app.exit", busy)           # it used to quit while mining went on: say so and stay instead
         refused = fn_body(self.lib, "close_refused")
@@ -156,7 +177,7 @@ class CloseEverything(unittest.TestCase):
 
     def test_release_notes_say_it_in_three_languages(self):
         from siwdash import whatsnew, __version__
-        self.assertEqual(__version__, "2.0.7")
+        self.assertEqual(__version__, "2.0.8")
         with open(os.path.join(ROOT, "siwdash", "whatsnew.py"), encoding="utf-8") as f:
             src = f.read()
         entry = src[src.index('("2.0.7", {'):]
