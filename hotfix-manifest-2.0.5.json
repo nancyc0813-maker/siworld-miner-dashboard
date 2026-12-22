@@ -1,31 +1,25 @@
 {
  "base": "2.0.5",
- "patch": 3,
- "commit": "2874e633d9ed21887555c6a6492f60706890fefe",
+ "patch": 4,
+ "commit": "85e6c55b33e2e2806eae6d5303f874288714b222",
  "files": {
   "siwdash/localstats.py": "a91fe089e2d0feeb5b018481b8fd4b1babec817431e909dba5b4c03a6c78366f",
-  "siwdash/collector.py": "5ecb9786453961270c9bf39be5deae51627e3373a93f9ddfc7d37d516c6606d6",
+  "siwdash/collector.py": "0c9578bef33f4f49f42dc6e47d093419ecf9c871ee2d5ad3e5585e2cd00c0072",
   "siwdash/throttle.py": "376a735c95b6984f1350e646abe19508c8c683fe95796ba7a257434bb37d4a13",
   "siwdash/parsers.py": "d0ba6da934158bea7871fbd43623774a5b94a869ca5f8172e3a9decc21536c98",
   "siwdash/autoupdate.py": "2001eafaf93630f26c88d66326d9a624c565a7f9e0276a0079a135e0d8850122",
   "siwdash/web/app.js": "0a5012392f9c3c98c05e7fb2fee4282723e685dedff15708bcc721d99434e958",
-  "siwdash/web/i18n.js": "3747456ef60422bb7b7296e75b6b6168472605d75dd75cf88452c368346b81cc"
+  "siwdash/web/i18n.js": "601a9d6227043ce5035fb69e88e2e5db8b42ff4aa3daff6beae74ea9384adb8a"
  },
  "notes": {
   "zh": [
-   "官網數據連不上時，全網算力、平均出塊、預期出塊改用本機節點估算，不再顯示 n/a。",
-   "CPU 過熱時改成直接停礦工、降溫後自動再開。",
-   "支援官方礦工 0.1.2：讀取礦工自己的出塊統計；官方出新礦工後一小時內自動更新。"
+   "修正：按了「停止」之後，官方礦工自動更新做完又把礦工啟動。現在你按過停止，礦工就會一直停著，直到你自己按「啟動」。"
   ],
   "zh-CN": [
-   "官网数据连不上时，全网算力、平均出块、预期出块改用本机节点估算，不再显示 n/a。",
-   "CPU 过热时改成直接停矿工、降温后自动再开。",
-   "支持官方矿工 0.1.2：读取矿工自己的出块统计；官方出新矿工后一小时内自动更新。"
+   "修正：按了「停止」之后，官方矿工自动更新做完又把矿工启动。现在你按过停止，矿工就会一直停着，直到你自己按「启动」。"
   ],
   "en": [
-   "When siworld.io is unreachable, network hashrate, block time and expected blocks are estimated from this PC's own node instead of showing n/a.",
-   "On CPU overheat the miner is now stopped and started again once it has cooled.",
-   "Supports official miner 0.1.2: reads the miner's own block accounting; a new official miner is installed within the hour."
+   "Fixed: after you pressed Stop, a finished automatic official-miner update started the miner again. A miner you stopped now stays stopped until you press Start."
   ]
  }
 }
