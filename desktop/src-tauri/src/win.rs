@@ -85,6 +85,12 @@ fn wsl_as(distro: &str, user: &str, cmd: &[&str], timeout_s: u64) -> Out {
     wsl(&a, timeout_s)
 }
 
+/// A multi-line script as the Linux user, fed through stdin (no Windows command-line quoting of newlines or quotes).
+fn bash_user(distro: &str, user: &str, script: &str, timeout_s: u64) -> Out {
+    let a = ["-d", distro, "-u", user, "--cd", "~", "--exec", "bash", "-s"];
+    run("wsl.exe", &a, Some(script.replace("\r\n", "\n").as_bytes()), &[], timeout_s)
+}
+
 fn bash_root(distro: &str, script: &str, args: &[&str], timeout_s: u64) -> Out {
     let mut a = vec!["-d", distro, "-u", "root", "--exec", "bash", "-s", "--"];
     a.extend_from_slice(args);
@@ -805,34 +811,88 @@ pub fn start_keepalive(distro: &str, user: &str) -> Option<Child> {
         .stderr(Stdio::null())
         .spawn()
         .ok();
+    // 2.0.6: the app is open again: whatever "close everything" blocked may start again
+    let _ = wsl_as(distro, user, &["bash", "-c", &format!("rm -f \"$HOME/{CLOSED_MARK}\"")], 60);
     let _ = wsl_as(distro, user, &["bash", ".local/share/siworld-dashboard/app/scripts/wsl-start.sh"], 60);
     child
 }
 
-/// 2.0.6 (owner 2026-12-23: "closing the tool closes it"): nothing of this tool keeps running. Order matters: the
-/// dashboard first (it would report the stopped miner as a fault), then the miner (stopped, not disabled: opening the
-/// app again mines again unless the user had pressed Stop), then the keep-alive that holds WSL open. Our own distro is
-/// shut down at once; a reused distro is the user's and is left to WSL, which closes it once nothing else uses it.
-pub const CLOSE_SCRIPT: &str = "export XDG_RUNTIME_DIR=/run/user/$(id -u); \
-    systemctl --user stop siworld-dashboard.service 2>/dev/null; \
-    systemctl --user stop siworld-miner.service 2>/dev/null; \
-    echo closed miner=$(systemctl --user is-active siworld-miner.service 2>/dev/null) dashboard=$(systemctl --user is-active siworld-dashboard.service 2>/dev/null)";
+/// 2.0.6 (owner 2026-12-23: "closing the tool closes everything: no mining, no resources"). Inside WSL, in this order:
+///   * an official-miner update that is running is not cut off: say so and leave everything as it is;
+///   * a marker file plus a systemd condition on both units: while the marker is there nothing can start the miner or
+///     the dashboard again (a WSL start by another program, a finished update, a manual start). Opening the app
+///     removes the marker;
+///   * the dashboard stops first (it would report the stopped miner as a fault), then the miner (stopped, not
+///     disabled: opening the app mines again unless the user had pressed Stop);
+///   * the Windows "maximum processor state" goes back if the dashboard had lowered it for a schedule window;
+///   * the keep-alive that holds WSL open ends.
+pub const CLOSED_MARK: &str = ".local/share/siworld-dashboard/closed-by-user";
+pub const CLOSE_SCRIPT: &str = r#"export XDG_RUNTIME_DIR=/run/user/$(id -u)
+D="$HOME/.local/share/siworld-dashboard"
+if systemctl --user list-units 'siworld-miner-update-*' --state=active,activating --no-legend 2>/dev/null | grep -q .; then echo CLOSE_UPDATE_RUNNING; exit 0; fi
+mkdir -p "$D" && : > "$D/closed-by-user"
+for u in siworld-miner siworld-dashboard; do
+  mkdir -p "$HOME/.config/systemd/user/$u.service.d"
+  printf '[Unit]\nConditionPathExists=!%%h/.local/share/siworld-dashboard/closed-by-user\n' > "$HOME/.config/systemd/user/$u.service.d/90-siwdash-closed.conf"
+done
+systemctl --user daemon-reload 2>/dev/null
+systemctl --user stop siworld-dashboard.service 2>/dev/null
+systemctl --user stop siworld-miner.service 2>/dev/null
+( cd "$D/app" 2>/dev/null && SIWDASH_RESTORE_ONLY=boost timeout 60 python3 -m siwdash.restore ) 2>/dev/null || true
+pkill -u "$(id -u)" -f '^/usr/bin/sleep 3153600007$' 2>/dev/null
+echo closed miner=$(systemctl --user is-active siworld-miner.service 2>/dev/null) dashboard=$(systemctl --user is-active siworld-dashboard.service 2>/dev/null)
+"#;
 
-pub fn close_everything(st: &State) -> String {
-    // a miner can take a minute or two to stop cleanly (systemd waits for it)
-    let o = wsl_as(&st.distro, &st.user, &["bash", "-c", CLOSE_SCRIPT], 400);
-    let _ = wsl(&["-d", &st.distro, "-u", "root", "--exec", "pkill", "-f", &format!("sleep {KEEPALIVE_SECS}")], 30);
-    let mut out = o.text.lines().map(|l| l.trim()).filter(|l| l.starts_with("closed ")).last().unwrap_or("no answer from WSL").to_string();
-    if terminates_distro(&st.distro) {
-        let t = wsl(&["--terminate", NEW_DISTRO], 60);
-        out.push_str(&format!(" terminate={}", t.code));
-    }
-    out
+/// What the script inside WSL answered.
+#[derive(Debug, PartialEq)]
+pub enum Closed {
+    /// an official-miner update is running: nothing was changed, try again in a few minutes
+    UpdateRunning,
+    /// both services are stopped; the text is for the log
+    Done(String),
+    /// WSL did not answer (it may be off already): go on and shut it down
+    NoAnswer,
 }
 
-/// Only the distro this app created is shut down; a distro the app reused belongs to the user.
-pub fn terminates_distro(distro: &str) -> bool {
-    distro == NEW_DISTRO
+pub fn parse_closed(out: &str) -> Closed {
+    let lines: Vec<&str> = out.lines().map(|l| l.trim()).collect();
+    if lines.iter().any(|l| *l == "CLOSE_UPDATE_RUNNING") {
+        return Closed::UpdateRunning;
+    }
+    match lines.iter().rev().find(|l| l.starts_with("closed ")) {
+        Some(l) => Closed::Done(l.to_string()),
+        None => Closed::NoAnswer,
+    }
+}
+
+/// Step 1 of closing: stop everything of ours inside WSL. Returns what happened and a note for the log.
+pub fn close_services(st: &State) -> Closed {
+    // a miner can take a minute or two to stop cleanly (systemd waits for it)
+    let o = bash_user(&st.distro, &st.user, CLOSE_SCRIPT, 400);
+    let note = restore_power_plan(&o.text);
+    if !note.is_empty() {
+        log(&format!("close: {note}"));
+    }
+    parse_closed(&o.text)
+}
+
+/// WSL is shut down as a whole only when no other distro is running (Docker Desktop and the like keep theirs).
+pub fn shutdown_wanted(running_after: &[String]) -> bool {
+    running_after.is_empty()
+}
+
+/// Step 2 of closing, the very last thing before the app exits: the distro that mined is shut down (the owner's rule:
+/// closed means no resources; whatever else runs inside that distro ends with it), then WSL itself when no other
+/// distro is running. Returns a line for the log.
+pub fn close_wsl(st: &State) -> String {
+    let t = wsl(&["--terminate", &st.distro], 60);
+    let running = running_distros();
+    let mut out = format!("terminate {}={} still running: {:?}", st.distro, t.code, running);
+    if shutdown_wanted(&running) {
+        let s = wsl(&["--shutdown"], 60);
+        out.push_str(&format!(" shutdown={}", s.code));
+    }
+    out
 }
 
 /// Opening the app again after "close = everything off": mine again, unless the user had pressed Stop (or the
@@ -1052,7 +1112,7 @@ pub fn uninstall(remove_everything: bool, quiet: bool) -> String {
         let _ = wsl_as(
             &st.distro,
             &st.user,
-            &["bash", "-c", "export XDG_RUNTIME_DIR=/run/user/$(id -u); systemctl --user disable --now siworld-miner.service siworld-dashboard.service 2>/dev/null; pkill -u \"$(id -u)\" -f '/\\.local/bin/siworld-miner( |$)' 2>/dev/null; true"],
+            &["bash", "-c", "export XDG_RUNTIME_DIR=/run/user/$(id -u); systemctl --user disable --now siworld-miner.service siworld-dashboard.service 2>/dev/null; rm -f \"$HOME/.local/share/siworld-dashboard/closed-by-user\" \"$HOME/.config/systemd/user/siworld-miner.service.d/90-siwdash-closed.conf\" \"$HOME/.config/systemd/user/siworld-dashboard.service.d/90-siwdash-closed.conf\"; pkill -u \"$(id -u)\" -f '/\\.local/bin/siworld-miner( |$)' 2>/dev/null; true"],
             120,
         );
         // our keep-alive (it kept WSL, and with it a miner, running until the next restart)

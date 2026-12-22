@@ -173,7 +173,7 @@ fn diag_info() -> (bool, String) {
 }
 
 fn run_diagnosis() -> diag::Diagnosis {
-    if BUSY.load(std::sync::atomic::Ordering::SeqCst) {
+    if closing() || BUSY.load(std::sync::atomic::Ordering::SeqCst) {
         return diag::Diagnosis { code: "not_installed".into(), title: "正在安裝或修復".into(), detail: "安裝／修復進行中，完成後再檢查。".into(), ..Default::default() };
     }
     let mut st = common::load_state();
@@ -935,6 +935,7 @@ async fn uninstall(app: AppHandle, remove_everything: bool) -> String {
 
 // ---------- 2.0.6 (owner 2026-12-23): closing the tool closes it ----------
 /// The window's X asks once what to do; the tray's "quit" closes everything without asking.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum CloseChoice {
     /// stop mining, stop the dashboard, let WSL go: nothing runs until the user opens the app again
@@ -944,9 +945,11 @@ enum CloseChoice {
     Cancel,
 }
 
-const CLOSE_QUESTION: &str = "要完全關閉 SIWORLD 礦機嗎？\n\n「是」：停止挖礦，背景全部關閉。下次自己打開才會再挖。\n「否」：只關視窗，繼續在背景挖礦。\n「取消」：回到視窗。";
+#[cfg_attr(not(windows), allow(dead_code))]
+const CLOSE_QUESTION: &str = "要完全關閉 SIWORLD 礦機嗎？\n\n「是」：停止挖礦，挖礦用的 WSL 也一起關閉，不再佔用電腦。下次打開工具才會再挖。\n「否」：只關視窗，繼續在背景挖礦。\n「取消」：回到視窗。";
 
 /// X asks only when something of ours runs in the background; during setup or an update it hides as before.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn close_asks(installed: bool, busy: bool) -> bool {
     installed && !busy
 }
@@ -957,6 +960,7 @@ fn skip_background_start(background: bool, bg_off: bool) -> bool {
 }
 
 /// The answer of the Yes / No / Cancel box (Windows ids: 6 = Yes, 7 = No, anything else = Cancel or closed).
+#[cfg_attr(not(windows), allow(dead_code))]
 fn close_choice(answer: i32) -> CloseChoice {
     match answer {
         6 => CloseChoice::Everything,
@@ -997,10 +1001,42 @@ fn on_close_clicked(app: &AppHandle) {
     }
 }
 
-/// Stop mining, stop the dashboard, end the keep-alive (our own distro is shut down), remember it, quit.
+/// True from the moment "close everything" starts: every background loop that talks to WSL stands still, so nothing
+/// wakes WSL up again behind the shutdown.
+static CLOSING_ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn closing() -> bool {
+    CLOSING_ALL.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(windows)]
+fn tell(text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST};
+    let w16 = |t: &str| t.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (text, title) = (w16(text), w16("SIWORLD 礦機"));
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST) };
+}
+
+/// Closing could not be done now (an install, an app update or an official-miner update is at work): everything stays
+/// as it was, the tray icon comes back and the user is told why.
+#[cfg(windows)]
+fn close_refused(app: &AppHandle, why: &str) {
+    CLOSING_ALL.store(false, std::sync::atomic::Ordering::SeqCst);
+    if let Some(t) = app.tray_by_id("tray") {
+        let _ = t.set_visible(true);
+    }
+    log(&format!("close refused: {why}"));
+    tell(why);
+}
+
+/// Stop mining, stop the dashboard, block every restart, shut the mining distro (and WSL when nothing else runs in
+/// it) down, remember it, quit. Nothing of this tool uses the PC afterwards until the user opens the app again.
 #[cfg(windows)]
 fn close_everything(app: &AppHandle) {
     use std::sync::atomic::Ordering::SeqCst;
+    if CLOSING_ALL.swap(true, SeqCst) {
+        return; // already closing
+    }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
     }
@@ -1018,25 +1054,30 @@ fn close_everything(app: &AppHandle) {
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
     if !got {
-        log("close: an install or update is running, the background is left as it is");
-        app.exit(0);
+        close_refused(app, "正在安裝或更新，現在還不能關閉。請幾分鐘後再關一次。");
         return;
     }
+    let release = BusyRelease;
     let st = common::load_state();
     if st.installed && !st.distro.is_empty() {
+        let closed = win::close_services(&st);
+        if closed == win::Closed::UpdateRunning {
+            drop(release);
+            close_refused(app, "官方礦工正在更新，現在還不能關閉。請幾分鐘後再關一次。");
+            return;
+        }
         if let Some(mut c) = app.state::<Runtime>().keepalive.lock().unwrap().take() {
             let _ = c.kill();
         }
-        let r = win::close_everything(&st);
         let mut s = common::load_state();
         s.bg_off = true;
         common::save_state(&s);
-        log(&format!("closed by the user: everything off ({r})"));
-        // for the record: WSL closes a distro about 15 s after its last user; one that stays up is used by
-        // something else on this PC (a terminal, an editor, Docker), not by this tool
-        std::thread::sleep(std::time::Duration::from_secs(25));
-        log(&format!("after closing: distros still running: {:?}", win::running_distros()));
+        log(&format!("closed by the user: everything off ({closed:?})"));
+        // the very last step: once WSL is down nothing here may talk to it again
+        log(&format!("closed by the user: {}", win::close_wsl(&st)));
     }
+    // closed by the user shortly after an update: the guard must not take that for a version that fails to start
+    mark_healthy();
     app.exit(0);
 }
 
@@ -1090,6 +1131,9 @@ pub fn run() {
     let reopened = common::load_state().bg_off;
     if skip_background_start(background, reopened) {
         log("background start skipped: the app was closed by the user (it starts again when the user opens it)");
+        // an update guard that started us is waiting for "started OK": staying closed on purpose is not a failed
+        // start (without the mark it would call this version bad and put the previous one back)
+        mark_healthy();
         return;
     }
     if reopened {
@@ -1101,6 +1145,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             // A second launch (desktop icon, RunOnce --resume, autostart) just brings this window back.
+            if closing() {
+                return; // this copy is shutting everything down and exits in a moment: do not show it again
+            }
             show_main(app);
             if argv.iter().any(|a| a == "--resume" || a == "--auto") {
                 let _ = app.emit("resume", ());
@@ -1135,6 +1182,9 @@ pub fn run() {
             // pool: retry undelivered leaves and report work every 10 minutes (returns at once when solo)
             std::thread::spawn(|| loop {
                 std::thread::sleep(std::time::Duration::from_secs(600));
+                if closing() {
+                    continue;
+                }
                 let _ = std::panic::catch_unwind(pool_report_once);
             });
             log(&format!("app {} start (background={background}, resume={resume})", env!("CARGO_PKG_VERSION")));
@@ -1201,6 +1251,9 @@ pub fn run() {
                     let ha = app.handle().clone();
                     std::thread::spawn(move || loop {
                         std::thread::sleep(std::time::Duration::from_secs(180 + jitter_s()));
+                        if closing() {
+                            continue;
+                        }
                         // this version runs and its updater is alive: the update guard waits for this mark
                         mark_healthy();
                         // hold BUSY from the check until the installer takes over (or the update fails), so the
@@ -1227,6 +1280,10 @@ pub fn run() {
                         let mut failures: u32 = 0;
                         let mut last_ok: Option<std::time::Instant> = None;
                         loop {
+                            if closing() {
+                                std::thread::sleep(std::time::Duration::from_secs(5));
+                                continue;
+                            }
                             let mut wait = DASHBOARD_SYNC_S;
                             let st = common::load_state();
                             // read the version without holding BUSY (wsl can take a while)
@@ -1273,6 +1330,9 @@ pub fn run() {
                     let h = app.handle().clone();
                     std::thread::spawn(move || {
                         let rt = h.state::<Runtime>();
+                        if closing() {
+                            return;
+                        }
                         restart_keepalive(&rt, &st.distro, &st.user);
                         if rt.reopened {
                             win::resume_after_close(&st);
@@ -1363,6 +1423,20 @@ mod tests {
         assert!(!super::skip_background_start(false, true));
         assert!(!super::skip_background_start(true, false));
         assert!(super::CLOSE_QUESTION.contains("停止挖礦") && super::CLOSE_QUESTION.contains("繼續在背景挖礦"));
+        assert!(!super::closing());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_the_close_script_answered() {
+        use crate::win::{parse_closed, shutdown_wanted, Closed};
+        assert_eq!(parse_closed("noise\nCLOSE_UPDATE_RUNNING\n"), Closed::UpdateRunning);
+        assert_eq!(parse_closed("warn\nclosed miner=inactive dashboard=inactive\n"), Closed::Done("closed miner=inactive dashboard=inactive".into()));
+        assert_eq!(parse_closed(""), Closed::NoAnswer);
+        assert_eq!(parse_closed("wsl: error"), Closed::NoAnswer);
+        // WSL as a whole goes down only when no other distro is left running
+        assert!(shutdown_wanted(&[]));
+        assert!(!shutdown_wanted(&["docker-desktop".to_string()]));
     }
 
     #[test]

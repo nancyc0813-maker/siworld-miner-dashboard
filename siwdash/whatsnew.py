@@ -186,11 +186,11 @@ NOTES = [
                "todo": ['Nothing. On PCs with a cap, the miner changes its threads once when the window starts.']},
     }),
     ("2.0.6", {
-        "zh": {"changes": ['關掉工具就是真的關掉：按視窗右上角的 X 會問一次。選「是」＝停止挖礦、背景全部關閉，之後要自己打開工具才會再挖，開機也不會自己在背景啟動；選「否」＝只關視窗，繼續在背景挖礦（跟以前一樣）。右下角圖示的「結束程式」也是完全關閉。', '修正：你按了「停止」之後，官方礦工自動更新做完又把礦工啟動。現在你按過停止，礦工就會一直停著，直到你自己按「啟動」。'],
+        "zh": {"changes": ['關掉工具就是真的關掉：按視窗右上角的 X 會問一次。選「是」＝停止挖礦，挖礦用的 WSL 也一起關閉，不再佔用電腦；之後打開工具才會再挖，開機也不會自己在背景啟動；選「否」＝只關視窗，繼續在背景挖礦（跟以前一樣）。右下角圖示的「結束程式」也是完全關閉。', '修正：你按了「停止」之後，官方礦工自動更新做完又把礦工啟動。現在你按過停止，礦工就會一直停著，直到你自己按「啟動」。'],
                "todo": ['不用做任何事。想讓它繼續在背景挖，關視窗時選「否」。']},
-        "zh-CN": {"changes": ['关掉工具就是真的关掉：按窗口右上角的 X 会问一次。选「是」＝停止挖矿、后台全部关闭，之后要自己打开工具才会再挖，开机也不会自己在后台启动；选「否」＝只关窗口，继续在后台挖矿（跟以前一样）。右下角图标的「结束程序」也是完全关闭。', '修正：你按了「停止」之后，官方矿工自动更新做完又把矿工启动。现在你按过停止，矿工就会一直停着，直到你自己按「启动」。'],
+        "zh-CN": {"changes": ['关掉工具就是真的关掉：按窗口右上角的 X 会问一次。选「是」＝停止挖矿，挖矿用的 WSL 也一起关闭，不再占用电脑；之后打开工具才会再挖，开机也不会自己在后台启动；选「否」＝只关窗口，继续在后台挖矿（跟以前一样）。右下角图标的「结束程序」也是完全关闭。', '修正：你按了「停止」之后，官方矿工自动更新做完又把矿工启动。现在你按过停止，矿工就会一直停着，直到你自己按「启动」。'],
                   "todo": ['不用做任何事。想让它继续在后台挖，关窗口时选「否」。']},
-        "en": {"changes": ['Closing the tool really closes it: the window\'s X asks once. "Yes" stops mining and closes everything in the background; mining starts again only when you open the tool yourself (not at sign-in). "No" closes only the window and keeps mining in the background, as before. "Quit" in the tray icon menu also closes everything.', 'Fixed: after you pressed Stop, a finished automatic official-miner update started the miner again. A miner you stopped now stays stopped until you press Start.'],
+        "en": {"changes": ['Closing the tool really closes it: the window\'s X asks once. "Yes" stops mining and shuts down the WSL it mines in, so the tool uses nothing on the PC; mining starts again when you open the tool (not at sign-in). "No" closes only the window and keeps mining in the background, as before. "Quit" in the tray icon menu also closes everything.', 'Fixed: after you pressed Stop, a finished automatic official-miner update started the miner again. A miner you stopped now stays stopped until you press Start.'],
                "todo": ['Nothing. To keep mining in the background, answer "No" when you close the window.']},
     }),
 ]

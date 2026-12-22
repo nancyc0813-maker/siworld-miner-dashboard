@@ -15,6 +15,9 @@ if command -v systemctl >/dev/null; then
 fi
 rm -f "$UNIT"
 rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/siworld-miner.service.d"   # the dashboard's drop-in (not the miner)
+# 2.0.6: the "closed by the user" block (marker + unit conditions) goes too, or the miner could not be started by hand
+rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/siworld-dashboard.service.d"
+rm -f "$HOME/.local/share/siworld-dashboard/closed-by-user"
 command -v systemctl >/dev/null && systemctl --user daemon-reload 2>/dev/null || true
 rm -rf "$DATA/app"
 if [ "${1:-}" = "--purge" ]; then

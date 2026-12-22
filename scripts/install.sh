@@ -160,6 +160,8 @@ miner_soft_fail() {
 # unit that was enabled when this script stopped it and is disabled now was stopped by the user in the meantime.
 miner_restart_wanted() {
   [ "${RESTART_MINER:-0}" = 1 ] || return 1
+  # 2.0.6: the desktop app was closed by the user ("close = everything off"): nothing starts until it is opened again
+  [ ! -e "$HOME/.local/share/siworld-dashboard/closed-by-user" ] || return 1
   if [ "${WAS_ENABLED:-}" != disabled ] && [ "$(systemctl --user is-enabled siworld-miner.service 2>/dev/null || true)" = disabled ]; then
     return 1
   fi

@@ -76,6 +76,12 @@ class DashboardKeepsTheUsersStop(unittest.TestCase):
         self.assertFalse(c._enforce_user_stop(DISABLED_RUNNING, now=1000))
         self.assertEqual(events, [])
 
+    def test_the_poll_loop_really_calls_it(self):
+        import inspect
+        src = inspect.getsource(Collector.record)
+        clear, enforce = src.find("self._clear_user_stop(svc)"), src.find("self._enforce_user_stop(svc)")
+        self.assertTrue(0 <= clear < enforce, "record() must enforce the user's stop right after the clear check")
+
     def test_the_timeline_has_words_for_it(self):
         with open(os.path.join(ROOT, "siwdash", "web", "i18n.js"), encoding="utf-8") as f:
             self.assertEqual(len(re.findall(r'\bev_user_stop_enforced:"', f.read())), 3)
@@ -94,7 +100,7 @@ esac
 class UpdaterKeepsTheUsersStop(unittest.TestCase):
     """The decision install.sh takes before it starts a miner it had stopped for an update."""
 
-    def decide(self, restart, was, now):
+    def decide(self, restart, was, now, closed=False):
         with open(os.path.join(ROOT, "scripts", "install.sh"), encoding="utf-8") as f:
             m = re.search(r"^miner_restart_wanted\(\) \{\n.*?^\}\n", f.read(), re.S | re.M)
         self.assertIsNotNone(m, "install.sh has no miner_restart_wanted()")
@@ -107,7 +113,11 @@ class UpdaterKeepsTheUsersStop(unittest.TestCase):
                 f.write(now)
             script = "set -euo pipefail\n%s\nRESTART_MINER=%s; WAS_ENABLED=%s\nif miner_restart_wanted; then echo START; else echo HOLD; fi\n" % (
                 m.group(0), restart, was)
-            env = {"PATH": d + os.pathsep + os.environ["PATH"], "STATE": os.path.join(d, "state"), "CALLS": os.path.join(d, "calls")}
+            if closed:      # 2.0.6: the desktop app was closed by the user ("close = everything off")
+                os.makedirs(os.path.join(d, ".local", "share", "siworld-dashboard"))
+                open(os.path.join(d, ".local", "share", "siworld-dashboard", "closed-by-user"), "w").close()
+            env = {"PATH": d + os.pathsep + os.environ["PATH"], "STATE": os.path.join(d, "state"),
+                   "CALLS": os.path.join(d, "calls"), "HOME": d}
             p = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(p.returncode, 0, p.stderr)
             return p.stdout.strip()
@@ -123,6 +133,9 @@ class UpdaterKeepsTheUsersStop(unittest.TestCase):
     def test_a_unit_that_was_already_disabled_is_started_again(self):
         # it ran although disabled before the update (an old install): nothing says the user stopped it since
         self.assertEqual(self.decide("1", "disabled", "disabled"), "START")
+
+    def test_a_closed_app_keeps_the_miner_stopped(self):
+        self.assertEqual(self.decide("1", "enabled", "enabled", closed=True), "HOLD")
 
     def test_a_miner_this_script_did_not_stop_is_never_started(self):
         self.assertEqual(self.decide("0", "enabled", "enabled"), "HOLD")

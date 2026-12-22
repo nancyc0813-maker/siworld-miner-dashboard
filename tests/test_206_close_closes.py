@@ -29,10 +29,13 @@ class CloseEverything(unittest.TestCase):
     def setUp(self):
         self.lib, self.win, self.common = read("lib.rs"), read("win.rs"), read("common.rs")
 
-    def test_the_close_script_stops_the_dashboard_then_the_miner(self):
-        m = re.search(r'pub const CLOSE_SCRIPT: &str = "(.*?)";', self.win, re.S)
+    def script(self):
+        m = re.search(r'pub const CLOSE_SCRIPT: &str = r#"(.*?)"#;', self.win, re.S)
         self.assertIsNotNone(m)
-        s = m.group(1)
+        return m.group(1)
+
+    def test_the_close_script_stops_the_dashboard_then_the_miner(self):
+        s = self.script()
         d, mi = s.find("stop siworld-dashboard.service"), s.find("stop siworld-miner.service")
         self.assertTrue(0 <= d < mi, "the dashboard must stop first (it would report the stopped miner as a fault)")
         # stopped, never disabled: a disabled unit means "the user pressed Stop" and would not mine after reopening
@@ -42,13 +45,59 @@ class CloseEverything(unittest.TestCase):
         # the same search finds "disable" where it belongs, so the assertion above can fail
         self.assertIn("disable --now siworld-miner.service", self.win)
 
-    def test_only_our_own_distro_is_shut_down(self):
-        body = fn_body(self.win, "close_everything")
-        self.assertIn("terminates_distro(&st.distro)", body)
-        self.assertIn('"--terminate", NEW_DISTRO', body)
-        self.assertNotIn("--shutdown", body)                     # never every distro on the PC (Docker, dev setups)
-        self.assertIn("distro == NEW_DISTRO", fn_body(self.win, "terminates_distro"))
-        self.assertIn("KEEPALIVE_SECS", body)                    # the keep-alive that holds WSL open ends too
+    def test_nothing_can_start_them_again_until_the_app_is_opened(self):
+        s = self.script()
+        mark, stop = s.find(': > "$D/closed-by-user"'), s.find("systemctl --user stop")
+        self.assertTrue(0 <= mark < stop, "the block must be in place before anything is stopped")
+        self.assertIn("ConditionPathExists=!%%h/.local/share/siworld-dashboard/closed-by-user", s)
+        self.assertIn("for u in siworld-miner siworld-dashboard", s)
+        self.assertIn("daemon-reload", s)
+        # opening the app removes the block before it starts the dashboard
+        ka = fn_body(self.win, "start_keepalive")
+        self.assertTrue(0 <= ka.find("CLOSED_MARK") < ka.find("wsl-start.sh"))
+        # the official-miner updater does not start a miner behind the block either
+        with open(os.path.join(ROOT, "scripts", "install.sh"), encoding="utf-8") as f:
+            self.assertIn('[ ! -e "$HOME/.local/share/siworld-dashboard/closed-by-user" ] || return 1', f.read())
+
+    def test_a_running_official_miner_update_is_not_cut_off(self):
+        s = self.script()
+        chk = s.find("CLOSE_UPDATE_RUNNING")
+        self.assertTrue(0 <= chk < s.find("closed-by-user\""), "checked before anything is changed")
+        closing = fn_body(self.lib, "close_everything")
+        refused = closing[closing.index("win::Closed::UpdateRunning"):]
+        self.assertLess(refused.find("close_refused"), refused.find("bg_off = true"))
+
+    def test_the_keep_alive_ends_without_killing_the_script_itself(self):
+        # pkill -f matches command lines: the pattern is anchored so the bash running this script is not a match
+        self.assertIn("pkill -u \"$(id -u)\" -f '^/usr/bin/sleep 3153600007$'", self.script())
+        self.assertIn('const KEEPALIVE_SECS: &str = "3153600007"', self.win)
+        self.assertIn('"/usr/bin/sleep", KEEPALIVE_SECS', self.win)
+
+    def test_the_power_setting_goes_back_but_threads_stay(self):
+        self.assertIn("SIWDASH_RESTORE_ONLY=boost", self.script())
+        self.assertIn("restore_power_plan(&o.text)", fn_body(self.win, "close_services"))
+
+    def test_wsl_is_shut_down_last_and_only_whole_when_nothing_else_runs(self):
+        body = fn_body(self.win, "close_wsl")
+        t, sh = body.find('"--terminate", &st.distro'), body.find('"--shutdown"')
+        self.assertTrue(0 <= t < sh)
+        self.assertIn("shutdown_wanted(&running)", body)
+        self.assertIn("running_after.is_empty()", fn_body(self.win, "shutdown_wanted"))
+        closing = fn_body(self.lib, "close_everything")
+        self.assertTrue(closing.find("bg_off = true") < closing.find("win::close_wsl(&st)") < closing.find("app.exit(0)"))
+        self.assertNotIn("sleep(std::time::Duration::from_secs(25))", closing)
+
+    def test_background_loops_stand_still_while_closing(self):
+        self.assertGreaterEqual(self.lib.count("if closing()"), 5)   # update, dashboard sync, pool, keep-alive, 2nd launch
+        self.assertIn("if closing() || BUSY.load", fn_body(self.lib, "run_diagnosis"))
+        self.assertIn("CLOSING_ALL.swap(true, SeqCst)", fn_body(self.lib, "close_everything"))
+
+    def test_the_update_guard_is_not_fooled_by_a_deliberate_close(self):
+        closing = fn_body(self.lib, "close_everything")
+        self.assertTrue(0 <= closing.rfind("mark_healthy()") < closing.rfind("app.exit(0)"))
+        run = self.lib[self.lib.index("pub fn run()"):]
+        skip = run[run.index("skip_background_start(background, reopened)"):][:700]
+        self.assertTrue(0 <= skip.find("mark_healthy()") < skip.find("return;"))
 
     def test_x_asks_and_quit_closes_everything(self):
         handler = self.lib[self.lib.index(".on_window_event("):]
@@ -64,7 +113,7 @@ class CloseEverything(unittest.TestCase):
         self.assertRegex(self.common, r"pub bg_off: bool")
         closing = fn_body(self.lib, "close_everything")
         self.assertIn("s.bg_off = true", closing)
-        self.assertIn("win::close_everything(&st)", closing)
+        self.assertIn("win::close_services(&st)", closing)
         run = self.lib[self.lib.index("pub fn run()"):]
         skip, builder = run.find("skip_background_start(background, reopened)"), run.find("tauri::Builder::default()")
         self.assertTrue(0 < skip < builder, "the autostart must stop before the app (and WSL) is started")
@@ -80,8 +129,12 @@ class CloseEverything(unittest.TestCase):
     def test_never_in_the_middle_of_an_install_or_update(self):
         closing = fn_body(self.lib, "close_everything")
         self.assertIn("BUSY.compare_exchange(false, true", closing)
-        busy_exit = closing[closing.index("if !got"):closing.index("let st = common::load_state()")]
-        self.assertNotIn("win::close_everything", busy_exit)
+        busy = closing[closing.index("if !got"):closing.index("let release = BusyRelease")]
+        self.assertIn("close_refused", busy)
+        self.assertNotIn("app.exit", busy)           # it used to quit while mining went on: say so and stay instead
+        refused = fn_body(self.lib, "close_refused")
+        self.assertIn("CLOSING_ALL.store(false", refused)
+        self.assertIn("set_visible(true)", refused)
 
     def test_release_notes_say_it_in_three_languages(self):
         from siwdash import whatsnew, __version__

@@ -27,8 +27,11 @@ def main():
         print("[siwdash] restore: no dashboard data, nothing to put back")
         return 0
     store = Store(db)
+    # 2.0.6: the desktop app closing everything only needs the Windows power setting back; the miner's threads stay
+    # as they are (the dashboard goes on from there when the app is opened again)
+    only_boost = os.environ.get("SIWDASH_RESTORE_ONLY") == "boost"
     st = _kv(store, "steady_threads") or {}
-    if st.get("ours") and st.get("full_value"):
+    if not only_boost and st.get("ours") and st.get("full_value"):
         from .miner import RealMiner
         m = RealMiner(cfg)
         steps = m._config_steps(["config", "threads", str(st["full_value"])])
