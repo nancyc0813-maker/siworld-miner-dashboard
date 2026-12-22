@@ -56,6 +56,8 @@ def parse_status_json(text):
         "randomx_reason": raw.get("randomx_selection_reason"),
         "miner_rss_bytes": _num(raw.get("miner_rss_bytes")),
         "session_mined_blocks": _num(raw.get("session_mined_blocks")),
+        # miner 0.1.2+: the node's own count of expected hits / blocks produced, accepted, discarded (passed through as is)
+        "mining_accounting": raw.get("mining_accounting") if isinstance(raw.get("mining_accounting"), dict) else None,
         "session_last_mined_height": _num(raw.get("session_last_mined_height")),
         "last_mined_unix_ms": _num(raw.get("last_mined_unix_ms")),
         "watchdog_restarts": _num(raw.get("watchdog_restarts")),

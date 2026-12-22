@@ -17,8 +17,8 @@ import urllib.request
 
 # the official Linux miner is listed on mining.html (moved from sivault.html on 2026-12-09); read both
 PAGES = ("https://siworld.io/mining.html", "https://siworld.io/sivault.html")
-FIRST_CHECK_S = 600
-INTERVAL_S = 6 * 3600
+FIRST_CHECK_S = 120     # 2 minutes after the dashboard starts (was 10)
+INTERVAL_S = 3600        # then every hour (was 6 h): a new official miner arrives the same hour
 
 
 def _vt(v):
