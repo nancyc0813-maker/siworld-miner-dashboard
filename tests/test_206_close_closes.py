@@ -81,16 +81,35 @@ class CloseEverything(unittest.TestCase):
         body = fn_body(self.win, "close_wsl")
         t, sh = body.find('"--terminate", &st.distro'), body.find('"--shutdown"')
         self.assertTrue(0 <= t < sh)
-        self.assertIn("shutdown_wanted(&running)", body)
-        self.assertIn("running_after.is_empty()", fn_body(self.win, "shutdown_wanted"))
+        self.assertIn("shutdown_wanted(running.as_deref())", body)
         closing = fn_body(self.lib, "close_everything")
         self.assertTrue(closing.find("bg_off = true") < closing.find("win::close_wsl(&st)") < closing.find("app.exit(0)"))
         self.assertNotIn("sleep(std::time::Duration::from_secs(25))", closing)
 
-    def test_background_loops_stand_still_while_closing(self):
-        self.assertGreaterEqual(self.lib.count("if closing()"), 5)   # update, dashboard sync, pool, keep-alive, 2nd launch
-        self.assertIn("if closing() || BUSY.load", fn_body(self.lib, "run_diagnosis"))
-        self.assertIn("CLOSING_ALL.swap(true, SeqCst)", fn_body(self.lib, "close_everything"))
+    def test_background_work_cannot_undo_the_shutdown(self):
+        # every job that talks to WSL holds WSL_WORK; closing takes it after raising CLOSING_ALL and keeps it
+        self.assertGreaterEqual(self.lib.count("wsl_work()"), 5)       # fn + diagnosis, pool, dashboard sync, start
+        self.assertIn("let Some(_work) = wsl_work() else { return later() };", fn_body(self.lib, "run_diagnosis"))
+        closing = fn_body(self.lib, "close_everything")
+        flag, lock, services = closing.find("CLOSING_ALL.swap(true, SeqCst)"), closing.find("WSL_WORK.try_lock()"), closing.find("win::close_services(&st)")
+        self.assertTrue(0 <= flag < lock < services)
+        self.assertIn("let _work = work;", closing)                    # kept until the app exits
+        self.assertIn("drop(work); // never across the wait", self.lib)
+        start = self.lib[self.lib.index("held to the end: a close that comes right after the start"):][:400]
+        self.assertTrue(0 <= start.find("wsl_work()") < start.find("restart_keepalive(") < start.find("resume_after_close("))
+
+    def test_a_second_launch_during_closing_does_not_cancel_closed(self):
+        run = self.lib[self.lib.index("pub fn run()"):]
+        builder, setup = run.find("tauri::Builder::default()"), run.find(".setup(move |app| {")
+        self.assertNotIn("bg_off = false", run[:builder])              # before the single-instance check: never
+        self.assertIn("s.bg_off = false", run[setup:setup + 500])
+        self.assertIn("if closing() {\n                return;", run[builder:setup])
+
+    def test_wsl_is_not_shut_down_on_a_guess(self):
+        self.assertIn("matches!(running_after, Some(r) if r.is_empty())", fn_body(self.win, "shutdown_wanted"))
+        self.assertIn('text.starts_with("timed out after")', fn_body(self.win, "parse_running"))
+        # the restore step must not eat the rest of the script that bash reads from stdin
+        self.assertIn("python3 -m siwdash.restore ) </dev/null", self.script())
 
     def test_the_update_guard_is_not_fooled_by_a_deliberate_close(self):
         closing = fn_body(self.lib, "close_everything")
@@ -117,7 +136,6 @@ class CloseEverything(unittest.TestCase):
         run = self.lib[self.lib.index("pub fn run()"):]
         skip, builder = run.find("skip_background_start(background, reopened)"), run.find("tauri::Builder::default()")
         self.assertTrue(0 < skip < builder, "the autostart must stop before the app (and WSL) is started")
-        self.assertIn("s.bg_off = false", run[:builder])
 
     def test_opening_it_again_mines_again_unless_stopped_by_the_user(self):
         body = fn_body(self.win, "resume_after_close")
@@ -129,7 +147,7 @@ class CloseEverything(unittest.TestCase):
     def test_never_in_the_middle_of_an_install_or_update(self):
         closing = fn_body(self.lib, "close_everything")
         self.assertIn("BUSY.compare_exchange(false, true", closing)
-        busy = closing[closing.index("if !got"):closing.index("let release = BusyRelease")]
+        busy = closing[closing.index("if !got"):closing.index("let _work = work;")]
         self.assertIn("close_refused", busy)
         self.assertNotIn("app.exit", busy)           # it used to quit while mining went on: say so and stay instead
         refused = fn_body(self.lib, "close_refused")
@@ -138,14 +156,14 @@ class CloseEverything(unittest.TestCase):
 
     def test_release_notes_say_it_in_three_languages(self):
         from siwdash import whatsnew, __version__
-        self.assertEqual(__version__, "2.0.6")
+        self.assertEqual(__version__, "2.0.7")
         with open(os.path.join(ROOT, "siwdash", "whatsnew.py"), encoding="utf-8") as f:
             src = f.read()
-        entry = src[src.index('("2.0.6", {'):]
+        entry = src[src.index('("2.0.7", {'):]
         for lang in ('"zh"', '"zh-CN"', '"en"'):
             self.assertIn(lang, entry)
         with open(os.path.join(ROOT, "desktop", "RELEASE_NOTES.md"), encoding="utf-8") as f:
-            self.assertIn("**2.0.6**", f.read())
+            self.assertIn("**2.0.7**", f.read())
         self.assertTrue(whatsnew)
 
 

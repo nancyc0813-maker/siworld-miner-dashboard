@@ -185,7 +185,7 @@ NOTES = [
         "en": {"changes": ['Steady speed: under a cap (for example 50 % at night) the miner runs fewer threads all the time instead of all threads stopping and starting; the same CPU use gives clearly more hashrate. Threads change only when the time window\'s cap changes (the miner restarts for 1-2 minutes); your own setting comes back when the window ends.', 'New option "CPU boost off during schedule windows" (off by default, in Advanced): steadier CPU temperature and a quieter fan in the windows; your power setting comes back when the window ends.', 'Removing the dashboard or uninstalling puts the thread count and the power setting back.'],
                "todo": ['Nothing. On PCs with a cap, the miner changes its threads once when the window starts.']},
     }),
-    ("2.0.6", {
+    ("2.0.7", {
         "zh": {"changes": ['關掉工具就是真的關掉：按視窗右上角的 X 會問一次。選「是」＝停止挖礦，挖礦用的 WSL 也一起關閉，不再佔用電腦；之後打開工具才會再挖，開機也不會自己在背景啟動；選「否」＝只關視窗，繼續在背景挖礦（跟以前一樣）。右下角圖示的「結束程式」也是完全關閉。', '修正：你按了「停止」之後，官方礦工自動更新做完又把礦工啟動。現在你按過停止，礦工就會一直停著，直到你自己按「啟動」。'],
                "todo": ['不用做任何事。想讓它繼續在背景挖，關視窗時選「否」。']},
         "zh-CN": {"changes": ['关掉工具就是真的关掉：按窗口右上角的 X 会问一次。选「是」＝停止挖矿，挖矿用的 WSL 也一起关闭，不再占用电脑；之后打开工具才会再挖，开机也不会自己在后台启动；选「否」＝只关窗口，继续在后台挖矿（跟以前一样）。右下角图标的「结束程序」也是完全关闭。', '修正：你按了「停止」之后，官方矿工自动更新做完又把矿工启动。现在你按过停止，矿工就会一直停着，直到你自己按「启动」。'],

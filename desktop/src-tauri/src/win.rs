@@ -117,14 +117,24 @@ pub fn distros() -> Vec<String> {
         .collect()
 }
 
-/// Distros that are running right now (for the log after "close everything": is anything still up, and whose).
-pub fn running_distros() -> Vec<String> {
+/// Distros that are running right now. None = WSL did not answer (timed out or could not be started): unknown.
+pub fn running_distros() -> Option<Vec<String>> {
     let o = wsl(&["-l", "--running", "-q"], 30);
-    o.text
-        .lines()
-        .map(|l| l.trim().trim_start_matches('*').trim().to_string())
-        .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
-        .collect()
+    parse_running(&o.text)
+}
+
+/// `wsl -l --running -q`: one name per line. With nothing running WSL prints a sentence in the Windows language (not
+/// a distro name) and an error code, so the code cannot be used; only "it did not run at all" is unknown.
+pub fn parse_running(text: &str) -> Option<Vec<String>> {
+    if text.starts_with("timed out after") || text.starts_with("cannot start") {
+        return None;
+    }
+    Some(
+        text.lines()
+            .map(|l| l.trim().trim_start_matches('*').trim().to_string())
+            .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
+            .collect(),
+    )
 }
 
 pub fn wsl_works() -> bool {
@@ -838,7 +848,7 @@ done
 systemctl --user daemon-reload 2>/dev/null
 systemctl --user stop siworld-dashboard.service 2>/dev/null
 systemctl --user stop siworld-miner.service 2>/dev/null
-( cd "$D/app" 2>/dev/null && SIWDASH_RESTORE_ONLY=boost timeout 60 python3 -m siwdash.restore ) 2>/dev/null || true
+( cd "$D/app" 2>/dev/null && SIWDASH_RESTORE_ONLY=boost timeout 60 python3 -m siwdash.restore ) </dev/null 2>/dev/null || true
 pkill -u "$(id -u)" -f '^/usr/bin/sleep 3153600007$' 2>/dev/null
 echo closed miner=$(systemctl --user is-active siworld-miner.service 2>/dev/null) dashboard=$(systemctl --user is-active siworld-dashboard.service 2>/dev/null)
 "#;
@@ -877,8 +887,9 @@ pub fn close_services(st: &State) -> Closed {
 }
 
 /// WSL is shut down as a whole only when no other distro is running (Docker Desktop and the like keep theirs).
-pub fn shutdown_wanted(running_after: &[String]) -> bool {
-    running_after.is_empty()
+pub fn shutdown_wanted(running_after: Option<&[String]>) -> bool {
+    // unknown (WSL did not answer) is not "nothing else runs": never shut other people's distros down on a guess
+    matches!(running_after, Some(r) if r.is_empty())
 }
 
 /// Step 2 of closing, the very last thing before the app exits: the distro that mined is shut down (the owner's rule:
@@ -888,7 +899,7 @@ pub fn close_wsl(st: &State) -> String {
     let t = wsl(&["--terminate", &st.distro], 60);
     let running = running_distros();
     let mut out = format!("terminate {}={} still running: {:?}", st.distro, t.code, running);
-    if shutdown_wanted(&running) {
+    if shutdown_wanted(running.as_deref()) {
         let s = wsl(&["--shutdown"], 60);
         out.push_str(&format!(" shutdown={}", s.code));
     }

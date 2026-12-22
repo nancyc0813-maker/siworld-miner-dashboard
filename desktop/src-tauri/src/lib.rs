@@ -173,9 +173,12 @@ fn diag_info() -> (bool, String) {
 }
 
 fn run_diagnosis() -> diag::Diagnosis {
-    if closing() || BUSY.load(std::sync::atomic::Ordering::SeqCst) {
-        return diag::Diagnosis { code: "not_installed".into(), title: "正在安裝或修復".into(), detail: "安裝／修復進行中，完成後再檢查。".into(), ..Default::default() };
+    let later = || diag::Diagnosis { code: "not_installed".into(), title: "正在安裝或修復".into(), detail: "安裝／修復進行中，完成後再檢查。".into(), ..Default::default() };
+    if BUSY.load(std::sync::atomic::Ordering::SeqCst) {
+        return later();
     }
+    // not while (or after) "close everything": a diagnosis may start the miner
+    let Some(_work) = wsl_work() else { return later() };
     let mut st = common::load_state();
     if st.diag_id.len() != 32 {
         st.diag_id = diag::new_id();
@@ -948,10 +951,11 @@ enum CloseChoice {
 #[cfg_attr(not(windows), allow(dead_code))]
 const CLOSE_QUESTION: &str = "要完全關閉 SIWORLD 礦機嗎？\n\n「是」：停止挖礦，挖礦用的 WSL 也一起關閉，不再佔用電腦。下次打開工具才會再挖。\n「否」：只關視窗，繼續在背景挖礦。\n「取消」：回到視窗。";
 
-/// X asks only when something of ours runs in the background; during setup or an update it hides as before.
+/// X asks whenever this tool is set up (something of ours runs in the background); before that it hides as before.
+/// An install or update at work does not change the question: "close everything" then waits or says "not now".
 #[cfg_attr(not(windows), allow(dead_code))]
-fn close_asks(installed: bool, busy: bool) -> bool {
-    installed && !busy
+fn close_asks(installed: bool) -> bool {
+    installed
 }
 
 /// After "close everything" the sign-in autostart (--background) does nothing until the user opens the app.
@@ -976,7 +980,7 @@ static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 fn on_close_clicked(app: &AppHandle) {
     use std::sync::atomic::Ordering::SeqCst;
     let st = common::load_state();
-    if !close_asks(st.installed && !st.distro.is_empty(), BUSY.load(SeqCst)) {
+    if !close_asks(st.installed && !st.distro.is_empty()) {
         if let Some(w) = app.get_webview_window("main") {
             let _ = w.hide();
         }
@@ -1007,6 +1011,20 @@ static CLOSING_ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 
 fn closing() -> bool {
     CLOSING_ALL.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Every background job that talks to WSL holds this from its first WSL call to its last. "Close everything" takes it
+/// after raising CLOSING_ALL and keeps it: a job that was running has finished, and none starts afterwards, so
+/// nothing can undo the shutdown (remove the "closed" marker, start the miner, wake WSL up again).
+static WSL_WORK: Mutex<()> = Mutex::new(());
+
+fn wsl_work() -> Option<std::sync::MutexGuard<'static, ()>> {
+    let g = WSL_WORK.lock().unwrap_or_else(|e| e.into_inner());
+    if closing() {
+        None
+    } else {
+        Some(g)
+    }
 }
 
 #[cfg(windows)]
@@ -1044,19 +1062,38 @@ fn close_everything(app: &AppHandle) {
     if let Some(t) = app.tray_by_id("tray") {
         let _ = t.set_visible(false);
     }
+    // a background job that is talking to WSL right now finishes first (and none starts after it: CLOSING_ALL)
+    let mut work = None;
+    for _ in 0..120 {
+        match WSL_WORK.try_lock() {
+            Ok(g) => {
+                work = Some(g);
+                break;
+            }
+            Err(std::sync::TryLockError::Poisoned(e)) => {
+                work = Some(e.into_inner());
+                break;
+            }
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_secs(1)),
+        }
+    }
     // an update check holds BUSY for a few seconds: wait for it; a real install or repair keeps it much longer
     let mut got = false;
-    for _ in 0..60 {
-        if BUSY.compare_exchange(false, true, SeqCst, SeqCst).is_ok() {
-            got = true;
-            break;
+    if work.is_some() {
+        for _ in 0..60 {
+            if BUSY.compare_exchange(false, true, SeqCst, SeqCst).is_ok() {
+                got = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
         }
-        std::thread::sleep(std::time::Duration::from_secs(1));
     }
     if !got {
+        drop(work);
         close_refused(app, "正在安裝或更新，現在還不能關閉。請幾分鐘後再關一次。");
         return;
     }
+    let _work = work; // kept until the app exits
     let release = BusyRelease;
     let st = common::load_state();
     if st.installed && !st.distro.is_empty() {
@@ -1136,11 +1173,6 @@ pub fn run() {
         mark_healthy();
         return;
     }
-    if reopened {
-        let mut s = common::load_state();
-        s.bg_off = false;
-        common::save_state(&s);
-    }
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -1179,12 +1211,17 @@ pub fn run() {
             uninstall
         ])
         .setup(move |app| {
+            // only the one running copy gets here (a second launch ends in the single-instance check above): the
+            // user opened the app again, so "closed" is over
+            if reopened {
+                let mut s = common::load_state();
+                s.bg_off = false;
+                common::save_state(&s);
+            }
             // pool: retry undelivered leaves and report work every 10 minutes (returns at once when solo)
             std::thread::spawn(|| loop {
                 std::thread::sleep(std::time::Duration::from_secs(600));
-                if closing() {
-                    continue;
-                }
+                let Some(_work) = wsl_work() else { continue };
                 let _ = std::panic::catch_unwind(pool_report_once);
             });
             log(&format!("app {} start (background={background}, resume={resume})", env!("CARGO_PKG_VERSION")));
@@ -1280,10 +1317,10 @@ pub fn run() {
                         let mut failures: u32 = 0;
                         let mut last_ok: Option<std::time::Instant> = None;
                         loop {
-                            if closing() {
+                            let Some(work) = wsl_work() else {
                                 std::thread::sleep(std::time::Duration::from_secs(5));
                                 continue;
-                            }
+                            };
                             let mut wait = DASHBOARD_SYNC_S;
                             let st = common::load_state();
                             // read the version without holding BUSY (wsl can take a while)
@@ -1324,15 +1361,15 @@ pub fn run() {
                                     wait = 30; // an update or setup holds BUSY: look again shortly
                                 }
                             }
+                            drop(work); // never across the wait: "close everything" needs it
                             std::thread::sleep(std::time::Duration::from_secs(wait));
                         }
                     });
                     let h = app.handle().clone();
                     std::thread::spawn(move || {
                         let rt = h.state::<Runtime>();
-                        if closing() {
-                            return;
-                        }
+                        // held to the end: a close that comes right after the start waits until this is done
+                        let Some(_work) = wsl_work() else { return };
                         restart_keepalive(&rt, &st.distro, &st.user);
                         if rt.reopened {
                             win::resume_after_close(&st);
@@ -1415,9 +1452,8 @@ mod tests {
             assert_eq!(super::close_choice(other), Cancel); // Cancel, Esc, a failed box: nothing happens
         }
         // X asks only when this tool has something running in the background and no install/update is at work
-        assert!(super::close_asks(true, false));
-        assert!(!super::close_asks(false, false));
-        assert!(!super::close_asks(true, true));
+        assert!(super::close_asks(true));
+        assert!(!super::close_asks(false));
         // closed by the user: the sign-in autostart stays quiet; opening the app by hand always starts
         assert!(super::skip_background_start(true, true));
         assert!(!super::skip_background_start(false, true));
@@ -1435,8 +1471,14 @@ mod tests {
         assert_eq!(parse_closed(""), Closed::NoAnswer);
         assert_eq!(parse_closed("wsl: error"), Closed::NoAnswer);
         // WSL as a whole goes down only when no other distro is left running
-        assert!(shutdown_wanted(&[]));
-        assert!(!shutdown_wanted(&["docker-desktop".to_string()]));
+        assert!(shutdown_wanted(Some(&[])));
+        assert!(!shutdown_wanted(Some(&["docker-desktop".to_string()])));
+        assert!(!shutdown_wanted(None)); // WSL did not answer: unknown is not "nothing else runs"
+        use crate::win::parse_running;
+        assert_eq!(parse_running("Ubuntu\ndocker-desktop\n"), Some(vec!["Ubuntu".to_string(), "docker-desktop".to_string()]));
+        assert_eq!(parse_running("沒有執行中的發行版。\n"), Some(vec![]));
+        assert_eq!(parse_running("timed out after 30s"), None);
+        assert_eq!(parse_running("cannot start wsl.exe: not found"), None);
     }
 
     #[test]
