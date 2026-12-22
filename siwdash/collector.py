@@ -597,6 +597,33 @@ class Collector:
                 and str(self.store.kv_get("user_stopped") or "0") == "1"):
             self.store.kv_set("user_stopped", 0)
 
+    ENFORCE_STOP_EVERY_S = 60
+
+    def _enforce_user_stop(self, svc, now=None):
+        """2.0.5 patch 4: a miner the user stopped stays stopped. Something else started it behind the Stop button
+        (field case: the official-miner update finished and started the miner it had stopped before the user pressed
+        Stop). Running while the unit is still disabled is exactly that case: a deliberate Start enables the unit.
+        Returns True when it stopped the miner again."""
+        svc = svc or {}
+        if getattr(self.miner, "demo", False) or str(self.store.kv_get("user_stopped") or "0") != "1":
+            return False
+        if svc.get("active_state") not in ("active", "activating") or svc.get("unit_file_state") != "disabled":
+            return False
+        job = getattr(self.miner, "job", None)
+        if job and job.get("state") == "running":      # the user's own Stop (or another action) is still at work
+            return False
+        now = now or time.time()
+        if now - getattr(self, "_enforced_stop_at", 0) < self.ENFORCE_STOP_EVERY_S:
+            return False
+        ok, msg = self.miner.control("service", "stop")
+        if not ok:
+            return False
+        self._enforced_stop_at = now
+        self.intentional_until = now + 600
+        self.broadcast("event", self.store.add_event("user_stop_enforced", "warning",
+                                                     {"update_running": self._miner_update_running()}))
+        return True
+
     def _miner_update_running(self):
         u = (getattr(getattr(self, "updater", None), "state", None) or {}).get("running")
         if not u:
@@ -805,6 +832,7 @@ class Collector:
         # 1.1.7 review: the desktop app and a reboot start the miner without the dashboard's Start button; once the
         # miner really runs again, it is no longer "stopped by the user" (else the automatic repair would never run)
         self._clear_user_stop(svc)
+        self._enforce_user_stop(svc)
         if prev and pst.get("watchdog_restarts") is not None and (st.get("watchdog_restarts") or 0) > pst["watchdog_restarts"]:
             self.broadcast("event", self.store.add_event("watchdog_restart", "warning", {"count": st["watchdog_restarts"]}))
         if prev and pst.get("phase") != st.get("phase") and st.get("phase") and pst.get("phase"):

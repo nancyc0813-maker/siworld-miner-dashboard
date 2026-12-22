@@ -156,6 +156,15 @@ miner_soft_fail() {
     die "$1"
   fi
 }
+# A miner the user stopped while this update ran stays stopped. The dashboard's Stop also disables the unit, so a
+# unit that was enabled when this script stopped it and is disabled now was stopped by the user in the meantime.
+miner_restart_wanted() {
+  [ "${RESTART_MINER:-0}" = 1 ] || return 1
+  if [ "${WAS_ENABLED:-}" != disabled ] && [ "$(systemctl --user is-enabled siworld-miner.service 2>/dev/null || true)" = disabled ]; then
+    return 1
+  fi
+  return 0
+}
 miner_step() {
   # 0.1.1+: two x86-64 builds. x86-64-v3 (AVX2) when this CPU supports it (the official check: ld.so --help),
   # otherwise the baseline build. Older pages had one archive per arch without a suffix.
@@ -197,9 +206,10 @@ miner_step() {
       # official upgrade steps: verify, stop the old miner, replace the executable, restart
       if [ "$HAS_SYSTEMD" = 1 ] && systemctl --user is-active --quiet siworld-miner.service; then
         say "stopping the running miner to replace it with the new official version"
+        WAS_ENABLED="$(systemctl --user is-enabled siworld-miner.service 2>/dev/null || true)"
         systemctl --user stop siworld-miner.service && RESTART_MINER=1
-        # whatever happens next, a miner this script stopped is started again
-        trap 'if [ "$RESTART_MINER" = 1 ]; then systemctl --user start siworld-miner.service || true; fi; rm -rf "$TMP"' EXIT
+        # whatever happens next, a miner this script stopped is started again, unless the user stopped it meanwhile
+        trap 'if miner_restart_wanted; then systemctl --user start siworld-miner.service || true; fi; rm -rf "$TMP"' EXIT
       fi
       if [ -x "$MINER" ]; then
         # official upgrade steps: keep the verified previous executable and a backup of the stopped data
@@ -240,7 +250,7 @@ miner_step() {
         # the miner checks its threads against the CPUs it may use at start; a throttle CPU quota left on the
         # unit counts as fewer CPUs and makes the start fail. The dashboard re-applies its limit afterwards.
         systemctl --user set-property --runtime siworld-miner.service CPUQuota= 2>/dev/null || true
-        if systemctl --user start siworld-miner.service; then say "miner restarted on the new version"; RESTART_MINER=0; else warn "could not restart the miner: systemctl --user start siworld-miner.service"; fi
+        if ! miner_restart_wanted; then say "the miner was stopped by the user while the update ran: left stopped (press Start in the dashboard to mine)"; RESTART_MINER=0; elif systemctl --user start siworld-miner.service; then say "miner restarted on the new version"; RESTART_MINER=0; else warn "could not restart the miner (start it from the dashboard)"; fi
       fi
     fi
   fi
