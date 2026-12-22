@@ -111,6 +111,16 @@ pub fn distros() -> Vec<String> {
         .collect()
 }
 
+/// Distros that are running right now (for the log after "close everything": is anything still up, and whose).
+pub fn running_distros() -> Vec<String> {
+    let o = wsl(&["-l", "--running", "-q"], 30);
+    o.text
+        .lines()
+        .map(|l| l.trim().trim_start_matches('*').trim().to_string())
+        .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
+        .collect()
+}
+
 pub fn wsl_works() -> bool {
     wsl(&["--status"], 30).code == 0 || wsl(&["-l", "-q"], 30).code == 0
 }
@@ -797,6 +807,45 @@ pub fn start_keepalive(distro: &str, user: &str) -> Option<Child> {
         .ok();
     let _ = wsl_as(distro, user, &["bash", ".local/share/siworld-dashboard/app/scripts/wsl-start.sh"], 60);
     child
+}
+
+/// 2.0.6 (owner 2026-12-23: "closing the tool closes it"): nothing of this tool keeps running. Order matters: the
+/// dashboard first (it would report the stopped miner as a fault), then the miner (stopped, not disabled: opening the
+/// app again mines again unless the user had pressed Stop), then the keep-alive that holds WSL open. Our own distro is
+/// shut down at once; a reused distro is the user's and is left to WSL, which closes it once nothing else uses it.
+pub const CLOSE_SCRIPT: &str = "export XDG_RUNTIME_DIR=/run/user/$(id -u); \
+    systemctl --user stop siworld-dashboard.service 2>/dev/null; \
+    systemctl --user stop siworld-miner.service 2>/dev/null; \
+    echo closed miner=$(systemctl --user is-active siworld-miner.service 2>/dev/null) dashboard=$(systemctl --user is-active siworld-dashboard.service 2>/dev/null)";
+
+pub fn close_everything(st: &State) -> String {
+    // a miner can take a minute or two to stop cleanly (systemd waits for it)
+    let o = wsl_as(&st.distro, &st.user, &["bash", "-c", CLOSE_SCRIPT], 400);
+    let _ = wsl(&["-d", &st.distro, "-u", "root", "--exec", "pkill", "-f", &format!("sleep {KEEPALIVE_SECS}")], 30);
+    let mut out = o.text.lines().map(|l| l.trim()).filter(|l| l.starts_with("closed ")).last().unwrap_or("no answer from WSL").to_string();
+    if terminates_distro(&st.distro) {
+        let t = wsl(&["--terminate", NEW_DISTRO], 60);
+        out.push_str(&format!(" terminate={}", t.code));
+    }
+    out
+}
+
+/// Only the distro this app created is shut down; a distro the app reused belongs to the user.
+pub fn terminates_distro(distro: &str) -> bool {
+    distro == NEW_DISTRO
+}
+
+/// Opening the app again after "close = everything off": mine again, unless the user had pressed Stop (or the
+/// dashboard holds the miner for heat) or no address is set up yet.
+pub fn resume_after_close(st: &State) {
+    if !miner_configured(&st.distro, &st.user) {
+        return;
+    }
+    if miner_on_hold(st) {
+        log("reopened: the miner stays stopped (stopped by the user or paused for heat)");
+    } else {
+        ensure_mining(&st.distro, &st.user);
+    }
 }
 
 /// Remove what the old PowerShell installer added on the Windows side (never the distro, miner or data).

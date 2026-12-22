@@ -74,6 +74,8 @@ struct Runtime {
     /// Only an explicit --auto may restart Windows by itself after the countdown. The personal build
     /// also starts by itself but always waits for a click before a restart (no surprise reboots).
     auto_reboot: bool,
+    /// 2.0.6: the user opened the app again after closing everything (State.bg_off was set).
+    reopened: bool,
 }
 
 #[derive(Serialize)]
@@ -931,6 +933,113 @@ async fn uninstall(app: AppHandle, remove_everything: bool) -> String {
     }
 }
 
+// ---------- 2.0.6 (owner 2026-12-23): closing the tool closes it ----------
+/// The window's X asks once what to do; the tray's "quit" closes everything without asking.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum CloseChoice {
+    /// stop mining, stop the dashboard, let WSL go: nothing runs until the user opens the app again
+    Everything,
+    /// hide the window, keep mining in the background (what X always did before 2.0.6)
+    WindowOnly,
+    Cancel,
+}
+
+const CLOSE_QUESTION: &str = "要完全關閉 SIWORLD 礦機嗎？\n\n「是」：停止挖礦，背景全部關閉。下次自己打開才會再挖。\n「否」：只關視窗，繼續在背景挖礦。\n「取消」：回到視窗。";
+
+/// X asks only when something of ours runs in the background; during setup or an update it hides as before.
+fn close_asks(installed: bool, busy: bool) -> bool {
+    installed && !busy
+}
+
+/// After "close everything" the sign-in autostart (--background) does nothing until the user opens the app.
+fn skip_background_start(background: bool, bg_off: bool) -> bool {
+    background && bg_off
+}
+
+/// The answer of the Yes / No / Cancel box (Windows ids: 6 = Yes, 7 = No, anything else = Cancel or closed).
+fn close_choice(answer: i32) -> CloseChoice {
+    match answer {
+        6 => CloseChoice::Everything,
+        7 => CloseChoice::WindowOnly,
+        _ => CloseChoice::Cancel,
+    }
+}
+
+#[cfg(windows)]
+static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+fn on_close_clicked(app: &AppHandle) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let st = common::load_state();
+    if !close_asks(st.installed && !st.distro.is_empty(), BUSY.load(SeqCst)) {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.hide();
+        }
+        return;
+    }
+    if CLOSING.swap(true, SeqCst) {
+        return; // the question is already on the screen
+    }
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNOCANCEL};
+    let w16 = |t: &str| t.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (text, title) = (w16(CLOSE_QUESTION), w16("SIWORLD 礦機"));
+    let answer = unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNOCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST) };
+    CLOSING.store(false, SeqCst);
+    match close_choice(answer) {
+        CloseChoice::Everything => close_everything(app),
+        CloseChoice::WindowOnly => {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.hide();
+            }
+        }
+        CloseChoice::Cancel => {}
+    }
+}
+
+/// Stop mining, stop the dashboard, end the keep-alive (our own distro is shut down), remember it, quit.
+#[cfg(windows)]
+fn close_everything(app: &AppHandle) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
+    // closed means gone from the screen at once; stopping the miner cleanly can take a minute or two
+    if let Some(t) = app.tray_by_id("tray") {
+        let _ = t.set_visible(false);
+    }
+    // an update check holds BUSY for a few seconds: wait for it; a real install or repair keeps it much longer
+    let mut got = false;
+    for _ in 0..60 {
+        if BUSY.compare_exchange(false, true, SeqCst, SeqCst).is_ok() {
+            got = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    if !got {
+        log("close: an install or update is running, the background is left as it is");
+        app.exit(0);
+        return;
+    }
+    let st = common::load_state();
+    if st.installed && !st.distro.is_empty() {
+        if let Some(mut c) = app.state::<Runtime>().keepalive.lock().unwrap().take() {
+            let _ = c.kill();
+        }
+        let r = win::close_everything(&st);
+        let mut s = common::load_state();
+        s.bg_off = true;
+        common::save_state(&s);
+        log(&format!("closed by the user: everything off ({r})"));
+        // for the record: WSL closes a distro about 15 s after its last user; one that stays up is used by
+        // something else on this PC (a terminal, an editor, Docker), not by this tool
+        std::thread::sleep(std::time::Duration::from_secs(25));
+        log(&format!("after closing: distros still running: {:?}", win::running_distros()));
+    }
+    app.exit(0);
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -977,6 +1086,17 @@ pub fn run() {
     let auto_reboot = args.iter().any(|a| a == "--auto");
     // the personal build (address baked in) and the hand-out build run by themselves on double-click
     let auto = auto_reboot || common::preset_address().is_some() || common::autostart_build();
+    // 2.0.6: closed by the user = nothing runs until the user opens the app again
+    let reopened = common::load_state().bg_off;
+    if skip_background_start(background, reopened) {
+        log("background start skipped: the app was closed by the user (it starts again when the user opens it)");
+        return;
+    }
+    if reopened {
+        let mut s = common::load_state();
+        s.bg_off = false;
+        common::save_state(&s);
+    }
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -986,7 +1106,7 @@ pub fn run() {
                 let _ = app.emit("resume", ());
             }
         }))
-        .manage(Runtime { resume, auto, auto_reboot, ..Default::default() })
+        .manage(Runtime { resume, auto, auto_reboot, reopened, ..Default::default() })
         .invoke_handler(tauri::generate_handler![
             info,
             diagnose,
@@ -1023,7 +1143,7 @@ pub fn run() {
             let repair_i = MenuItem::with_id(app, "repair", "檢查／修復", true, None::<&str>)?;
             let backup_i = MenuItem::with_id(app, "backup", "錢包備份資料夾", true, None::<&str>)?;
             let log_i = MenuItem::with_id(app, "log", "錯誤紀錄", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "結束程式（挖礦會在背景繼續）", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", if cfg!(windows) { "結束程式（停止挖礦，背景全部關閉）" } else { "結束程式" }, true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open_i, &status_i, &repair_i, &backup_i, &log_i, &quit_i])?;
             TrayIconBuilder::with_id("tray")
                 .icon(app.default_window_icon().unwrap().clone())
@@ -1046,7 +1166,15 @@ pub fn run() {
                     }
                     "backup" => open_path(&wallet::backup_dir()),
                     "log" => open_path(&common::log_path()),
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        #[cfg(windows)]
+                        {
+                            let a = app.clone();
+                            std::thread::spawn(move || close_everything(&a));
+                        }
+                        #[cfg(not(windows))]
+                        app.exit(0)
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, e| {
@@ -1146,6 +1274,9 @@ pub fn run() {
                     std::thread::spawn(move || {
                         let rt = h.state::<Runtime>();
                         restart_keepalive(&rt, &st.distro, &st.user);
+                        if rt.reopened {
+                            win::resume_after_close(&st);
+                        }
                     });
                     // self-check every 30 minutes: restarts a stopped miner, reports the anonymous status
                     std::thread::spawn(|| loop {
@@ -1165,11 +1296,19 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|w, e| {
-            // Closing the window keeps mining: hide to the tray instead of quitting.
+            // 2.0.6: X asks once: close everything (stop mining, background off) or only the window (keep mining).
             if let WindowEvent::CloseRequested { api, .. } = e {
                 if w.label() == "main" {
                     api.prevent_close();
-                    let _ = w.hide();
+                    #[cfg(windows)]
+                    {
+                        let a = w.app_handle().clone();
+                        std::thread::spawn(move || on_close_clicked(&a));
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let _ = w.hide();
+                    }
                 }
             }
         })
@@ -1204,6 +1343,26 @@ mod tests {
         assert!(super::jitter_s() < 120);
         assert_eq!(super::UPDATE_CHECK_S, 600);
         assert_eq!(super::DASHBOARD_SYNC_S, 600);
+    }
+
+    #[test]
+    fn closing_the_tool_closes_it() {
+        use super::CloseChoice::*;
+        // the Yes / No / Cancel box: Yes closes everything, No keeps mining with the window hidden
+        assert_eq!(super::close_choice(6), Everything);
+        assert_eq!(super::close_choice(7), WindowOnly);
+        for other in [2, 0, -1, 1] {
+            assert_eq!(super::close_choice(other), Cancel); // Cancel, Esc, a failed box: nothing happens
+        }
+        // X asks only when this tool has something running in the background and no install/update is at work
+        assert!(super::close_asks(true, false));
+        assert!(!super::close_asks(false, false));
+        assert!(!super::close_asks(true, true));
+        // closed by the user: the sign-in autostart stays quiet; opening the app by hand always starts
+        assert!(super::skip_background_start(true, true));
+        assert!(!super::skip_background_start(false, true));
+        assert!(!super::skip_background_start(true, false));
+        assert!(super::CLOSE_QUESTION.contains("停止挖礦") && super::CLOSE_QUESTION.contains("繼續在背景挖礦"));
     }
 
     #[test]

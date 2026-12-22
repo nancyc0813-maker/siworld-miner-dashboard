@@ -89,6 +89,10 @@ pub struct State {
     /// A "leave" the pool did not receive yet: (miner_id, token); retried by the report thread.
     #[serde(default)]
     pub pool_pending_leave: Option<(String, String)>,
+    /// 2.0.6: the user closed the app for good ("close" = everything off). Nothing of this tool runs in the background
+    /// until the user opens the app again: the sign-in autostart (--background) does nothing while this is set.
+    #[serde(default)]
+    pub bg_off: bool,
 }
 
 pub fn state_path() -> PathBuf {
