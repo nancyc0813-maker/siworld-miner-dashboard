@@ -1,0 +1,19 @@
+{
+ "base": "2.0.8",
+ "patch": 1,
+ "commit": "6793bd59f74c1198851c2b06bcf463a2471d12a2",
+ "files": {
+  "siwdash/autoupdate.py": "203a542ff90443889ead385c831bcbffcea6ce6dd67bdbd5bcf31aceae17c13a"
+ },
+ "notes": {
+  "zh": [
+   "官方礦工有新版時，工具改成每 5 分鐘檢查一次（原本 1 小時），官方一發布，幾分鐘內就自動更新。"
+  ],
+  "zh-CN": [
+   "官方矿工有新版时，工具改成每 5 分钟检查一次（原本 1 小时），官方一发布，几分钟内就自动更新。"
+  ],
+  "en": [
+   "The tool now checks for a new official miner every 5 minutes (was every hour), so an official release is installed within minutes."
+  ]
+ }
+}
